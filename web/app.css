@@ -83,14 +83,14 @@ body { font-size: var(--text-sm); line-height: 1.45; font-variant-numeric: tabul
 .num-plate { display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding-inline: 7px; border-radius: var(--radius-pill); background: var(--badge); color: var(--badge-ink); font-weight: 600; font-size: var(--text-sm); line-height: 1; }
 
 @media (max-width: 120rem) { .tally-today { display: none; } }
-/* Under 1440 wide: the side groups shrink to their content, so the tools never slide under them. */
-@media (max-width: 89.9rem) {
+/* Under 1640 wide: the side groups shrink to their content, so the tools never slide under them. */
+@media (max-width: 102.4rem) {
   .top { grid-template-columns: auto minmax(0, 1fr) auto; } .tools { justify-self: center; }
   .tool { min-width: 48px; padding-inline: 6px; }
   .tally-button.is-idle, #open-scenes span, #toggle-theme span { display: none; }
   #open-scenes, #toggle-theme { width: 40px; padding: 0; justify-content: center; }
 }
-@media (max-width: 78rem) { .act span { display: none; } .act { width: 40px; padding: 0; justify-content: center; } .tally-button:not(.is-waiting):disabled { display: none; } }
+@media (max-width: 83rem) { .act span { display: none; } .act { width: 40px; padding: 0; justify-content: center; } .tally-button:not(.is-waiting):disabled { display: none; } }
 @media (max-width: 70rem) {
   .top { grid-template-columns: minmax(0, 1fr) auto; }
   .tools { grid-row: 2; grid-column: 1 / -1; justify-self: center; max-width: 100%; overflow-x: auto; }

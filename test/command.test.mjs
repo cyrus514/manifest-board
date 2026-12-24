@@ -209,3 +209,46 @@ test('tidy up fills a wide screen and leaves room for frame titles', () => {
     assert.equal(tidy(b, sessions).ops.length, 0, 'moved again');
   }
 });
+
+/* ---- Data from other apps ---- */
+const FED = () => {
+  const b = board(); const add = (item) => applyOps(b, [{ op: 'add', item }]);
+  add({ id: 'mail', type: 'visual', visualId: 'v2', title: 'Unread email', by: 'claude', x: 0, y: 1400, feeds: [{ name: 'inbox', from: 'gmail', key: 'k1', ask: 'unread', shape: '{}', every: 0 }] });
+  add({ id: 'plan', type: 'visual', visualId: 'v3', title: 'AI plan usage', by: 'board', x: 900, y: 1400, feeds: [{ name: 'usage', from: 'ai-usage', key: 'k2', ask: '', shape: null, every: 5 }] });
+  return b;
+};
+const about = (text, b = board(), more = {}) => parse(text, { board: b, sessions: SESSIONS, ...more });
+
+test('AI plan usage is made at once, and shown again when it is already there', () => {
+  for (const text of ['show my AI usage', 'Show me my AI plan usage.', 'ai usage', 'show my AI plans', 'my AI limits', 'show my Claude limits', 'show my Claude plan', 'ChatGPT plan usage', 'show the usage on my AI plans', 'usage on ai plans', 'how much Claude do I have left', 'how much of my Claude plan is used', 'how much of my ChatGPT plan is left', 'what is my AI usage right now', 'put up my AI usage please', 'track my AI usage', "what's my Claude usage limit"]) {
+    const found = about(text); assert.deepEqual([found.kind, found.action, found.args?.name], ['view', 'ready', 'ai-usage'], text);
+  }
+  const again = about('show my AI usage', FED()); assert.equal(again.action, 'refresh'); assert.deepEqual(again.args, { ids: ['plan'], show: true });
+});
+
+test('usage over time is about sessions, and goes to Claude', () => {
+  for (const text of ['chart my Claude usage this week', 'show Claude usage by project', 'show my Claude usage per day', 'draw my AI usage as a pie chart', 'show my AI usage and my calendar', 'show how much I used Claude in December']) assert.equal(about(text).kind, 'ai', text);
+});
+
+test('the apps panel opens by name', () => {
+  for (const text of ['show my apps', 'apps', 'open the apps panel', 'what apps can you read', 'which apps are connected', 'what can you read', 'list my connected apps', 'connect an app', 'show the data sources']) {
+    const found = about(text); assert.deepEqual([found.kind, found.action, found.args?.name], ['view', 'panel', 'apps'], text);
+  }
+  assert.match(about('show my apps', board(), { sources: [{ name: 'Gmail', state: 'ready' }, { name: 'Notion', state: 'signed-out' }] }).say, /can read Gmail$/);
+});
+
+test('refresh reads a drawing\'s data again', () => {
+  const b = FED(); const n = (id) => b.items[id].n; const ids = (text, more) => { const found = about(text, b, more); assert.equal(found.action, 'refresh', `${text}: ${JSON.stringify(found)}`); return found.args.ids; };
+  assert.deepEqual(ids(`refresh ${n('mail')}`), ['mail']); assert.deepEqual(ids(`refresh number ${n('mail')} please`), ['mail']);
+  assert.deepEqual(ids('refresh everything'), ['mail', 'plan']); assert.deepEqual(ids('refresh'), ['mail', 'plan']); assert.deepEqual(ids('update the data'), ['mail', 'plan']); assert.deepEqual(ids('get the latest numbers'), ['mail', 'plan']);
+  assert.deepEqual(ids('refresh my email'), ['mail']); assert.deepEqual(ids('refresh gmail'), ['mail']); assert.deepEqual(ids('refresh this', { selection: ['plan'] }), ['plan']); assert.deepEqual(ids('refresh', { selection: ['plan'] }), ['plan']);
+  assert.deepEqual(ids('refresh the AI usage'), ['plan']);
+  assert.match(about('refresh 7', b).say, /does not read from another app/); assert.equal(about('refresh', board()).tone, 'info');
+  assert.equal(about('refresh spotify', b).kind, 'problem'); assert.equal(about('refresh 99', b).kind, 'problem');
+});
+
+test('asking for app data goes to Claude in the words that were said', () => {
+  for (const text of ['show my unread email from today', 'show my calendar for this week', 'draw what I am listening to on Spotify', 'get the weather for the weekend', 'pull my open tasks from Notion', 'show my GitHub activity', 'update 7 with my latest tasks', 'show how my Mac is doing', 'show the weather this week', 'show what is new in Google Drive']) {
+    const found = about(text, FED()); assert.equal(found.kind, 'ai', `${text}: ${JSON.stringify(found)}`); assert.equal(found.prompt, text);
+  }
+});

@@ -13,12 +13,16 @@ export function createClient() {
   const listeners = new Map();
   const emit = (name, data) => { for (const fn of listeners.get(name) || []) fn(data); };
   const client = {
-    origin, board: emptyBoard(), sessions: [], stats: null, jobs: [], ai: null, online: false, ready: false,
-    /** Events: 'board' {ops,label,origin} | 'reset' | 'sessions' | 'jobs' job | 'online' boolean | 'problem' message. Returns an unsubscribe function. */
+    origin, board: emptyBoard(), sessions: [], stats: null, jobs: [], ai: null, feeds: {}, sources: { list: [] }, online: false, ready: false,
+    /** Events: 'board' {ops,label,origin} | 'reset' | 'sessions' | 'jobs' job | 'online' boolean | 'problem' message | 'feed' key | 'sources'. Returns an unsubscribe function. */
     on(name, fn) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); return () => listeners.get(name).delete(fn); },
     session: (id) => client.sessions.find((s) => s.id === id) || null,
     dispatch, undo: () => inTurn('/api/undo'), redo: () => inTurn('/api/redo'),
     async upload(blob) { const res = await fetch('/api/assets', { method: 'POST', body: blob }); const data = await res.json(); if (!res.ok) throw new Error(data.error); return data.assetId; },
+    addReady: (name, at) => api('POST', '/api/ready', { name, at }),
+    refresh: (ids) => api('POST', '/api/feeds/refresh', { ids }),
+    needsHeight: (id, visualId, h) => api('POST', '/api/visual-height', { id, visualId, h }),
+    lookAtSources: () => api('POST', '/api/sources/look', {}),
     detail: (id) => api('GET', `/api/sessions/${id}`),
     draw: (request) => api('POST', '/api/ai', request),
     cancel: (id) => api('POST', `/api/ai/${id}/cancel`, {}),
@@ -58,8 +62,8 @@ export function createClient() {
   async function resync() {
     try {
       const state = await api('GET', '/api/state');
-      Object.assign(client, { board: state.board, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, ready: true });
-      emit('reset'); emit('sessions'); emit('jobs', null);
+      Object.assign(client, { board: state.board, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, feeds: state.feeds || {}, sources: state.sources || { list: [] }, ready: true });
+      emit('reset'); emit('sessions'); emit('jobs', null); emit('sources');
     } catch (error) { emit('problem', `Could not load the board: ${error.message}`); }
   }
 
@@ -76,6 +80,8 @@ export function createClient() {
       });
     });
     events.addEventListener('sessions', (event) => { const data = JSON.parse(event.data); client.sessions = data.sessions; client.stats = data.stats; emit('sessions'); });
+    events.addEventListener('feed', (event) => { const { key, ...value } = JSON.parse(event.data); client.feeds[key] = value; emit('feed', key); });
+    events.addEventListener('sources', (event) => { client.sources = JSON.parse(event.data); emit('sources'); });
     events.addEventListener('job', (event) => {
       const job = JSON.parse(event.data);
       const at = client.jobs.findIndex((j) => j.id === job.id);

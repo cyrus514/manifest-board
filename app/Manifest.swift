@@ -1,0 +1,190 @@
+// The Mac app around the board: a window of its own, and the board's server started and stopped with it.
+// Built by scripts/make-app.sh. The board itself is the same web page, served to this Mac only.
+import AppKit
+import WebKit
+
+let port = ProcessInfo.processInfo.environment["PORT"].flatMap(Int.init) ?? 4848
+let home = URL(string: "http://localhost:\(port)/")!
+
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+    private var window: NSWindow!
+    private var web: WKWebView!
+    private var server: Process?
+    private var lifeline: Pipe?
+    private var signals: DispatchSourceSignal?
+    private var watch: NSKeyValueObservation?
+    private var quitting = false
+
+    // MARK: Window
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        NSApp.mainMenu = menu()
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Manifest"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 480, height: 420)
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("Board")
+
+        web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        web.allowsBackForwardNavigationGestures = false
+        window.contentView = web
+        // The title bar takes the colour the page names, so day and night reach the top edge.
+        watch = web.observe(\.themeColor) { [weak self] web, _ in
+            guard let color = web.themeColor else { return }
+            self?.window.backgroundColor = color
+            let seen = color.usingColorSpace(.sRGB)
+            self?.window.appearance = NSAppearance(named: (seen?.brightnessComponent ?? 1) > 0.5 ? .aqua : .darkAqua)
+        }
+        signal(SIGTERM, SIG_IGN)
+        signals = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        signals?.setEventHandler { NSApp.terminate(nil) }
+        signals?.resume()
+        seal { self.start() }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    /// Nothing in this window may load from anywhere but the board itself, whatever a drawing's code tries.
+    private func seal(then next: @escaping () -> Void) {
+        let rules = """
+        [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+         {"trigger":{"url-filter":"^http://localhost:\(port)/"},"action":{"type":"ignore-previous-rules"}},
+         {"trigger":{"url-filter":"^http://127\\\\.0\\\\.0\\\\.1:\(port)/"},"action":{"type":"ignore-previous-rules"}},
+         {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+         {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}]
+        """
+        WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "board-\(port)", encodedContentRuleList: rules) { list, error in
+            guard let list else { self.stop("Manifest could not start safely", "The rules that keep drawings off the internet did not load. \(error?.localizedDescription ?? "")"); return }
+            self.web.configuration.userContentController.add(list)
+            next()
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.hide(nil); return false }
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { window.makeKeyAndOrderFront(nil); return true }
+
+    // MARK: Server
+
+    /// Uses a board that is already running, or starts the one inside this app.
+    private func start() {
+        ask { running in
+            if running { self.web.load(URLRequest(url: home)); return }
+            guard let node = self.find("node") else {
+                self.stop("Manifest needs Node.js", "Install it from nodejs.org, version 22 or newer, then open Manifest again.", link: URL(string: "https://nodejs.org")!)
+                return
+            }
+            let board = Bundle.main.resourceURL!.appendingPathComponent("board")
+            let process = Process()
+            process.executableURL = node
+            process.arguments = [board.appendingPathComponent("server/main.mjs").path]
+            process.currentDirectoryURL = board
+            var env = ProcessInfo.processInfo.environment
+            env["PORT"] = String(port)
+            // An app opened from the Dock knows few folders; the tools the board uses live in these.
+            env["PATH"] = ([node.deletingLastPathComponent().path] + self.folders + [env["PATH"] ?? "/usr/bin:/bin"]).joined(separator: ":")
+            // The server ends when this pipe closes, so it never outlives the app, however the app ends.
+            env["MANIFEST_APP"] = "1"; process.environment = env
+            let line = Pipe(); process.standardInput = line; self.lifeline = line
+            process.terminationHandler = { _ in DispatchQueue.main.async { if !self.quitting { self.server = nil; self.stopped() } } }
+            do { try process.run() } catch { self.stop("Manifest could not start", error.localizedDescription); return }
+            self.server = process
+            self.wait(80)
+        }
+    }
+
+    private func wait(_ left: Int) {
+        ask { running in
+            if running { self.web.load(URLRequest(url: home)) } else if left == 0 { self.stop("Manifest did not start", "The board did not answer. Quit and open Manifest again.") } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.wait(left - 1) } }
+        }
+    }
+
+    private func ask(_ done: @escaping (Bool) -> Void) {
+        var request = URLRequest(url: home.appendingPathComponent("api/state"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        request.httpMethod = "GET"
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let ok = (response as? HTTPURLResponse)?.statusCode == 200 && (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["board"] != nil
+            DispatchQueue.main.async { done(ok) }
+        }.resume()
+    }
+
+    private let folders = ["\(NSHomeDirectory())/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+    private func find(_ tool: String) -> URL? {
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init) + folders
+        return paths.map { URL(fileURLWithPath: $0).appendingPathComponent(tool) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    private func stopped() {
+        let alert = NSAlert()
+        alert.messageText = "The board stopped"
+        alert.informativeText = "Your board is saved. Start it again to go on."
+        alert.addButton(withTitle: "Start again")
+        alert.addButton(withTitle: "Quit")
+        if alert.runModal() == .alertFirstButtonReturn { start() } else { NSApp.terminate(nil) }
+    }
+
+    private func stop(_ title: String, _ words: String, link: URL? = nil) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = words
+        if link != nil { alert.addButton(withTitle: "Open nodejs.org") }
+        alert.addButton(withTitle: "Quit")
+        if alert.runModal() == .alertFirstButtonReturn, let link { NSWorkspace.shared.open(link) }
+        NSApp.terminate(nil)
+    }
+
+    func applicationWillTerminate(_ note: Notification) {
+        quitting = true
+        guard let server, server.isRunning else { return }
+        server.terminate() // it saves the board, then ends
+        let end = Date().addingTimeInterval(3)
+        while server.isRunning && Date() < end { usleep(20_000) }
+    }
+
+    // MARK: Pages and links
+
+    private func isBoard(_ url: URL) -> Bool { ["localhost", "127.0.0.1"].contains(url.host ?? "") && url.port == port && url.scheme == "http" }
+
+    func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if isBoard(url) || url.absoluteString == "about:blank" { decisionHandler(.allow); return }
+        decisionHandler(.cancel)
+        // Only a link pressed on the board's own page opens the browser. A drawing cannot send anybody anywhere.
+        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame { outside(url) }
+    }
+    func webView(_ web: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if action.sourceFrame.isMainFrame, let url = action.request.url { outside(url) }
+        return nil
+    }
+    private func outside(_ url: URL) { if ["https", "http"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) } }
+    func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
+
+    // MARK: Menu
+
+    @objc private func reload() { web.reload() }
+    @objc private func showBoard() { window.makeKeyAndOrderFront(nil) }
+
+    private func menu() -> NSMenu {
+        let bar = NSMenu()
+        func add(_ title: String, _ items: [NSMenuItem]) { let menu = NSMenu(title: title); items.forEach(menu.addItem); let top = NSMenuItem(); top.submenu = menu; bar.addItem(top) }
+        func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = .command, _ target: AnyObject? = nil) -> NSMenuItem { let i = NSMenuItem(title: title, action: action, keyEquivalent: key); i.keyEquivalentModifierMask = modifiers; i.target = target; return i }
+        add("Manifest", [item("About Manifest", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(), item("Hide Manifest", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(), item("Quit Manifest", #selector(NSApplication.terminate(_:)), "q")])
+        // The page sees these keys first, so undo on the board is the board's own.
+        add("Edit", [item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(), item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a")])
+        add("View", [item("Reload", #selector(reload), "r", .command, self), item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])])
+        add("Window", [item("Close", #selector(NSWindow.performClose(_:)), "w"), item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), .separator(), item("Show Board", #selector(showBoard), "1", .command, self)])
+        return bar
+    }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

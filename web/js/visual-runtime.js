@@ -18,6 +18,8 @@
   const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const dayName = new Intl.DateTimeFormat('en', { weekday: 'short', day: 'numeric', month: 'short' });
   const shortDate = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });
+  /** Other apps give times as text, the board gives them in ms. Both are fine everywhere. */
+  const stamp = (v) => (typeof v === 'string' ? localDay(v).getTime() : v);
   const localDay = (v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) ? new Date(`${v}T12:00:00`) : new Date(v));
   const spanText = (ms) => {
     const s = Math.max(0, Math.round(ms / 1000));
@@ -33,9 +35,9 @@
     tokens: (v) => (known(v) ? compact(v) : NONE),
     money: (v) => (!known(v) ? NONE : Math.abs(v) >= 1000 ? `$${Math.round(v).toLocaleString('en')}` : `$${v.toFixed(v !== 0 && Math.abs(v) < 0.01 ? 4 : 2)}`),
     percent: (v) => (known(v) ? `${trim(v * 100, Math.abs(v) < 0.1 ? 1 : 0)}%` : NONE),
-    ago: (at) => { if (!known(at)) return NONE; const ms = now() - at; return ms < 60000 ? 'just now' : `${spanText(ms)} ago`; },
+    ago: (v) => { const at = stamp(v); if (!known(at)) return NONE; const ms = Math.abs(at) < 1e11 ? at : now() - at; /* an age instead of a time: say that age */ return ms < 60000 ? 'just now' : `${spanText(ms)} ago`; },
     duration: (ms) => (known(ms) ? spanText(ms) : NONE),
-    time: (at) => (known(at) ? clock.format(at) : NONE),
+    time: (v) => { const at = stamp(v); return known(at) ? clock.format(at) : NONE; },
     date: (v) => { const d = localDay(v); return Number.isNaN(d.getTime()) ? NONE : shortDate.format(d); },
     day: (v) => { const d = localDay(v); return Number.isNaN(d.getTime()) ? NONE : dayName.format(d); },
   };
@@ -53,9 +55,36 @@
     if (known(message.now)) offset = message.now - Date.now();
     for (const fn of readers) tell(fn);
   }
+
+  /* ---- Data from other apps. A reader runs when its feed arrives and again on every update. ---- */
+  const feeds = {}; // name -> { state, data, at, error, app }
+  const feedReaders = new Map(); // name -> Map of reader to the time of the data it last saw
+  const seen = (name) => { const f = feeds[name]; return Boolean(f && f.data !== undefined && f.data !== null); };
+  function tellFeed(name) {
+    if (!seen(name)) return;
+    const { data: value, at } = feeds[name];
+    for (const [fn, last] of feedReaders.get(name) || []) if (last !== at) { feedReaders.get(name).set(fn, at); guarded(fn)(value, { at }); }
+    setTimeout(measure, 200); // how much there is to show is only known now
+  }
+  function receiveFeeds(next) {
+    for (const [name, feed] of Object.entries(next || {})) { feeds[name] = feed; tellFeed(name); }
+    waiting();
+  }
+  let cover = null;
+  /** Covers the drawing until something it asked for is there, and says what is being read or why it cannot be. */
+  function waiting() {
+    const names = [...feedReaders.keys()];
+    const show = () => {
+      if (!names.length || names.some(seen)) { if (cover) { cover.remove(); cover = null; } return; }
+      if (!cover) { cover = document.createElement('p'); cover.className = 'manifest-wait'; cover.setAttribute('role', 'status'); document.body.append(cover); }
+      const failed = names.map((n) => feeds[n]).find((f) => f && f.state === 'failed'); const loading = names.map((n) => feeds[n]).find((f) => f && f.state === 'loading');
+      cover.textContent = loading ? `Reading ${loading.app}` : failed ? `${failed.error}${/[.!?]$/.test(failed.error) ? '' : '.'} Then press Refresh.` : !page ? 'Open this drawing on the board to see its data' : names.some((n) => !feeds[n]) ? 'This drawing asks for data it has no source for. Choose Change and say what it should show.' : 'Reading';
+    };
+    if (document.body) show(); else document.addEventListener('DOMContentLoaded', waiting, { once: true });
+  }
   window.addEventListener('message', (event) => {
     if (!page || event.source !== page || !event.data) return;
-    if (event.data.type === 'manifest:data') receive(event.data);
+    if (event.data.type === 'manifest:data') { if (event.data.sessions) receive(event.data); receiveFeeds(event.data.feeds); }
     if (event.data.type === 'manifest:theme' && /^(day|night)$/.test(event.data.theme)) document.documentElement.dataset.theme = event.data.theme;
   });
 
@@ -158,7 +187,7 @@
     return node;
   }
 
-  const nothing = (node, text) => node.replaceChildren(h('p', { class: 'manifest-empty', text: text || 'Nothing recorded yet. This fills in by itself as you work.' }));
+  const nothing = (node, text) => node.replaceChildren(h('p', { class: 'manifest-empty', text: text || (feedReaders.size ? 'Nothing here right now' : 'Nothing recorded yet. This fills in by itself as you work.') }));
   const legend = (items, shape) => h('ul', { class: `manifest-legend is-${shape}` }, items.map((s) => h('li', null, h('i', { style: { background: s.color } }), s.name)));
   const colored = (list) => list.map((s, i) => ({ ...s, color: s.color || series(i) }));
   /** Past eight series the rest fold into Other, so a ninth colour is never made up. */
@@ -360,6 +389,11 @@
     get now() { return now(); },
     get theme() { return document.documentElement.dataset.theme || 'day'; },
     onData(fn) { readers.add(fn); if (data) tell(fn); return () => readers.delete(fn); },
+    onFeed(name, fn) {
+      const key = String(name); if (!feedReaders.has(key)) feedReaders.set(key, new Map());
+      feedReaders.get(key).set(fn, null); tellFeed(key); if (data) waiting();
+      return () => feedReaders.get(key).delete(fn);
+    },
     openSession(id) { post({ type: 'manifest:open-session', id: String(id) }); },
     fmt, h, tip, ticks, series, figures, bars,
     columns: (target, options) => chart(target, options, drawColumns),
@@ -379,5 +413,5 @@
 
   post({ type: 'manifest:ready' });
   // Opened on its own, outside the board: draw the empty state instead of waiting for data that will not come.
-  if (!page) addEventListener('load', () => { if (!data) receive({}); });
+  if (!page) addEventListener('load', () => { if (!data) { receive({}); waiting(); } });
 })();

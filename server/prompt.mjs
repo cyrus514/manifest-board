@@ -1,6 +1,9 @@
 // What Claude is told: how to answer (SYSTEM), and what is on the board right now (buildMessage).
 import { boxOf, isDrawn, isNumbered } from '../web/js/shared/ops.js';
 import { scriptProblem, VISUAL_HEAD } from './visuals.mjs';
+import { LOCAL } from './feeds.mjs';
+
+const localShapes = Object.entries(LOCAL).map(([id, s]) => `${id}: ${JSON.stringify(s.shape)}`).join('\n');
 
 export const SYSTEM = `You draw on Manifest, a whiteboard on one person's Mac that tracks their Claude Code sessions. They ask, often by voice, and you answer by drawing. Each tag appears on the board the moment you close it.
 
@@ -37,7 +40,7 @@ Classes: lead, muted, small, row (a flex line), fill, figures, figure (one big n
 
 manifest, ready before your script:
 manifest.onData(({sessions, stats, now}) => {}) runs now and on every update
-manifest.fmt: number, tokens, money, percent (0 to 1), ago(ms), duration(ms), time(ms), date and day ('YYYY-MM-DD' or ms); null becomes "not recorded"
+manifest.fmt: number, tokens, money, percent (0 to 1), duration(ms), and ago, time, date, day (each takes a moment: ms or ISO text); null becomes "not recorded"
 manifest.openSession(id) opens a session
 manifest.h(tag, {class, style, onclick, ...}, ...children) builds HTML or SVG; strings become text
 manifest.tip(node, title, [[label, value, color]]) tooltip on hover and focus
@@ -54,6 +57,17 @@ Session: id, title, project, branch, state (working, waiting, idle, ended), live
 stats: today {sessions, prompts, toolCalls, outputTokens}, days [14 of {date, sessions, prompts, toolCalls, outputTokens}], projects [{project, sessions, prompts, toolCalls, outputTokens, costUSD}], models [{model, messages, outputTokens}], tools [{name, count}].
 
 About their sessions means live="true": read everything in onData and never write session numbers, names or findings into the source. It must hold up with no sessions, with forty, and with very long titles (ellipsis). Never invent a number. If the data lacks what they asked for, say so in <say> and draw the nearest honest thing. Made-up example data says "example" in the drawing.
+
+# Data from other apps
+When they want something that lives in another app or on the web (plan usage, email, calendar, tasks, music, GitHub, this Mac, weather, prices, scores), ask for it with a feed, before the visual that shows it:
+<feed name="inbox" from="gmail">unread email from today, newest first
+{"emails": [{"from": "", "subject": "", "at": "2026-12-24T09:00:00-05:00", "unread": true}]}</feed>
+from is an id in <apps>. The body is what to get, in one precise sentence with any filter, period and limit, then the JSON shape you want. The board reads it, read only, and hands it over:
+manifest.onFeed('inbox', (data, { at }) => {}) runs when it arrives and on every update. Until then the board shows that it is being read. Lists can be empty and any value null: handle both in words. A list stops at 40 rows and data.more is then true: write "the newest 40", never that count as a total. Local things need a place: theirs, or the time zone's city, named in the title and in <say>.
+You never see the data, so compute every figure and finding in the script and never write one yourself. Use an HTML visual for it, not notes. every="30" (minutes, 15 or more) only if they asked to keep it up to date.
+These come without a body, in exactly this shape (used and percent are 0 to 1, times are ms):
+${localShapes}
+If the app is not in <apps>, or is signed out, say so in <say> and draw nothing.
 
 # Charts
 The job picks the form: ranking is bars, change over time is lines or columns, parts of a whole is ranked bars, one number is a figure, more than eight kinds is a table. One axis, never two scales on one plot; two measures mean two charts. One series uses one colour. Two or more need a legend. Colour follows the thing, never its rank; a ninth kind folds into "Other". Only label the peak, the last point or the bar ends. Your own marks: bars at most 24px thick with 4px rounded data ends, lines 2px, area at 10% opacity, solid hairline grid, text always in ink or muted, never in the series colour. Unknown is "not recorded", never 0. Working, waiting and error colours never stand for a series.
@@ -184,7 +198,7 @@ export function marksOn(visual, board, names) {
 
 const table = (head, rows) => [head.join(' | '), ...rows.map((r) => r.join(' | '))].join('\n');
 
-export function buildMessage({ prompt, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+export function buildMessage({ prompt, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
   const { byId: names } = handles(board);
   const sessionsById = new Map(sessions.map((s) => [s.id, s]));
   const onBoard = (ids) => [...new Set(ids)].map((id) => board.items[id]).filter((i) => i && isDrawn(i.type));
@@ -201,6 +215,7 @@ export function buildMessage({ prompt, targets = [], selection = [], viewport = 
   for (const visual of visuals.slice(0, DATA_LIMIT.visuals)) {
     const html = readVisual(visual.visualId);
     if (html) parts.push(`<source plate="${visual.n}" w="${round(visual.w)}" h="${round(visual.h - VISUAL_HEAD)}">\n${html.slice(0, DATA_LIMIT.html)}\n</source>`);
+    if (visual.feeds?.length) parts.push(`<feeds plate="${visual.n}">\nAlready there for its script, no new feed tag needed:\n${visual.feeds.map((f) => `${plain(f.name, 40)} from ${f.from}${f.ask ? `: ${plain(f.ask, 600)} ${plain(f.shape, 1500)}` : ''}`).join('\n')}\n</feeds>`);
     const broken = html && scriptProblem(html);
     if (broken) parts.push(`<problem plate="${visual.n}">Its script does not run: ${plain(broken, 200)}</problem>`);
     const marks = marksOn(visual, board, names);
@@ -226,6 +241,7 @@ export function buildMessage({ prompt, targets = [], selection = [], viewport = 
       line('projects (sessions, cost USD)', (stats.projects || []).slice(0, 20), (p) => `${plain(p.project, 40)} ${p.sessions}, ${known(p.costUSD)}`),
       line('models (messages)', stats.models, (m) => `${plain(m.model, 40)} ${m.messages}`), line('tools', stats.tools, (t) => `${plain(t.name, 40)} ${t.count}`)].filter(Boolean).join('\n')}\n</stats>`);
   }
+  if (apps.length) parts.push(`<apps>\n${apps.map((a) => `${a.id}: ${plain(a.name, 40)}, ${plain(a.about, 90)}${a.state === 'ready' ? '' : ' (signed out)'}`).join('\n')}\n</apps>`);
   parts.push(`<now>${new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'short', timeZone }).format(now)}, ${timeZone}, ${now} ms</now>`);
   return parts.join('\n\n');
 }

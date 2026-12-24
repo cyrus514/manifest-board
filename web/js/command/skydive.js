@@ -50,7 +50,7 @@ export function renderSkydive(panel, { client, run } = {}) {
       make('ol', { className: 'skydive-steps' },
         step(1, 'Copy the instructions', box, copy, again, told),
         step(2, 'Paste them into Skydive', make('p', {}, 'In the ChatGPT app, open Settings, then Skydive. Press Edit next to Custom instructions, then paste.')),
-        step(3, 'Start talking', keys('Keep this window in front. Press ', key('Control+Space'), ' and talk.'))),
+        step(3, 'Start talking', keys('Keep the board in front. Press ', key('Control+Space'), ' and talk.'))),
       make('section', {}, make('h3', {}, 'Things to say'), says),
       make('section', {}, make('h3', {}, 'Good to know'), make('ul', { className: 'skydive-facts' }, ...[
         'Skydive needs a ChatGPT Pro plan or a Business Premium seat. There is also a free holiday trial of up to 60 minutes a week, rolling out until 2 January 2027.',

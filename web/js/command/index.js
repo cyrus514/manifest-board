@@ -26,6 +26,7 @@ function button(className, text, glyph, onClick) {
 const running = (job) => job.state === 'thinking' || job.state === 'drawing';
 const sentence = (text) => { const t = String(text || '').trim(); return /[.!?]\s/.test(t) ? t : t.replace(/\.$/, ''); };
 const ended = (text) => (/[.!?"]$/.test(text) ? text : `${text}.`);
+const upper = (text) => text.replace(/^./, (c) => c.toUpperCase());
 const elapsed = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} ${s === 1 ? 'second' : 'seconds'}` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
 export function createCommand({ root, client, board, openSession, openPanel, closePanel, onSwarm, setTheme }) {
@@ -89,7 +90,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, recent, scene, viewport: board.viewport() });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, recent, scene, viewport: board.viewport() });
 
   async function step(which, times) {
     let result = null; let n = 0;
@@ -114,6 +115,29 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       if (!jobs.length) return { say: 'Nothing is being drawn right now. To take back the last change, say "undo".' };
       const results = await Promise.all(jobs.map((j) => client.cancel(j.id)));
       return { say: jobs.length > 1 ? `Stopped ${jobs.length} drawings` : results[0].say === 'Stopping.' ? 'Stopped' : results[0].say };
+    },
+    /** Reads the data behind drawings again, and says so once it is there: whoever asked by voice waits for this line. */
+    async refresh({ ids, show: reveal }) {
+      if (reveal) board.fit(ids);
+      const started = Date.now(); await client.refresh(ids);
+      const feeds = [...new Map(ids.flatMap((id) => client.board.items[id]?.feeds || []).map((f) => [f.key, f])).values()]; const name = ids.length > 4 ? `${ids.length} drawings` : nameOf(ids, client.board);
+      let words = '';
+      const off = client.on('feed', check);
+      function check() {
+        const values = feeds.map((f) => client.feeds[f.key]); if (Date.now() - started < 180000 && values.some((v) => !v || v.state === 'loading')) return;
+        off(); if (!words || shown.text !== sentence(words)) return; // Something newer is being said.
+        const failed = values.find((v) => v?.state === 'failed');
+        show(failed ? `${failed.name} was not read: ${failed.error}` : reveal ? words : `${upper(name)} ${ids.length > 1 ? 'are' : 'is'} up to date`, { tone: failed ? 'problem' : 'info' });
+      }
+      setTimeout(check, 50); // once the words below are on screen
+      words = reveal ? '' : `Refreshing ${name}`;
+      return null;
+    },
+    async ready({ name }) {
+      const v = board.viewport(); const { applied } = await client.addReady(name, { x: v.x + v.w / 2, y: v.y + v.h / 2 }); const { id, n } = applied[0].item;
+      for (let i = 0; i < 40 && !client.board.items[id]; i += 1) await new Promise((ok) => setTimeout(ok, 50)); // it comes back with the next change
+      recent = [id]; if (client.board.items[id]) board.reveal([id]);
+      return { say: `Added your AI usage. It is number ${n}.`, buttons: [UNDO()] };
     },
     say: () => null,
   };
@@ -216,7 +240,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   function suggesting(on) {
     const open = on && !input.value.trim();
     if (open) {
-      list.replaceChildren(...suggest({ board: client.board, sessions: client.sessions, selection: board.selection }).map(({ text, claude }) => {
+      list.replaceChildren(...suggest({ board: client.board, sessions: client.sessions, sources: client.sources.list, selection: board.selection }).map(({ text, claude }) => {
         const row = make('li'); const el = make('button', 'cmd-suggestion'); el.append(make('span', '', text));
         if (claude) el.append(make('span', 'cmd-by', 'Claude draws it'));
         el.addEventListener('click', () => run(text, { fromBar: true })); row.append(el); return row;

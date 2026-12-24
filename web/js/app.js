@@ -7,6 +7,7 @@ import { createBoard } from './board/index.js';
 import { createSessionViews } from './sessions/index.js';
 import { createCommand } from './command/index.js';
 import { renderSkydive } from './command/skydive.js';
+import { renderApps } from './apps.js';
 import { createScenes } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
@@ -29,6 +30,8 @@ function setTheme(name) {
 function themeChanged() {
   $('toggle-theme').innerHTML = `${icon(isNight() ? 'sun' : 'moon')}<span>${isNight() ? 'Day' : 'Night'}</span>`;
   $('toggle-theme').setAttribute('aria-label', isNight() ? 'Switch to day colours' : 'Switch to night colours');
+  // The Mac app paints its title bar in the colour at the top of the sky.
+  $('theme-color').content = (getComputedStyle(document.documentElement).getPropertyValue('--board-sky').match(/(?:oklch|rgba?)\([^)]*\)|#\w+/) || ['#cde7fb'])[0];
   dispatchEvent(new CustomEvent('manifest-theme', { detail: isNight() ? 'night' : 'day' }));
 }
 
@@ -36,6 +39,7 @@ function themeChanged() {
 const PANELS = {
   sessions: (args) => views.renderList(panel, { onReveal: revealSession, ...args }),
   session: (args) => views.renderDetail(panel, args.sessionId),
+  apps: () => renderApps(panel, { client, run: (text) => command.run(text) }),
   skydive: () => renderSkydive(panel, { client, run: (text) => command.run(text) }),
 };
 function openPanel(name, args = {}) {
@@ -60,13 +64,11 @@ function closePanel() {
   panel.replaceChildren();
   stage.classList.remove('has-panel');
   markPanelButtons();
-  if (from === 'sessions') $('open-sessions').focus({ preventScroll: true });
-  if (from === 'skydive') $('open-skydive').focus({ preventScroll: true });
+  $(`open-${from}`)?.focus({ preventScroll: true });
 }
 const togglePanel = (name) => (open && open.name === name ? closePanel() : openPanel(name));
 function markPanelButtons() {
-  $('open-sessions').setAttribute('aria-expanded', String(open?.name === 'sessions'));
-  $('open-skydive').setAttribute('aria-expanded', String(open?.name === 'skydive'));
+  for (const name of ['sessions', 'apps', 'skydive']) $(`open-${name}`).setAttribute('aria-expanded', String(open?.name === name));
 }
 panel.addEventListener('panel-close', closePanel);
 
@@ -166,9 +168,12 @@ markZoom();
 /* ---- Top bar ---- */
 $('open-sessions').innerHTML = `${icon('list')}<span>Sessions</span>`;
 $('open-sessions').setAttribute('aria-label', 'Sessions');
+$('open-apps').innerHTML = `${icon('blocks')}<span>Apps</span>`;
+$('open-apps').setAttribute('aria-label', 'Apps the board can read');
 $('open-skydive').innerHTML = `${icon('mic')}<span>Skydive</span>`;
 $('open-skydive').setAttribute('aria-label', 'Talk to the board with Skydive');
 $('open-sessions').addEventListener('click', () => togglePanel('sessions'));
+$('open-apps').addEventListener('click', () => togglePanel('apps'));
 $('open-skydive').addEventListener('click', () => togglePanel('skydive'));
 $('toggle-theme').addEventListener('click', () => setTheme(isNight() ? 'day' : 'night'));
 systemNight.addEventListener('change', themeChanged);

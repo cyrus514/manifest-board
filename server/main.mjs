@@ -1,19 +1,26 @@
 // Manifest: a local whiteboard for Claude Code sessions. Serves the page, the board and live events on this Mac only.
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { cpSync, createReadStream, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { createSessions } from './sessions.mjs';
-import { createAI } from './ai.mjs';
-import { findSpace, DEFAULT_SIZE } from '../web/js/shared/ops.js';
+import { cleanEnv, createAI } from './ai.mjs';
+import { createFeeds } from './feeds.mjs';
+import { READY } from './ready.mjs';
+import { VISUAL_HEAD } from './visuals.mjs';
+import { boxOf, findSpace, DEFAULT_SIZE } from '../web/js/shared/ops.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const WEB = join(ROOT, 'web');
 const PORT = Number(process.env.PORT || 4848);
-const DATA = resolve(process.env.DATA_DIR || join(ROOT, 'data'));
+/** One place for the board however it is started: from the app, the launcher or a terminal. */
+const HOME_DATA = process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'Manifest') : join(ROOT, 'data');
+const DATA = resolve(process.env.DATA_DIR || HOME_DATA);
+// Boards used to be kept beside the code. The first start copies one over and leaves the old one where it is.
+if (!process.env.DATA_DIR && !existsSync(join(DATA, 'board.json')) && existsSync(join(ROOT, 'data', 'board.json')) && DATA !== join(ROOT, 'data')) cpSync(join(ROOT, 'data'), DATA, { recursive: true });
 const CLAUDE = resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
 const ASSETS = join(DATA, 'assets');
 mkdirSync(ASSETS, { recursive: true });
@@ -27,7 +34,8 @@ const store = createStore({ dataDir: DATA });
 const sessions = createSessions({ claudeDir: CLAUDE, cacheDir: join(DATA, 'cache') });
 const streams = new Set();
 const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) res.write(text); };
-const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT });
+const feeds = createFeeds({ store, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0 });
+const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds });
 
 store.on('board', (change) => broadcast('board', change));
 
@@ -96,6 +104,21 @@ function sendFile(res, base, name, headers = {}) {
 }
 
 /* ---- Routes ---- */
+const TALLEST = 1000;
+const roomy = new Set();
+/** How much an app sends is only known once it is there. A new drawing then grows once, as far down as there is free space. Not an undo step. */
+function makeRoom(id, visualId, need) {
+  const item = store.board.items[id];
+  if (item?.type !== 'visual' || !item.feeds?.length || item.visualId !== visualId || !Number.isFinite(need)) return null;
+  if (roomy.has(visualId) || Date.now() - Math.max(item.createdAt || 0, feeds.firstAt(item.feeds)) > 5 * 60000) return item.h;
+  roomy.add(visualId);
+  const want = Math.min(TALLEST, Math.ceil(need) + VISUAL_HEAD); const gap = 24;
+  const below = store.board.order.map((other) => store.board.items[other]).filter((o) => o.id !== id && !['arrow', 'scene', 'frame'].includes(o.type)).map((o) => boxOf(store.board, o)).filter((b) => b.x < item.x + item.w && b.x + b.w > item.x && b.y >= item.y + item.h - 1).map((b) => b.y - gap - item.y);
+  const h = Math.floor(Math.min(want, ...below));
+  if (h > item.h + 8) store.commit([{ op: 'update', id, patch: { h } }], { label: 'Made room', undoable: false });
+  return store.board.items[id].h;
+}
+
 async function route(req, res) {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   let path;
@@ -106,11 +129,11 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
-    streams.add(res);
+    streams.add(res); feeds.lookIfOld(); feeds.tend();
     const beat = setInterval(() => res.write(': here\n\n'), 20000);
     req.on('close', () => { clearInterval(beat); streams.delete(res); });
     return undefined;
@@ -132,6 +155,17 @@ async function route(req, res) {
     if (!String(body.prompt || '').trim()) throw new HttpError(400, 'Say what to draw');
     return json(res, 202, ai.start(body));
   }
+  if (key === 'POST /api/feeds/refresh') { const { ids } = await readJson(req); return json(res, 200, feeds.refresh(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [])); }
+  if (key === 'POST /api/sources/look') { await readJson(req); feeds.look(); return json(res, 202, feeds.sources()); }
+  if (key === 'POST /api/ready') {
+    // Drawings that are the same for everybody come straight from the board: no wait, and nothing off the Claude plan.
+    const { name, at } = await readJson(req); const made = Object.hasOwn(READY, name) && READY[name];
+    if (!made) throw new HttpError(404, 'There is no ready-made drawing with that name');
+    const near = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: at.x, y: at.y } : { x: 0, y: 0 };
+    const item = { type: 'visual', visualId: ai.saveVisual(made.html), title: made.title, prompt: made.title, live: true, feeds: made.feeds.map(feeds.clean), w: made.w, h: made.h, by: 'board', ...findSpace(store.board, made.w, made.h, near) };
+    return json(res, 200, store.commit([{ op: 'add', item }], { label: `Added ${made.title}` }));
+  }
+  if (key === 'POST /api/visual-height') { const { id, visualId, h } = await readJson(req); return json(res, 200, { h: makeRoom(id, visualId, h) }); }
   let match = path.match(/^\/api\/ai\/([\w-]+)\/cancel$/);
   if (match && req.method === 'POST') return json(res, 200, ai.cancel(match[1]));
   match = path.match(/^\/api\/sessions\/([\w-]+)$/);
@@ -175,10 +209,12 @@ if (store.isNew) seatSessions([...sessions.list()].sort((a, b) => Number(b.live)
 else seatSessions(sessions.list().filter((s) => s.live));
 server.listen(PORT, '127.0.0.1', () => console.log(`Manifest is open at http://localhost:${PORT}`));
 
+// Started by the Mac app: stop when it does, even if it was forced to quit.
+if (process.env.MANIFEST_APP) { process.stdin.on('end', () => close()).on('error', () => {}); process.stdin.resume(); }
 let closing = false;
 function close() {
   if (closing) return; closing = true;
-  ai.stop(); sessions.stop(); store.saveNow();
+  ai.stop(); feeds.stop(); sessions.stop(); store.saveNow();
   for (const res of streams) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

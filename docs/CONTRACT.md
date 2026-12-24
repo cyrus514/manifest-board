@@ -1,6 +1,6 @@
 # How Manifest fits together
 
-A local whiteboard (http://localhost:4848) that tracks every Claude Code session on this Mac and draws whatever the user asks for, driven by mouse, keyboard, or voice through OpenAI Skydive. Named after the manifest board at a skydiving drop zone. Zero runtime dependencies: Node 26, browser ES modules, no build step.
+A local whiteboard (http://localhost:4848) that tracks every Claude Code session on this Mac and draws whatever the user asks for, driven by mouse, keyboard, or voice through OpenAI Skydive. Named after the manifest board at a skydiving drop zone. Zero runtime dependencies: Node, browser ES modules, no build step. The Mac app is one Swift file around the same page.
 
 **The look (the user's choice, it replaces the first design): Liquid Glass controls over a calm full-window canvas, after macOS, Freeform and Excalidraw.** Controls float as clear glass (`.glass` in app.css, refraction from `shared/glass.js`). What sits on the board is solid: white rounded cards, flat pastel sticky notes, and hand-drawn shapes, arrows and text in `--font-hand`.
 
@@ -28,15 +28,17 @@ It watches the screen as live video, moves the real pointer, clicks, types. It *
 | Artist | `server/ai.mjs` `server/visuals.mjs` `server/prompt.mjs` `web/js/visual-runtime.js` `test/ai.test.mjs` |
 | Canvas | `web/js/board/*` `web/board.css` `test/board.test.mjs` |
 | Session cards | `web/js/sessions/*` `web/sessions.css` |
+| Data from other apps | `server/feeds.mjs` `server/ready.mjs` `web/js/apps.js` `web/js/command/apps.js` `test/feeds.test.mjs` |
+| Mac app | `app/Manifest.swift` `app/Manifest.icns` `scripts/make-app.sh` |
 | Command | `web/js/command/*` `web/command.css` `bin/manifest.mjs` `docs/skydive-instructions.txt` `test/command.test.mjs` |
 
 Start with `web/js/shared/ops.js` and `client.js`: they are the data model.
 
 ## Item fields (see ops.js)
-`id type x y w h n? by createdAt` plus: session `sessionId` · agent `sessionId agentId title` · note `text color` · text `text size color` · shape `shape text color` · arrow `from to label style color` (from/to = `{id}` or `{x,y}`) · ink `points color width` (points relative to x,y) · visual `visualId title prompt live` · image `assetId title` · frame `title color` · scene `title` (a saved view: a named box, never drawn, never numbered, left out of selection, bounds and findSpace; read them with `scenesOf(board)`, and skip types where `isDrawn(type)` is false).
+`id type x y w h n? by createdAt` plus: session `sessionId` · agent `sessionId agentId title` · note `text color` · text `text size color` · shape `shape text color` · arrow `from to label style color` (from/to = `{id}` or `{x,y}`) · ink `points color width` (points relative to x,y) · visual `visualId title prompt live feeds` · image `assetId title` · frame `title color` · scene `title` (a saved view: a named box, never drawn, never numbered, left out of selection, bounds and findSpace; read them with `scenesOf(board)`, and skip types where `isDrawn(type)` is false).
 
 ## HTTP
-`GET /api/state` `{board, sessions, stats, jobs, ai}` · `GET /api/events` SSE `board` `sessions` `job` · `POST /api/ops {ops,label,origin}` → `{rev,applied}` · `POST /api/undo|redo` → `{ok,say}` · `GET /api/sessions/:id` SessionDetail · `POST /api/ai {prompt, targets?:[itemId], selection?:[itemId], viewport?:{x,y,w,h}, model?}` → Job · `POST /api/ai/:id/cancel` · `GET /visual/:visualId?theme=day|night` · `POST /api/assets` (raw image) → `{assetId}` · `GET /api/skydive` `{instructions}`.
+`GET /api/state` `{board, sessions, stats, jobs, ai, feeds, sources}` · `GET /api/events` SSE `board` `sessions` `job` `feed` `sources` · `POST /api/feeds/refresh {ids}` (none means all) → `{count, names}` · `POST /api/sources/look` · `POST /api/ready {name, at}` adds a ready-made drawing · `POST /api/visual-height {id, visualId, h}` · `POST /api/ops {ops,label,origin}` → `{rev,applied}` · `POST /api/undo|redo` → `{ok,say}` · `GET /api/sessions/:id` SessionDetail · `POST /api/ai {prompt, targets?:[itemId], selection?:[itemId], viewport?:{x,y,w,h}, model?}` → Job · `POST /api/ai/:id/cancel` · `GET /visual/:visualId?theme=day|night` · `POST /api/assets` (raw image) → `{assetId}` · `GET /api/skydive` `{instructions}`.
 
 ## A. `createSessions({claudeDir, cacheDir})`
 Returns `{ start(): Promise, stop(), list(): SessionSummary[], detail(id): Promise<SessionDetail|null>, stats(): Stats, on('change', fn) }`.
@@ -52,8 +54,18 @@ Returns `{ start(request): Job, cancel(id), jobs(): Job[], info(): {available, r
 Job: `{ id, prompt, state:'thinking'|'drawing'|'done'|'failed'|'cancelled', say, error?, at:{x,y,w,h}|null, startedAt, endedAt?, items:[itemId], written:number }`, broadcast as SSE `job` on each change (at most 5 a second).
 Runs the local `claude` CLI headless: `claude -p --output-format stream-json --include-partial-messages --verbose --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --system-prompt ... --model ...`, prompt on stdin, cwd = an empty folder in dataDir.
 
+## Data from other apps: `createFeeds({store, dataDir, broadcast, watched, cleanEnv})`
+A drawing asks with `<feed name="inbox" from="gmail">what to get, then a JSON shape</feed>` and reads it with `manifest.onFeed('inbox', (data, {at}) => {})`. The server keeps the answer in `feeds.json` (mode 600) under a key made of the source, the question and the shape, so equal questions share one answer. Value: `{state:'loading'|'ready'|'failed', data, at, error, name}`; the last good data stays when a later read fails.
+
+Rules that must hold:
+- **The model that draws never sees the data**, and the model that reads never sees the board. Words in an email can reach neither the board's tools nor other apps.
+- **Reading only.** A reader gets one app's reading tools (`APPS`, or `reads()` for an app nobody has looked at yet). Every other tool is passed to `--disallowedTools`.
+- **A drawing gets only the feeds it named**, inside a frame with no network.
+- `LOCAL` sources cost nothing and are read again on their own while a page is open. The rest use the person's Claude plan: only when made, on refresh, or at an interval they asked for (15 minutes or more).
+- No passwords, tokens or keychain items are read. Plan usage comes from `claude -p /usage` and from `codex app-server`.
+
 ## Visual runtime (inside each visual's iframe, `sandbox="allow-scripts"`)
-`window.manifest = { sessions, stats, theme, onData(fn) /* called now and on every update */, openSession(id), fmt:{number, tokens, money, ago, duration} }`. The page posts `{type:'manifest:data', sessions, stats, now}` after the frame posts `{type:'manifest:ready'}`, then on every sessions event. The frame may post `{type:'manifest:open-session', id}`. The page checks `event.source` is one of its own visual frames and ignores anything else. CSS custom properties from tokens.css are available in the visual.
+`window.manifest = { sessions, stats, theme, onData(fn) /* called now and on every update */, onFeed(name, fn), openSession(id), fmt:{number, tokens, money, ago, duration} }`. The page posts `{type:'manifest:data', sessions, stats, now, feeds}` after the frame posts `{type:'manifest:ready'}`, then on every sessions event. The frame may post `{type:'manifest:open-session', id}`. The page checks `event.source` is one of its own visual frames and ignores anything else. CSS custom properties from tokens.css are available in the visual.
 
 ## C. `createBoard({ root, client, renderers, onOpen, onStatus })`
 `renderers` maps an item type to `{ mount(el, item), update(el, item), unmount?(el) }` for session and agent; the board draws the rest. Returns `{ setTool(name), tool, zoomIn(), zoomOut(), zoomTo(scale), fit(ids?), reveal(ids), select(ids), selection:string[], viewport():{x,y,w,h,scale}, on('selection'|'viewport'|'tool', fn), refresh(type) /* re-run update on items of a type */, duplicate(), removeSelected(), editText(id) }`.
@@ -67,4 +79,4 @@ Returns `{ renderers:{session, agent}, renderDetail(panel, sessionId), renderLis
 Returns `{ focus(), run(text), status(text, tone?:'info'|'problem') }`. `parse(text, { board, selection, sessions, viewport })` is pure and exported from `web/js/command/parse.js`. `renderSkydive(panel)` is exported from `web/js/command/skydive.js`.
 
 ## Running your own copy
-`PORT=48xx DATA_DIR=<your scratch folder> node server/main.mjs` from the project root. Ports: A 4851, B 4852, C 4853, D 4854, E 4855. Never use 4848 or the project's own `data/`. If a sibling module is not there yet, copy the project to your scratch folder and stub it there. Screenshots: `node <scratchpad>/shot.mjs <url> <out.png> [--w --h --dark --wait ms --steps file.mjs]` (read its header), then look at the PNG with Read. Kill what you start.
+`PORT=4851 DATA_DIR=<a scratch folder> node server/main.mjs` from the project root. Never test on 4848 or in `~/Library/Application Support/Manifest`: that is the person's own board.

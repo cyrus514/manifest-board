@@ -24,7 +24,7 @@ const MAX_TAGS = 200;
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
 
-const TAGS = ['say', 'drawing', 'visual', 'note', 'text', 'shape', 'arrow', 'frame', 'move', 'edit', 'remove', 'swarm'];
+const TAGS = ['say', 'feed', 'drawing', 'visual', 'note', 'text', 'shape', 'arrow', 'frame', 'move', 'edit', 'remove', 'swarm'];
 const NO_BODY = new Set(['drawing', 'move', 'remove', 'swarm']);
 const OPEN = new RegExp(`<(${TAGS.join('|')})(?=[\\s/>])`, 'i');
 const CLOSE = new RegExp(`</(?:${TAGS.join('|')})?\\s*>`, 'i');
@@ -193,7 +193,7 @@ export function heightFor(item, w) {
  * Applies one answer. Each part shows at once; the whole answer is one undo step.
  * That needs store.record(label, forward, inverse). Without it the changes are kept back and made together at the end.
  */
-export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {} }) {
+export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null }) {
   const live = typeof store.record === 'function';
   const shadow = live ? null : copyOf(store.board);
   const board = () => shadow || store.board;
@@ -203,6 +203,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const touched = []; const missing = new Set(); const refused = new Set(); const problems = new Set();
   const waiting = [];             // arrows whose ends have not been drawn yet
   let origin = null; let beside = null; let slot = null;
+  const asked = [];               // what this answer wants from other apps
   const allowed = mayRemove(prompt);
 
   function commit(ops) {
@@ -271,14 +272,16 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (!html) return;
     if (html.length > MAX_HTML) { problems.add('One drawing was too large to keep.'); return; }
     const visualId = visuals.save(html);
+    // A drawing keeps the feeds its script reads: the new ones, and on a change the ones it already had.
+    const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || [])]; const named = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);
     const warn = (id) => { const { n } = board().items[id]; if (scriptProblem(html)) problems.add(`The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`); };
     const isLive = attrs.live !== undefined ? yes(attrs.live) : /manifest\s*\.\s*(?:onData|sessions|stats)/.test(html);
     if (place.replace && board().items[place.replace.id]) {
-      commit([{ op: 'update', id: place.replace.id, patch: { visualId, live: isLive, prompt, ...(attrs.title && attrs.title !== 'true' ? { title: attrs.title } : {}), ...(attrs.w || attrs.h ? { w: place.w, h: place.h } : {}) } }]);
+      commit([{ op: 'update', id: place.replace.id, patch: { visualId, live: isLive, prompt, ...(named.length || board().items[place.replace.id].feeds ? { feeds: named } : {}), ...(attrs.title && attrs.title !== 'true' ? { title: attrs.title } : {}), ...(attrs.w || attrs.h ? { w: place.w, h: place.h } : {}) } }]);
       touch(place.replace.id); warn(place.replace.id);
       return;
     }
-    const id = add({ type: 'visual', visualId, title: attrs.title || prompt.slice(0, 60), prompt, live: isLive, x: place.x, y: place.y, w: place.w, h: place.h });
+    const id = add({ type: 'visual', visualId, title: attrs.title || prompt.slice(0, 60), prompt, live: isLive, ...(named.length ? { feeds: named } : {}), x: place.x, y: place.y, w: place.w, h: place.h });
     warn(id);
     if (attrs.id) names.set(attrs.id, id);
     if (place.grouped) group.push(id);
@@ -383,6 +386,14 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   function take({ name, attrs, body }) {
     if (name !== 'move') flushMoves();
     switch (name) {
+      case 'feed': {
+        // "unread email today", then the example shape from the first brace on.
+        const [, ask, shape] = body.trim().match(/^([^{[]*)([{[][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source;
+        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every });
+        if (!feed) { problems.add(`${upperFirst(from || 'That app')} is not connected, so its part stays empty. Say "show my apps" to see what is.`); return; }
+        asked.push(feed); feeds.read(feed); // started now, so it is often there before the drawing is
+        return;
+      }
       case 'drawing': {
         const w = within(numberOr(attrs.w ?? attrs.width, 640), 80, 6000); const h = within(numberOr(attrs.h ?? attrs.height, 400), 60, 6000);
         if (!origin) { origin = space(w, h); onPlace({ ...origin, w, h }); }
@@ -479,7 +490,9 @@ export function plainError(text, { resetsAt = null } = {}) {
   return 'Claude stopped before it finished. Try again.';
 }
 
-export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS }) {
+const upperFirst = (text) => String(text).replace(/^./, (c) => c.toUpperCase());
+
+export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null }) {
   const visuals = createVisuals({ dataDir, port });
   const room = join(dataDir, 'claude-runs-here'); // an empty folder, so no project instructions are read
   mkdirSync(room, { recursive: true });
@@ -549,7 +562,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     job.say = '';
     const short = job.prompt.replace(/\s+/g, ' ').slice(0, 80);
     const drawing = createDrawing({
-      store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport,
+      feeds, store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport,
       reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && other.at).map((other) => other.at),
       onPlace: ({ x, y, w, h }) => { job.at = { x, y, w, h }; },
     });
@@ -617,7 +630,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         resolve();
       }
 
-      child.stdin.end(buildMessage({ prompt: job.prompt, targets: job.targets, selection: job.selection, viewport: job.viewport, board: store.board, sessions: sessions.list(), stats: sessions.stats(), readVisual: visuals.read }));
+      child.stdin.end(buildMessage({ prompt: job.prompt, targets: job.targets, selection: job.selection, viewport: job.viewport, board: store.board, sessions: sessions.list(), stats: sessions.stats(), apps: feeds ? feeds.sources().list : [], readVisual: visuals.read }));
     });
   }
 
@@ -634,7 +647,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   return {
     start, cancel, info,
     jobs: () => { prune(); return [...jobs.values()].map(view); },
-    serveVisual: visuals.serve,
+    serveVisual: visuals.serve, saveVisual: visuals.save,
     stop() { stopped = true; for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) { job.stopping = 'cancel'; job.child.kill('SIGTERM'); } } },
   };
 }

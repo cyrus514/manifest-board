@@ -86,6 +86,11 @@ const FIELD = {
   by: (v) => oneOf(v, 'by', ['you', 'claude', 'cli', 'board']),
   createdAt: (v) => num(v, 'createdAt', 1e14),
   width: (v) => Math.min(24, Math.max(1, num(v, 'width', 24))),
+  // What a drawing reads from other apps: a name for its script, where it comes from, and what to ask for.
+  feeds: (v) => {
+    if (!Array.isArray(v) || v.length > 6) fail('feeds must be a list of up to 6');
+    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))) }));
+  },
   points: (v) => {
     if (!Array.isArray(v) || v.length < 1 || v.length > LIMIT.points) fail(`points must hold 1 to ${LIMIT.points} pairs`);
     return v.map((p) => [num(p[0], 'point', LIMIT.coord), num(p[1], 'point', LIMIT.coord)]);

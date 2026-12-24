@@ -103,6 +103,7 @@ label { display: inline-flex; align-items: center; gap: var(--space-xs); min-hei
 .manifest-scroll thead th { position: sticky; top: 0; background: var(--color-paper-3); }
 .manifest-open { min-height: 0; padding: 0; border: 0; background: transparent; text-align: left; justify-content: flex-start; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
 .manifest-empty { margin: auto 0; color: var(--color-muted); font-size: var(--text-md); max-width: 44ch; }
+.manifest-wait { position: fixed; inset: 0; z-index: 9998; display: grid; place-content: center; max-width: none; padding: var(--space-xl); text-align: center; text-wrap: balance; background: var(--color-paper-3); color: var(--color-muted); font-size: var(--text-md); }
 .manifest-grid { stroke: var(--color-rule); stroke-width: 1; } .manifest-base { stroke: var(--color-ink-rule); stroke-width: 1; }
 svg .manifest-axis { fill: var(--color-muted); } svg .manifest-end { fill: var(--color-ink); font-weight: 500; }
 .manifest-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; } .manifest-area { opacity: 0.1; }

@@ -1,14 +1,15 @@
 // What a sentence means. Simple board commands come back as changes to make at once; anything else goes to Claude. Pure, no DOM.
 import { applyOps, byNumber } from '../shared/ops.js';
 import { adding } from './add.js';
+import { reading } from './apps.js';
 import { changing } from './change.js';
 import { looking } from './look.js';
 import { BOARD_COLOR, NUMBER, noSuch, Problem, straighten, stripLead, stripTail, wordToNumber } from './words.js';
 
-const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], viewport: null, ...ctx, board: ctx.board || { items: {}, order: [] } });
+const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], sources: [], viewport: null, ...ctx, board: ctx.board || { items: {}, order: [] } });
 
 /**
- * parse(text, { board, selection, sessions, viewport, recent?, scene?, by? }) returns one of
+ * parse(text, { board, selection, sessions, viewport, sources?, recent?, scene?, by? }) returns one of
  *   {kind:'ops', ops, label, say, reveal?, fit?, scene?} · {kind:'view', action, args, say} · {kind:'ai', prompt, targets} · {kind:'problem', say, tone?:'info'}
  * `recent` is what the last command touched, for "it" when nothing is selected. `scene` is the id of the scene last shown.
  */
@@ -17,7 +18,7 @@ export function parse(text, options) {
   const free = stripLead(raw) || raw; const cmd = stripTail(free);
   if (!cmd) return { kind: 'problem', say: 'Type or say what the board should do, for example "connect 3 to 5".' };
   try {
-    for (const [rules, words] of [[looking.free, free], [looking.first, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
+    for (const [rules, words] of [[looking.free, free], [looking.first, cmd], [reading, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
       for (const rule of rules) { const found = rule(words, ctx); if (found) return found; }
     }
     return { kind: 'ai', prompt: raw, targets: targetsIn(cmd, ctx) };
@@ -62,7 +63,7 @@ function targetsIn(text, ctx) {
 }
 
 /* ---- Several commands in one breath ---- */
-const VERB = '(?:connect|link|disconnect|move|put|place|bring|send|swap|make|colou?r|paint|turn|rename|change|duplicate|copy|remove|delete|clear|group|frame|tidy|arrange|line up|stack|align|add|write|zoom|show|go|find|open|close|select|undo|redo|save|use|switch|draw|create)';
+const VERB = '(?:connect|link|disconnect|move|put|place|bring|send|swap|make|colou?r|paint|turn|rename|change|duplicate|copy|remove|delete|clear|group|frame|tidy|arrange|line up|stack|align|add|write|zoom|show|go|find|open|close|select|undo|redo|save|use|switch|draw|create|refresh)';
 const FREE_TEXT = /\b(?:saying|says?|called|named|titled|labell?ed|reads?|reading|text|heading|title|rename|call|down|save|remember)\b|:|"/i;
 
 /** Cuts at "then" and new lines, and at "and" or a full stop when a new command clearly follows. Quoted words are never cut. */

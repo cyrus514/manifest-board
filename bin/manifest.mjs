@@ -8,6 +8,8 @@ const HELP = `Post to the Manifest board.
   manifest note "text" [--color red] [--near 3]   Add a note
   manifest draw "a chart of ..." [--wait]         Ask Claude to draw; --wait stays until it is done
   manifest do "connect 3 to 5"                    Run a command, as in the bar on the board
+  manifest refresh 7                              Read the data behind 7 again; without a number, all of it
+  manifest apps                                   List the apps the board can read
   manifest list                                   List what is on the board, by number
   manifest undo                                   Take back the last change
   manifest redo                                   Put it back
@@ -74,16 +76,33 @@ async function step(which, times = 1) {
   return say;
 }
 
+/** Asks for fresh data and stays until it is there. */
+async function refresh(state, ids) {
+  const { names } = await api('POST', '/api/feeds/refresh', { ids });
+  if (!names.length) return 'Nothing on the board reads from another app yet';
+  const keys = Object.values(state.board.items).filter((i) => !ids.length || ids.includes(i.id)).flatMap((i) => i.feeds || []).map((f) => f.key);
+  for (let i = 0; i < 260; i += 1) {
+    await new Promise((ok) => setTimeout(ok, 700));
+    const { feeds } = await api('GET', '/api/state'); const now = keys.map((key) => feeds[key]).filter(Boolean);
+    if (now.some((f) => f.state === 'loading')) continue;
+    const failed = now.find((f) => f.state === 'failed'); if (failed) throw new Stop(`${failed.name} was not read: ${failed.error}`);
+    return `Up to date: ${names.join(', ')}`;
+  }
+  throw new Stop('It is taking longer than usual. The board shows it when it is there.');
+}
+const apps = ({ sources }) => sources.list.map((s) => `${s.name.padEnd(18)}  ${s.state === 'ready' ? `"${s.say}"` : 'Sign in at claude.ai/settings/connectors'}`).join('\n');
+
 async function run(state, text) {
   if (!text) throw new Stop('Say what to do: manifest do "connect 3 to 5"');
-  const steps = parseAll(text, { board: state.board, sessions: state.sessions, by: 'cli' });
-  const view = steps.find((s) => s.kind === 'view' && !['undo', 'redo', 'say'].includes(s.action));
+  const steps = parseAll(text, { board: state.board, sessions: state.sessions, sources: state.sources?.list, by: 'cli' });
+  const HERE = { undo: (a) => step('undo', a.times), redo: (a) => step('redo', a.times), refresh: (a) => refresh(state, a.ids), ready: async (a) => { const { applied } = await api('POST', '/api/ready', a); return `Added ${applied[0].item.title}. It is number ${applied[0].item.n}.`; } };
+  const view = steps.find((s) => s.kind === 'view' && s.action !== 'say' && !HERE[s.action] && s.args.name !== 'apps');
   if (view) throw new Stop('That changes what is on screen, so it needs the page. Say it in the bar on the board.');
   const said = [];
   for (const s of steps) {
     if (s.kind === 'problem') { if (s.tone !== 'info') throw new Stop([...said, s.say].join('\n')); said.push(s.say); }
     if (s.kind === 'ai') said.push(await drawing({ prompt: s.prompt, targets: s.targets }));
-    if (s.kind === 'view') said.push(s.action === 'say' ? s.say : await step(s.action, s.args.times));
+    if (s.kind === 'view') said.push(s.action === 'say' ? s.say : s.action === 'panel' ? apps(state) : await HERE[s.action](s.args));
     if (s.kind === 'ops') { await change(s); said.push(s.say); }
   }
   return said.join('\n');
@@ -111,6 +130,7 @@ try {
     note: async () => note(await api('GET', '/api/state'), text),
     draw: () => { if (!text) throw new Stop('Say what to draw: manifest draw "a chart of tool calls per day"'); return drawing({ prompt: text }); },
     do: async () => run(await api('GET', '/api/state'), text), list: async () => list(await api('GET', '/api/state')),
+    refresh: async () => run(await api('GET', '/api/state'), `refresh ${text}`.trim()), apps: async () => apps(await api('GET', '/api/state')),
     undo: () => step('undo'), redo: () => step('redo'),
   };
   if (!Object.hasOwn(COMMANDS, command)) throw new Stop(`There is no command "${command}". Run "manifest help" to see them.`);
