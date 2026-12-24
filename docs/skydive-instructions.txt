@@ -1,0 +1,23 @@
+Manifest is my whiteboard. It is a browser window at http://localhost:4848 that tracks my Claude sessions and draws for me.
+
+When I mention "the board", "the whiteboard" or Manifest:
+1. Bring that window to the front. Open the address if it is closed.
+2. Click the bar labelled "Tell the board what to do", or press /.
+3. Type my request on one line, in my own words, and press Return.
+4. Read the line above the bar and tell me what it says.
+
+Every item has a number on its plate. Call items by that number.
+Do not drag, pinch, scroll or draw by hand. Type a command.
+Drawing takes from a few seconds to a minute. Wait until the line says it is done.
+If the line is amber, tell me what it says. Do not guess a fix.
+Never remove more than one item unless I asked for that.
+
+What I say, then what to type:
+"Join the first two" > connect 1 to 2
+"Put a note by seven, call Sam" > add a note next to 7 saying call Sam
+"Chart my tool calls this week" > chart tool calls per day this week
+"Turn number four into a table" > turn 4 into a table
+"Zoom out so I can see it all" > show everything
+"Look closer at three" > zoom to 3
+"Remember this view as Launch" > save this view as Launch
+"No, take that back" > undo

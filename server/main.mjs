@@ -1,0 +1,187 @@
+// Manifest: a local whiteboard for Claude Code sessions. Serves the page, the board and live events on this Mac only.
+import { createServer } from 'node:http';
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { createStore } from './store.mjs';
+import { createSessions } from './sessions.mjs';
+import { createAI } from './ai.mjs';
+import { findSpace, DEFAULT_SIZE } from '../web/js/shared/ops.js';
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const WEB = join(ROOT, 'web');
+const PORT = Number(process.env.PORT || 4848);
+const DATA = resolve(process.env.DATA_DIR || join(ROOT, 'data'));
+const CLAUDE = resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+const ASSETS = join(DATA, 'assets');
+mkdirSync(ASSETS, { recursive: true });
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8' };
+const HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+const ORIGINS = new Set([...HOSTS].map((h) => `http://${h}`));
+const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+const store = createStore({ dataDir: DATA });
+const sessions = createSessions({ claudeDir: CLAUDE, cacheDir: join(DATA, 'cache') });
+const streams = new Set();
+const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) res.write(text); };
+const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT });
+
+store.on('board', (change) => broadcast('board', change));
+
+/* ---- Session cards arrive on the board by themselves ---- */
+function seatSessions(list, { rows = false } = {}) {
+  const seated = new Set(Object.values(store.board.items).filter((i) => i.type === 'session').map((i) => i.sessionId));
+  const dismissed = new Set(store.board.dismissed);
+  for (const [i, session] of list.entries()) {
+    if (seated.has(session.id) || dismissed.has(session.id)) continue;
+    const { w, h } = DEFAULT_SIZE.session;
+    // A new board starts as neat rows of three. Later cards take the nearest free space.
+    const at = rows ? { x: (i % 3) * (w + 60), y: Math.floor(i / 3) * (h + 60) } : findSpace(store.board, w, h, { x: 0, y: 0 });
+    store.commit([{ op: 'add', item: { type: 'session', sessionId: session.id, ...at, w, h, by: 'board' } }], { label: 'Session arrived', undoable: false });
+  }
+}
+let pushTimer = null;
+sessions.on('change', () => {
+  if (pushTimer) return;
+  pushTimer = setTimeout(() => {
+    pushTimer = null;
+    seatSessions(sessions.list().filter((s) => s.live));
+    broadcast('sessions', { sessions: sessions.list(), stats: sessions.stats() });
+  }, 250);
+});
+
+/* ---- HTTP helpers ---- */
+const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(body)); };
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+
+function readBody(req, limit) {
+  return new Promise((ok, no) => {
+    const parts = []; let size = 0;
+    req.on('data', (chunk) => { size += chunk.length; if (size > limit) { no(new HttpError(413, `That is over the ${Math.round(limit / 1048576)} MB limit`)); req.destroy(); return; } parts.push(chunk); });
+    req.on('end', () => ok(Buffer.concat(parts)));
+    req.on('error', no);
+  });
+}
+async function readJson(req) {
+  if (!String(req.headers['content-type'] || '').startsWith('application/json')) throw new HttpError(415, 'Send JSON');
+  try { return JSON.parse((await readBody(req, 4 * 1048576)).toString('utf8') || '{}'); } catch (error) { if (error instanceof HttpError) throw error; throw new HttpError(400, 'That is not valid JSON'); }
+}
+
+/** Only this Mac's own pages and tools may talk to the board: blocks other websites and DNS rebinding. */
+function guard(req) {
+  if (!HOSTS.has(req.headers.host)) throw new HttpError(403, 'Open the board at 127.0.0.1 or localhost');
+  const { origin } = req.headers;
+  if (origin !== undefined && !ORIGINS.has(origin)) throw new HttpError(403, 'Requests from other pages are not allowed');
+  if (req.headers['sec-fetch-site'] === 'cross-site' && req.headers['sec-fetch-mode'] !== 'navigate') throw new HttpError(403, 'Requests from other pages are not allowed');
+}
+
+const sniff = (b) => {
+  if (b.length > 12) {
+    if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+    if (b.subarray(0, 4).toString('latin1') === 'GIF8') return 'gif';
+    if (b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'webp';
+  }
+  return null;
+};
+
+function sendFile(res, base, name, headers = {}) {
+  const file = normalize(join(base, name));
+  if (!file.startsWith(base + sep) || !existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, 'Not found');
+  res.writeHead(200, { 'content-type': MIME[extname(file)] || 'application/octet-stream', 'x-content-type-options': 'nosniff', 'cache-control': 'no-cache', ...headers });
+  createReadStream(file).pipe(res);
+}
+
+/* ---- Routes ---- */
+async function route(req, res) {
+  const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
+  let path;
+  try { path = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'That address is not valid'); }
+  // Fonts are public files. Visuals run in a sandbox with no origin of its own, so a font needs this header to load there.
+  if (req.method === 'GET' && path.startsWith('/fonts/') && HOSTS.has(req.headers.host)) return sendFile(res, WEB, path.slice(1), { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' });
+  guard(req);
+  const key = `${req.method} ${path}`;
+
+  if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info() });
+  if (key === 'GET /api/events') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    res.write('retry: 1000\n\n');
+    streams.add(res);
+    const beat = setInterval(() => res.write(': here\n\n'), 20000);
+    req.on('close', () => { clearInterval(beat); streams.delete(res); });
+    return undefined;
+  }
+  if (key === 'POST /api/ops') {
+    const body = await readJson(req);
+    const removed = (body.ops || []).filter((o) => o && o.op === 'remove').flatMap((o) => o.ids || []).map((id) => store.board.items[id]).filter((i) => i && i.type === 'session').map((i) => i.sessionId);
+    const added = (body.ops || []).filter((o) => o && o.op === 'add' && o.item && o.item.type === 'session').map((o) => o.item.sessionId);
+    let result;
+    try { result = store.commit(body.ops, { label: String(body.label || 'Change').slice(0, 120), origin: String(body.origin || 'cli').slice(0, 40) }); } catch (error) { throw new HttpError(400, error.message); }
+    if (removed.length) store.dismiss(removed);
+    if (added.length) store.undismiss(added);
+    return json(res, 200, result);
+  }
+  if (key === 'POST /api/undo') return json(res, 200, store.undo());
+  if (key === 'POST /api/redo') return json(res, 200, store.redo());
+  if (key === 'POST /api/ai') {
+    const body = await readJson(req);
+    if (!String(body.prompt || '').trim()) throw new HttpError(400, 'Say what to draw');
+    return json(res, 202, ai.start(body));
+  }
+  let match = path.match(/^\/api\/ai\/([\w-]+)\/cancel$/);
+  if (match && req.method === 'POST') return json(res, 200, ai.cancel(match[1]));
+  match = path.match(/^\/api\/sessions\/([\w-]+)$/);
+  if (match && req.method === 'GET') {
+    const detail = await sessions.detail(match[1]);
+    if (!detail) throw new HttpError(404, 'That session is no longer on disk');
+    return json(res, 200, detail);
+  }
+  match = path.match(/^\/visual\/([\w-]+)$/);
+  if (match && req.method === 'GET') return ai.serveVisual(match[1], url.searchParams, res);
+  if (key === 'POST /api/assets') {
+    const data = await readBody(req, 15 * 1048576);
+    const type = sniff(data);
+    if (!type) throw new HttpError(415, 'Use a PNG, JPEG, GIF or WebP picture');
+    const assetId = `${randomBytes(9).toString('hex')}.${type}`;
+    writeFileSync(join(ASSETS, assetId), data);
+    return json(res, 200, { assetId });
+  }
+  match = path.match(/^\/assets\/([\w-]+\.(?:png|jpg|gif|webp))$/);
+  if (match && req.method === 'GET') return sendFile(res, ASSETS, match[1], { 'cache-control': 'max-age=31536000, immutable' });
+  if (key === 'GET /api/skydive') return json(res, 200, { instructions: readFileSync(join(ROOT, 'docs', 'skydive-instructions.txt'), 'utf8') });
+  if (req.method === 'GET' && /^\/(js\/[\w/.-]+\.js|[\w-]+\.css|[\w-]+\.svg)$/.test(path)) return sendFile(res, WEB, path.slice(1));
+  throw new HttpError(404, 'Not found');
+}
+
+const server = createServer((req, res) => {
+  route(req, res).catch((error) => {
+    const status = error.status || 500;
+    if (status === 500) console.error(error);
+    if (res.headersSent) res.end(); else json(res, status, { error: status === 500 ? 'The board hit a problem. The details are in the window it runs in.' : error.message });
+  });
+});
+
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') { console.error(`Port ${PORT} is taken. The board may already be open at http://localhost:${PORT}. To use another port: PORT=4849 npm start`); process.exit(1); }
+  throw error;
+});
+
+await sessions.start();
+if (store.isNew) seatSessions([...sessions.list()].sort((a, b) => Number(b.live) - Number(a.live) || b.updatedAt - a.updatedAt).slice(0, 6), { rows: true });
+else seatSessions(sessions.list().filter((s) => s.live));
+server.listen(PORT, '127.0.0.1', () => console.log(`Manifest is open at http://localhost:${PORT}`));
+
+let closing = false;
+function close() {
+  if (closing) return; closing = true;
+  ai.stop(); sessions.stop(); store.saveNow();
+  for (const res of streams) res.end();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+process.on('SIGINT', close);
+process.on('SIGTERM', close);

@@ -1,0 +1,73 @@
+/* The command bar, its answer line, the suggestions above it, and the Skydive panel. */
+.cmd { display: flex; flex-direction: column; align-items: center; gap: var(--space-xs); width: 100%; max-width: 760px; min-width: 0; container-type: inline-size; }
+
+/* ---- The bar ---- */
+.cmd-bar { display: flex; align-items: center; gap: var(--space-xs); width: 100%; min-height: 56px; padding: var(--space-xs); border-radius: 28px; }
+.cmd-field { flex: 1 1 200px; display: grid; align-content: center; min-width: 0; min-height: 40px; padding: 0 var(--space-xs) 0 var(--space-md); border-radius: 20px; cursor: text; }
+.cmd-label { font-size: var(--text-xs); line-height: 16px; font-weight: 500; color: var(--color-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-input { display: block; width: 100%; height: 22px; margin: 0; padding: 0; border: 0; outline: 0; resize: none; overflow-y: auto; scrollbar-width: none; background: transparent; color: var(--color-ink); font-size: var(--text-md); line-height: 22px; }
+.cmd-input::placeholder { color: var(--color-muted); opacity: 1; white-space: nowrap; }
+.cmd-field:has(:focus-visible) { box-shadow: 0 0 0 2px var(--color-focus); }
+.cmd-bar[data-tall] { align-items: flex-end; }
+.cmd-bar[data-tall] .cmd-field { padding-block: var(--space-2xs); }
+
+.cmd-about { flex: 0 1 auto; display: inline-flex; align-items: center; gap: var(--space-2xs); min-width: 0; max-width: 200px; height: 40px; padding: 0 var(--space-sm) 0 var(--space-md); border: 0; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-ink); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.cmd-about span { overflow: hidden; text-overflow: ellipsis; }
+.cmd-about:hover { background: color-mix(in oklab, var(--color-accent-soft) 88%, var(--color-ink)); }
+
+.cmd-models { flex: none; display: flex; padding: var(--space-3xs); border-radius: 20px; background: var(--glass-hover); }
+.cmd-model { height: 40px; margin-block: -2px; padding: 0 var(--space-sm); border: 0; border-radius: 18px; background: transparent; background-clip: padding-box; border-block: 2px solid transparent; color: var(--color-ink); font-size: var(--text-sm); font-weight: 500; cursor: pointer; }
+.cmd-model:hover { background-color: var(--glass-hover); }
+.cmd-model[aria-pressed="true"] { background-color: var(--glass-solid); box-shadow: 0 1px 3px var(--edge-strong); }
+.cmd-model:disabled { cursor: default; }
+.cmd-go { flex: none; padding-inline: 20px; }
+
+/* ---- The answer line: it stays until the next command ---- */
+.cmd-answer { display: flex; align-items: center; gap: var(--space-sm); max-width: 100%; min-height: 48px; padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) 20px; border-radius: 24px; }
+.cmd-answer[data-empty] { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.cmd-line { flex: 0 1 auto; min-width: 0; max-height: 5.8em; padding-block: var(--space-2xs); overflow-y: auto; font-size: 0.9375rem; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; text-wrap: pretty; }
+.cmd-line:empty { display: none; }
+.cmd-time { flex: none; color: var(--color-ink-2); white-space: nowrap; }
+.cmd-actions { flex: none; display: flex; gap: var(--space-2xs); }
+.cmd-actions:empty { width: var(--space-sm); }
+.cmd-action { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 var(--space-md); border: 0; border-radius: var(--radius-pill); background: var(--glass-hover); color: inherit; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
+.cmd-action:hover { background: var(--glass-press); }
+.cmd-answer.glass[data-tone="problem"] { background: var(--color-accent-2); color: var(--note-text); }
+.cmd-answer[data-tone="problem"] .cmd-time { color: inherit; }
+.cmd-answer[data-tone="problem"] :focus-visible { outline-color: var(--note-text); }
+
+/* ---- Suggestions ---- */
+.cmd-suggest { width: 100%; padding: var(--space-xs); border-radius: 20px; }
+.cmd-suggest-title { padding: var(--space-2xs) var(--space-sm) var(--space-2xs); font-size: var(--text-xs); font-weight: 500; color: var(--color-ink-2); }
+.cmd-suggest-list { margin: 0; padding: 0; list-style: none; }
+.cmd-suggestion { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); width: 100%; min-height: 40px; padding: var(--space-2xs) var(--space-sm); border: 0; border-radius: 12px; background: transparent; color: var(--color-ink); font-size: 0.9375rem; text-align: left; cursor: pointer; }
+.cmd-suggestion:hover, .cmd-suggestion:focus-visible { background: var(--glass-hover); }
+.cmd-by { flex: none; font-size: var(--text-xs); color: var(--color-ink-2); }
+
+@container (max-width: 600px) {
+  .cmd-bar { flex-wrap: wrap; }
+  .cmd-field { flex: 1 1 100%; }
+  .cmd-about { max-width: 180px; }
+  .cmd-models { flex: 1 1 auto; }
+  .cmd-model { flex: 1 1 0; }
+}
+@container (max-width: 420px) { .cmd-field { flex-basis: 100%; } .cmd-answer { flex-wrap: wrap; } .cmd-by { display: none; } }
+
+@media (max-height: 780px) { .cmd-suggest-list li:nth-child(n + 5) { display: none; } }
+
+/* ---- Skydive panel ---- */
+.skydive { display: grid; gap: var(--space-lg); padding: var(--space-2xs) 20px 20px; font-size: 0.9375rem; line-height: 1.5; }
+.skydive h3 { font-size: var(--text-md); font-weight: 600; letter-spacing: 0; line-height: 1.3; }
+.skydive h4 { margin: 0; font-size: var(--text-sm); font-weight: 500; color: var(--color-ink-2); }
+.skydive section { display: grid; gap: var(--space-sm); }
+.skydive-says { display: grid; gap: var(--space-md); }
+.skydive-steps { display: grid; gap: var(--space-md); margin: 0; padding: 0; list-style: none; }
+.skydive-step { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: var(--space-sm); }
+.skydive-step > div { display: grid; justify-items: start; gap: var(--space-xs); padding-top: 3px; }
+.skydive-text { width: 100%; max-height: 180px; margin: 0; padding: var(--space-sm) var(--space-md); overflow: auto; border-radius: var(--radius-control); background: var(--color-paper-2); color: var(--color-ink); font: inherit; font-size: var(--text-sm); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.skydive kbd { padding: 1px 6px; border-radius: 6px; background: var(--color-paper-2); font: inherit; font-weight: 500; white-space: nowrap; }
+.skydive-list { margin: 0; padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-md); border-radius: var(--radius-control); background: var(--color-paper-2); list-style: none; }
+.skydive-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: 48px; }
+.skydive-list li + li { border-top: 1px solid var(--edge); }
+.skydive-facts { display: grid; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+.skydive .btn { max-width: 100%; }

@@ -1,0 +1,256 @@
+// The board's data model. Pure, no DOM and no Node APIs: the server and the page both run this file.
+
+export const TYPES = ['session', 'agent', 'note', 'text', 'shape', 'arrow', 'ink', 'visual', 'image', 'frame', 'scene'];
+
+// A scene is a saved view with a name, as in Freeform. It has a box but nothing is drawn for it.
+export const isDrawn = (type) => type !== 'scene';
+// The four markers in a whiteboard tray, plus the two board colours.
+export const COLORS = ['ink', 'cobalt', 'red', 'green', 'amber', 'paper'];
+export const SHAPES = ['rect', 'ellipse', 'diamond'];
+
+// Items a person can call by number. Arrows and ink have none, so the numbers stay short.
+export const isNumbered = (type) => type !== 'arrow' && type !== 'ink' && type !== 'scene';
+
+export const DEFAULT_SIZE = {
+  session: { w: 360, h: 288 },
+  agent: { w: 272, h: 148 },
+  note: { w: 220, h: 160 },
+  text: { w: 320, h: 48 },
+  shape: { w: 200, h: 112 },
+  visual: { w: 640, h: 440 },
+  image: { w: 400, h: 300 },
+  frame: { w: 800, h: 560 },
+  scene: { w: 1200, h: 800 },
+  arrow: { w: 0, h: 0 },
+  ink: { w: 0, h: 0 },
+};
+
+const LIMIT = { coord: 1e6, size: 8000, text: 8000, title: 200, points: 4000, ops: 500, items: 2000 };
+
+export function emptyBoard() {
+  return { schema: 1, rev: 0, items: {}, order: [], dismissed: [] };
+}
+
+export function newId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(9));
+  return 'i_' + Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+}
+
+export function lowestFreeNumber(board) {
+  const used = new Set();
+  for (const id of board.order) if (board.items[id].n) used.add(board.items[id].n);
+  let n = 1;
+  while (used.has(n)) n += 1;
+  return n;
+}
+
+export function byNumber(board, n) {
+  return board.order.map((id) => board.items[id]).find((item) => item.n === n) || null;
+}
+
+const fail = (message) => { throw new Error(message); };
+const num = (v, name, max) => (Number.isFinite(v) && Math.abs(v) <= max ? Math.round(v * 100) / 100 : fail(`${name} must be a number up to ${max}`));
+const str = (v, name, max) => (typeof v === 'string' ? v.slice(0, max) : fail(`${name} must be text`));
+const oneOf = (v, name, list) => (list.includes(v) ? v : fail(`${name} must be one of ${list.join(', ')}`));
+// Names every object already has, such as "constructor", are refused as ids.
+const idText = (v, name) => (typeof v === 'string' && /^[\w-]{1,80}$/.test(v) && !(v in Object.prototype) ? v : fail(`${name} is not a valid id`));
+const itemAt = (board, id) => (typeof id === 'string' && Object.hasOwn(board.items, id) ? board.items[id] : null);
+
+function end(v, name) {
+  if (v && typeof v === 'object' && typeof v.id === 'string') return { id: idText(v.id, name) };
+  if (v && typeof v === 'object') return { x: num(v.x, `${name}.x`, LIMIT.coord), y: num(v.y, `${name}.y`, LIMIT.coord) };
+  return fail(`${name} must be an item or a point`);
+}
+
+// One checker per field. A field that is not listed here never reaches the board.
+const FIELD = {
+  x: (v) => num(v, 'x', LIMIT.coord),
+  y: (v) => num(v, 'y', LIMIT.coord),
+  w: (v) => Math.max(0, num(v, 'w', LIMIT.size)),
+  h: (v) => Math.max(0, num(v, 'h', LIMIT.size)),
+  text: (v) => str(v, 'text', LIMIT.text),
+  title: (v) => str(v, 'title', LIMIT.title),
+  label: (v) => str(v, 'label', LIMIT.title),
+  prompt: (v) => str(v, 'prompt', LIMIT.text),
+  color: (v) => oneOf(v, 'color', COLORS),
+  shape: (v) => oneOf(v, 'shape', SHAPES),
+  style: (v) => oneOf(v, 'style', ['solid', 'dashed']),
+  size: (v) => oneOf(v, 'size', ['s', 'm', 'l', 'xl']),
+  sessionId: (v) => idText(v, 'sessionId'),
+  agentId: (v) => idText(v, 'agentId'),
+  visualId: (v) => idText(v, 'visualId'),
+  assetId: (v) => (typeof v === 'string' && /^[\w-]{1,80}\.(png|jpg|gif|webp)$/.test(v) ? v : fail('assetId is not valid')),
+  live: (v) => Boolean(v),
+  from: (v) => end(v, 'from'),
+  to: (v) => end(v, 'to'),
+  by: (v) => oneOf(v, 'by', ['you', 'claude', 'cli', 'board']),
+  createdAt: (v) => num(v, 'createdAt', 1e14),
+  width: (v) => Math.min(24, Math.max(1, num(v, 'width', 24))),
+  points: (v) => {
+    if (!Array.isArray(v) || v.length < 1 || v.length > LIMIT.points) fail(`points must hold 1 to ${LIMIT.points} pairs`);
+    return v.map((p) => [num(p[0], 'point', LIMIT.coord), num(p[1], 'point', LIMIT.coord)]);
+  },
+};
+
+const REQUIRED = {
+  session: ['sessionId'], agent: ['sessionId', 'agentId'], note: [], text: [], shape: ['shape'],
+  arrow: ['from', 'to'], ink: ['points'], visual: ['visualId'], image: ['assetId'], frame: [], scene: ['title'],
+};
+
+function cleanFields(source, allowNull) {
+  const out = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (!Object.hasOwn(FIELD, key)) continue;
+    if (value === undefined) continue;
+    if (value === null) { if (allowNull) out[key] = null; continue; }
+    out[key] = FIELD[key](value);
+  }
+  return out;
+}
+
+export function cleanItem(raw) {
+  if (!raw || typeof raw !== 'object') fail('item must be an object');
+  const type = oneOf(raw.type, 'type', TYPES);
+  const item = { id: raw.id ? idText(raw.id, 'id') : newId(), type, x: 0, y: 0, ...DEFAULT_SIZE[type], ...cleanFields(raw, false) };
+  if (isNumbered(type) && Number.isInteger(raw.n) && raw.n > 0 && raw.n < 1e5) item.n = raw.n;
+  for (const key of REQUIRED[type]) if (item[key] === undefined) fail(`${type} needs ${key}`);
+  if (type === 'note' && !item.color) item.color = 'amber';
+  if (!item.by) item.by = 'you';
+  if (!item.createdAt) item.createdAt = Date.now();
+  return item;
+}
+
+/**
+ * Apply ops to a board in place. All or nothing: a bad op throws and the board is left as it was.
+ * Ops: {op:'add', item, index?} · {op:'update', id, patch} · {op:'remove', ids} · {op:'order', id, to:'front'|'back'|index}
+ * Returns { applied, inverse }. `applied` is what other clients replay; `inverse` undoes it.
+ */
+export function applyOps(board, ops) {
+  if (!Array.isArray(ops) || ops.length === 0) fail('ops must be a non-empty list');
+  if (ops.length > LIMIT.ops) fail(`at most ${LIMIT.ops} changes at once`);
+  const applied = [];
+  const inverse = [];
+  try {
+    for (const op of ops) applyOne(board, op, applied, inverse);
+  } catch (error) {
+    for (const op of inverse) applyOne(board, op, [], []);
+    throw error;
+  }
+  if (applied.length) board.rev += 1;
+  return { applied, inverse };
+}
+
+function applyOne(board, op, applied, inverse) {
+  const undo = (entry) => inverse.unshift(entry);
+  switch (op && op.op) {
+    case 'add': {
+      const item = cleanItem(op.item);
+      if (itemAt(board, item.id)) fail(`item ${item.id} already exists`);
+      if (board.order.length >= LIMIT.items) fail(`the board is full at ${LIMIT.items} items`);
+      if (isNumbered(item.type) && (!item.n || byNumber(board, item.n))) item.n = lowestFreeNumber(board);
+      const index = Number.isInteger(op.index) ? Math.min(Math.max(0, op.index), board.order.length) : (item.type === 'frame' ? 0 : board.order.length);
+      board.items[item.id] = item;
+      board.order.splice(index, 0, item.id);
+      applied.push({ op: 'add', item: { ...item }, index });
+      undo({ op: 'remove', ids: [item.id] });
+      return;
+    }
+    case 'update': {
+      const item = itemAt(board, op.id);
+      if (!item) fail('that item is no longer on the board');
+      const patch = cleanFields(op.patch || {}, true);
+      const before = {};
+      for (const key of Object.keys(patch)) before[key] = item[key] === undefined ? null : item[key];
+      if (!Object.keys(patch).length) return;
+      for (const [key, value] of Object.entries(patch)) { if (value === null) delete item[key]; else item[key] = value; }
+      applied.push({ op: 'update', id: op.id, patch });
+      undo({ op: 'update', id: op.id, patch: before });
+      return;
+    }
+    case 'remove': {
+      if (!Array.isArray(op.ids)) fail('remove needs ids');
+      const gone = new Set(op.ids.filter((id) => itemAt(board, id)));
+      for (const id of board.order) {
+        const item = board.items[id];
+        if (item.type === 'arrow' && (gone.has(item.from.id) || gone.has(item.to.id))) gone.add(id);
+      }
+      if (!gone.size) return;
+      const removed = board.order.map((id, index) => ({ id, index })).filter(({ id }) => gone.has(id));
+      // Restored lowest index first, so every index is right at the moment it is used.
+      for (const { id, index } of [...removed].reverse()) undo({ op: 'add', item: { ...board.items[id] }, index });
+      for (const { id } of removed) delete board.items[id];
+      board.order = board.order.filter((id) => !gone.has(id));
+      applied.push({ op: 'remove', ids: [...gone] });
+      return;
+    }
+    case 'order': {
+      const at = board.order.indexOf(op.id);
+      if (at < 0) fail('that item is no longer on the board');
+      board.order.splice(at, 1);
+      const to = op.to === 'front' ? board.order.length : op.to === 'back' ? 0 : Math.min(Math.max(0, Number(op.to) || 0), board.order.length);
+      board.order.splice(to, 0, op.id);
+      applied.push({ op: 'order', id: op.id, to });
+      undo({ op: 'order', id: op.id, to: at });
+      return;
+    }
+    default:
+      fail(`unknown change "${op && op.op}"`);
+  }
+}
+
+/** Saved views in the order they were made. */
+/** What a scene keeps of a view. A very wide view is larger than any item may be, so it is kept to what is on the board. */
+export function sceneBox(board, view) {
+  const all = view.w > LIMIT.size || view.h > LIMIT.size ? boundsOf(board) || view : view;
+  return { x: Math.round(all.x), y: Math.round(all.y), w: Math.round(Math.min(LIMIT.size, all.w)), h: Math.round(Math.min(LIMIT.size, all.h)) };
+}
+
+export const scenesOf = (board) => board.order.map((id) => board.items[id]).filter((item) => item.type === 'scene');
+
+/** The box an item covers, for arrows and ink too. */
+export function boxOf(board, item) {
+  if (item.type === 'ink') {
+    const xs = item.points.map((p) => p[0]); const ys = item.points.map((p) => p[1]);
+    const x = Math.min(...xs); const y = Math.min(...ys);
+    return { x: item.x + x, y: item.y + y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
+  if (item.type === 'arrow') {
+    const point = (e) => { const t = e.id && board.items[e.id]; return t ? { x: t.x + t.w / 2, y: t.y + t.h / 2 } : { x: e.x || 0, y: e.y || 0 }; };
+    const a = point(item.from); const b = point(item.to);
+    return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+  }
+  return { x: item.x, y: item.y, w: item.w, h: item.h };
+}
+
+export function boundsOf(board, ids = board.order) {
+  const boxes = ids.map((id) => board.items[id]).filter((item) => item && isDrawn(item.type)).map((item) => boxOf(board, item));
+  if (!boxes.length) return null;
+  const x = Math.min(...boxes.map((b) => b.x)); const y = Math.min(...boxes.map((b) => b.y));
+  return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+}
+
+const GAP = 40;
+const hits = (a, b, gap) => a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
+
+/** The nearest empty place for a w x h box, searched outward in rings from `near` (the box's wanted centre). */
+export function findSpace(board, w, h, near = { x: 0, y: 0 }, extra = []) {
+  const taken = board.order.map((id) => board.items[id]).filter((i) => i.type !== 'arrow' && i.type !== 'frame' && isDrawn(i.type)).map((i) => boxOf(board, i)).concat(extra);
+  const start = { x: Math.round((near.x - w / 2) / 20) * 20, y: Math.round((near.y - h / 2) / 20) * 20 };
+  const free = (x, y) => !taken.some((box) => hits({ x, y, w, h }, box, GAP - 1));
+  if (free(start.x, start.y)) return start;
+  const step = 80;
+  for (let ring = 1; ring < 80; ring += 1) {
+    let best = null;
+    for (let i = -ring; i <= ring; i += 1) {
+      for (const [dx, dy] of [[i, -ring], [i, ring], [-ring, i], [ring, i]]) {
+        const x = start.x + dx * step; const y = start.y + dy * step;
+        if (!free(x, y)) continue;
+        const distance = Math.hypot(dx, dy * 1.4);
+        if (!best || distance < best.distance) best = { x, y, distance };
+      }
+    }
+    if (best) return { x: best.x, y: best.y };
+  }
+  const all = boundsOf(board) || { x: 0, y: 0, w: 0, h: 0 };
+  return { x: all.x, y: all.y + all.h + GAP };
+}

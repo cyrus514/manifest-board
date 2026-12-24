@@ -1,0 +1,91 @@
+:root {
+  color-scheme: light;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.125rem; --text-xl: 1.375rem; --text-2xl: 1.75rem; --text-3xl: 2.125rem;
+  --text-display-s: 1.375rem; --text-display: 1.75rem; --text-section: 1.125rem; --text-title: 1rem; --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", sans-serif; --font-display: var(--font-body); --font-outlier: var(--font-body);
+  --font-hand: "Shantell Sans", "Chalkboard SE", cursive;
+  --tracking-display: -0.02em; --display-weight: 600;
+  --radius-note: 6px; --radius-small: 8px; --radius-control: 14px; --radius-card: 22px; --radius-panel: 28px; --radius-pill: 999px;
+  --rule-hair: 1px; --rule-bar: 1px;
+
+  /* Canvas, surfaces, ink */
+  --color-paper: oklch(97.2% 0.003 255); --color-paper-2: oklch(95.4% 0.005 255); --color-paper-3: oklch(100% 0 0);
+  --color-ink: oklch(24% 0.012 265); --color-ink-2: oklch(36% 0.014 265); --color-muted: oklch(50% 0.014 262);
+  --color-rule: oklch(91% 0.005 255); --color-ink-rule: oklch(84% 0.007 255);
+  --edge: oklch(24% 0.012 265 / 0.09); --edge-strong: oklch(24% 0.012 265 / 0.2);
+  --color-accent: oklch(55% 0.205 258); --color-accent-soft: oklch(95% 0.03 255); --color-accent-ink: oklch(100% 0 0); --color-focus: oklch(55% 0.205 258);
+  --color-accent-2: oklch(84% 0.15 82); --color-wait-soft: oklch(96% 0.05 88); --color-wait-ink: oklch(42% 0.09 70);
+  --color-error: oklch(53% 0.2 26); --color-success: oklch(52% 0.13 150);
+  --board: oklch(96.5% 0.016 232); --board-sky: linear-gradient(oklch(91.5% 0.042 238), oklch(96.5% 0.016 232) 45%, oklch(98.2% 0.006 220)); --board-dot: oklch(60% 0.05 245 / 0.28); /* a day sky, one hue */
+
+  /* A quiet well for figures, and the number capsule */
+  --plate: var(--color-paper-2); --plate-ink: var(--color-ink); --plate-muted: var(--color-muted); --plate-rule: var(--color-rule); --plate-figure: var(--color-ink); --plate-live: var(--color-accent);
+  --badge: oklch(27% 0.014 265); --badge-ink: oklch(100% 0 0);
+  --tip: oklch(27% 0.014 265); --tip-ink: oklch(98% 0 0); --tip-muted: oklch(80% 0.008 260);
+
+  /* Markers: what a person or Claude drew by hand */
+  --mark-ink: oklch(28% 0.014 265); --mark-cobalt: oklch(53% 0.19 258); --mark-red: oklch(57% 0.2 25); --mark-green: oklch(52% 0.14 152); --mark-amber: oklch(58% 0.13 68); --mark-paper: var(--color-muted);
+  --note-amber: oklch(93.5% 0.095 96); --note-paper: oklch(100% 0 0); --note-cobalt: oklch(91.5% 0.05 245); --note-red: oklch(91% 0.055 12); --note-green: oklch(92.5% 0.075 140); --note-ink: oklch(30% 0.014 265);
+  --note-text: oklch(24% 0.012 265);
+
+  /* Liquid Glass */
+  --glass-tint: oklch(100% 0 0 / 0.38); --glass-tint-strong: oklch(99% 0.004 240 / 0.74); --glass-solid: oklch(99% 0.002 255);
+  --glass-hover: oklch(24% 0.012 265 / 0.07); --glass-press: oklch(24% 0.012 265 / 0.12);
+  --glass-rim: oklch(100% 0 0 / 0.95); --glass-rim-dim: oklch(100% 0 0 / 0.25); --glass-line: oklch(24% 0.012 265 / 0.1); --glass-inner: oklch(100% 0 0 / 0.75);
+  --shadow-glass: 0 1px 2px oklch(30% 0.03 265 / 0.06), 0 10px 32px oklch(30% 0.03 265 / 0.14);
+  --shadow-card: 0 1px 2px oklch(30% 0.03 265 / 0.05), 0 6px 20px oklch(30% 0.03 265 / 0.07);
+  --shadow-note: 0 1px 1px oklch(30% 0.03 265 / 0.08), 0 8px 14px -6px oklch(30% 0.03 265 / 0.2);
+  --shadow-float: 0 2px 6px oklch(30% 0.03 265 / 0.08), 0 18px 44px oklch(30% 0.03 265 / 0.18);
+
+  --edge-gap: 16px; --top-h: 56px; --panel-w: 400px;
+}
+
+/* Night. The media block follows the system; data-theme wins either way. */
+@media (prefers-color-scheme: dark) { :root:not([data-theme="day"]) {
+  color-scheme: dark;
+  --color-paper: oklch(19% 0.008 265); --color-paper-2: oklch(29% 0.01 265); --color-paper-3: oklch(25% 0.01 265);
+  --color-ink: oklch(96% 0.003 255); --color-ink-2: oklch(87% 0.006 255); --color-muted: oklch(73% 0.012 260);
+  --color-rule: oklch(35% 0.01 265); --color-ink-rule: oklch(44% 0.012 265);
+  --edge: oklch(100% 0 0 / 0.1); --edge-strong: oklch(100% 0 0 / 0.24);
+  --color-accent: oklch(57% 0.2 258); --color-accent-soft: oklch(34% 0.07 258); --color-focus: oklch(74% 0.14 252);
+  --color-wait-soft: oklch(35% 0.05 80); --color-wait-ink: oklch(89% 0.11 86);
+  --color-error: oklch(74% 0.15 25); --color-success: oklch(77% 0.14 152);
+  --board: oklch(18% 0.022 266); --board-sky: linear-gradient(oklch(24% 0.045 268), oklch(18% 0.022 266) 55%, oklch(16% 0.012 265)); --board-dot: oklch(80% 0.03 255 / 0.16); --plate-live: oklch(72% 0.15 252);
+  --badge: oklch(94% 0.004 255); --badge-ink: oklch(22% 0.012 265);
+  --tip: oklch(94% 0.004 255); --tip-ink: oklch(22% 0.012 265); --tip-muted: oklch(45% 0.012 262);
+  --mark-ink: oklch(93% 0.004 255); --mark-cobalt: oklch(74% 0.13 252); --mark-red: oklch(74% 0.15 22); --mark-green: oklch(78% 0.14 150); --mark-amber: oklch(83% 0.13 84);
+  --note-amber: oklch(86% 0.1 94); --note-paper: oklch(91% 0.004 255); --note-cobalt: oklch(83% 0.07 245); --note-red: oklch(83% 0.075 12); --note-green: oklch(85% 0.09 142); --note-ink: oklch(34% 0.014 265);
+  --glass-tint: oklch(28% 0.02 265 / 0.58); --glass-tint-strong: oklch(25% 0.016 265 / 0.78); --glass-solid: oklch(28% 0.012 265);
+  --glass-hover: oklch(100% 0 0 / 0.1); --glass-press: oklch(100% 0 0 / 0.16);
+  --glass-rim: oklch(100% 0 0 / 0.42); --glass-rim-dim: oklch(100% 0 0 / 0.08); --glass-line: oklch(0% 0 0 / 0.35); --glass-inner: oklch(100% 0 0 / 0.1);
+  --shadow-glass: 0 1px 2px oklch(0% 0 0 / 0.3), 0 12px 36px oklch(0% 0 0 / 0.4);
+  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.25), 0 8px 22px oklch(0% 0 0 / 0.24);
+  --shadow-note: 0 1px 1px oklch(0% 0 0 / 0.3), 0 8px 14px -6px oklch(0% 0 0 / 0.5);
+  --shadow-float: 0 2px 6px oklch(0% 0 0 / 0.3), 0 20px 48px oklch(0% 0 0 / 0.5);
+} }
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --color-paper: oklch(19% 0.008 265); --color-paper-2: oklch(29% 0.01 265); --color-paper-3: oklch(25% 0.01 265);
+  --color-ink: oklch(96% 0.003 255); --color-ink-2: oklch(87% 0.006 255); --color-muted: oklch(73% 0.012 260);
+  --color-rule: oklch(35% 0.01 265); --color-ink-rule: oklch(44% 0.012 265);
+  --edge: oklch(100% 0 0 / 0.1); --edge-strong: oklch(100% 0 0 / 0.24);
+  --color-accent: oklch(57% 0.2 258); --color-accent-soft: oklch(34% 0.07 258); --color-focus: oklch(74% 0.14 252);
+  --color-wait-soft: oklch(35% 0.05 80); --color-wait-ink: oklch(89% 0.11 86);
+  --color-error: oklch(74% 0.15 25); --color-success: oklch(77% 0.14 152);
+  --board: oklch(18% 0.022 266); --board-sky: linear-gradient(oklch(24% 0.045 268), oklch(18% 0.022 266) 55%, oklch(16% 0.012 265)); --board-dot: oklch(80% 0.03 255 / 0.16); --plate-live: oklch(72% 0.15 252);
+  --badge: oklch(94% 0.004 255); --badge-ink: oklch(22% 0.012 265);
+  --tip: oklch(94% 0.004 255); --tip-ink: oklch(22% 0.012 265); --tip-muted: oklch(45% 0.012 262);
+  --mark-ink: oklch(93% 0.004 255); --mark-cobalt: oklch(74% 0.13 252); --mark-red: oklch(74% 0.15 22); --mark-green: oklch(78% 0.14 150); --mark-amber: oklch(83% 0.13 84);
+  --note-amber: oklch(86% 0.1 94); --note-paper: oklch(91% 0.004 255); --note-cobalt: oklch(83% 0.07 245); --note-red: oklch(83% 0.075 12); --note-green: oklch(85% 0.09 142); --note-ink: oklch(34% 0.014 265);
+  --glass-tint: oklch(28% 0.02 265 / 0.58); --glass-tint-strong: oklch(25% 0.016 265 / 0.78); --glass-solid: oklch(28% 0.012 265);
+  --glass-hover: oklch(100% 0 0 / 0.1); --glass-press: oklch(100% 0 0 / 0.16);
+  --glass-rim: oklch(100% 0 0 / 0.42); --glass-rim-dim: oklch(100% 0 0 / 0.08); --glass-line: oklch(0% 0 0 / 0.35); --glass-inner: oklch(100% 0 0 / 0.1);
+  --shadow-glass: 0 1px 2px oklch(0% 0 0 / 0.3), 0 12px 36px oklch(0% 0 0 / 0.4);
+  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.25), 0 8px 22px oklch(0% 0 0 / 0.24);
+  --shadow-note: 0 1px 1px oklch(0% 0 0 / 0.3), 0 8px 14px -6px oklch(0% 0 0 / 0.5);
+  --shadow-float: 0 2px 6px oklch(0% 0 0 / 0.3), 0 20px 48px oklch(0% 0 0 / 0.5);
+}

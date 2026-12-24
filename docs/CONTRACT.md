@@ -1,0 +1,70 @@
+# How Manifest fits together
+
+A local whiteboard (http://localhost:4848) that tracks every Claude Code session on this Mac and draws whatever the user asks for, driven by mouse, keyboard, or voice through OpenAI Skydive. Named after the manifest board at a skydiving drop zone. Zero runtime dependencies: Node 26, browser ES modules, no build step.
+
+**The look (the user's choice, it replaces the first design): Liquid Glass controls over a calm full-window canvas, after macOS, Freeform and Excalidraw.** Controls float as clear glass (`.glass` in app.css, refraction from `shared/glass.js`). What sits on the board is solid: white rounded cards, flat pastel sticky notes, and hand-drawn shapes, arrows and text in `--font-hand`.
+
+**The signature: every item has a number capsule** (`.num-plate`, item.n) that people say out loud: "connect 3 to 5". Always visible, never hover-only.
+
+## Design floor (binding)
+- Colours, fonts, corners and shadows only through tokens in `web/tokens.css`. Day and night both work through the tokens; never branch on theme.
+- System type (`--font-body`), weights 400, 500, 600. No mono, no 2px ink borders, no square boxes. Corners nest: panel 28, card 22, control 14, notes 6, buttons and capsules fully round.
+- `backdrop-filter` only on floating controls, never on board items.
+- Sentence case, no letterspacing, no emoji, no glows, no card inside a card (a soft fill is fine), no middle-dot strings, no italics, no exclamation marks.
+- One accent blue for selection, what is live and the primary action. Amber only means "waiting on you" or a problem.
+- Never `transition: all`; animate only transform, opacity and colour. Nothing loops except the live mark on a working session. Honour reduced motion and reduced transparency.
+- Controls 40px high or more. Visible words, except undo, redo and zoom, which have accessible names. `:focus-visible` always visible. `type="button"` on every button. Icons only from `shared/icons.js`.
+- Never under 12px. Every region has loading, empty, error and full states with plain copy.
+- Never invent a number: "not recorded" or left out. Escape all session text.
+
+## Skydive (what the research found)
+It watches the screen as live video, moves the real pointer, clicks, types. It **cannot pinch or zoom**, drag is undocumented, Escape pressed twice stops it, Control+Space and Command+D are its own shortcuts, moving the mouse pauses it. So: everything has a big labelled button and a typed command; nothing needs hover, drag, pinch, right-click or Escape; Escape never destroys typed text; every result is stated in visible words; every change can be undone. Never bind Control+Space or Command+D.
+
+## Files
+| Area | Files |
+|---|---|
+| Core | `server/main.mjs` `server/store.mjs` `web/index.html` `web/app.css` `web/tokens.css` `web/js/app.js` `web/js/theme.js` `web/js/shared/*` |
+| Tracker | `server/sessions.mjs` `test/sessions.test.mjs` `test/fixtures/*` |
+| Artist | `server/ai.mjs` `server/visuals.mjs` `server/prompt.mjs` `web/js/visual-runtime.js` `test/ai.test.mjs` |
+| Canvas | `web/js/board/*` `web/board.css` `test/board.test.mjs` |
+| Session cards | `web/js/sessions/*` `web/sessions.css` |
+| Command | `web/js/command/*` `web/command.css` `bin/manifest.mjs` `docs/skydive-instructions.txt` `test/command.test.mjs` |
+
+Start with `web/js/shared/ops.js` and `client.js`: they are the data model.
+
+## Item fields (see ops.js)
+`id type x y w h n? by createdAt` plus: session `sessionId` · agent `sessionId agentId title` · note `text color` · text `text size color` · shape `shape text color` · arrow `from to label style color` (from/to = `{id}` or `{x,y}`) · ink `points color width` (points relative to x,y) · visual `visualId title prompt live` · image `assetId title` · frame `title color` · scene `title` (a saved view: a named box, never drawn, never numbered, left out of selection, bounds and findSpace; read them with `scenesOf(board)`, and skip types where `isDrawn(type)` is false).
+
+## HTTP
+`GET /api/state` `{board, sessions, stats, jobs, ai}` · `GET /api/events` SSE `board` `sessions` `job` · `POST /api/ops {ops,label,origin}` → `{rev,applied}` · `POST /api/undo|redo` → `{ok,say}` · `GET /api/sessions/:id` SessionDetail · `POST /api/ai {prompt, targets?:[itemId], selection?:[itemId], viewport?:{x,y,w,h}, model?}` → Job · `POST /api/ai/:id/cancel` · `GET /visual/:visualId?theme=day|night` · `POST /api/assets` (raw image) → `{assetId}` · `GET /api/skydive` `{instructions}`.
+
+## A. `createSessions({claudeDir, cacheDir})`
+Returns `{ start(): Promise, stop(), list(): SessionSummary[], detail(id): Promise<SessionDetail|null>, stats(): Stats, on('change', fn) }`.
+
+SessionSummary: `{ id, title, project, cwd, branch|null, state:'working'|'waiting'|'idle'|'ended', live, entrypoint, startedAt, updatedAt, model|null, lastPrompt|null, lastReply|null, now:{tool, detail, since}|null, prompts, toolCalls, topTools:[{name,count}] (max 5), filesTouched, tokens:{input,output,cacheRead,cacheWrite}, contextTokens|null, compactions, costUSD|null, linesAdded|null, linesRemoved|null, subagents:{total,running}, prs:[{number,url,repo}], errors, activity:number[60], activityEndsAt }`. Times are epoch ms. `activity` is tool calls plus messages per minute over the last 60 minutes, oldest first, relative to `activityEndsAt`. `waiting` means Claude is blocked on the person (a question or a permission).
+
+SessionDetail = summary plus `{ agents:[{id,title,type,model|null,state:'working'|'done',startedAt,updatedAt,toolCalls,outputTokens}], timeline:[{at, kind:'prompt'|'reply'|'tool'|'agent'|'compact'|'error', text, tool?}] (latest 80, oldest first), files:[{path,edits}] (max 30), resumeCommand }`.
+
+Stats: `{ today:{sessions,prompts,toolCalls,outputTokens}, days:[{date:'YYYY-MM-DD',sessions,prompts,toolCalls,outputTokens}] (last 14 local days, zero-filled), projects:[{project,cwd,sessions,prompts,toolCalls,outputTokens,costUSD|null}] , models:[{model,messages,outputTokens}], tools:[{name,count}] (max 12) }`.
+
+## B. `createAI({store, sessions, dataDir, broadcast, port})`
+Returns `{ start(request): Job, cancel(id), jobs(): Job[], info(): {available, reason?, models:[{id,label}], defaultModel}, serveVisual(visualId, searchParams, res), stop() }`.
+Job: `{ id, prompt, state:'thinking'|'drawing'|'done'|'failed'|'cancelled', say, error?, at:{x,y,w,h}|null, startedAt, endedAt?, items:[itemId], written:number }`, broadcast as SSE `job` on each change (at most 5 a second).
+Runs the local `claude` CLI headless: `claude -p --output-format stream-json --include-partial-messages --verbose --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --system-prompt ... --model ...`, prompt on stdin, cwd = an empty folder in dataDir.
+
+## Visual runtime (inside each visual's iframe, `sandbox="allow-scripts"`)
+`window.manifest = { sessions, stats, theme, onData(fn) /* called now and on every update */, openSession(id), fmt:{number, tokens, money, ago, duration} }`. The page posts `{type:'manifest:data', sessions, stats, now}` after the frame posts `{type:'manifest:ready'}`, then on every sessions event. The frame may post `{type:'manifest:open-session', id}`. The page checks `event.source` is one of its own visual frames and ignores anything else. CSS custom properties from tokens.css are available in the visual.
+
+## C. `createBoard({ root, client, renderers, onOpen, onStatus })`
+`renderers` maps an item type to `{ mount(el, item), update(el, item), unmount?(el) }` for session and agent; the board draws the rest. Returns `{ setTool(name), tool, zoomIn(), zoomOut(), zoomTo(scale), fit(ids?), reveal(ids), select(ids), selection:string[], viewport():{x,y,w,h,scale}, on('selection'|'viewport'|'tool', fn), refresh(type) /* re-run update on items of a type */, duplicate(), removeSelected(), editText(id) }`.
+Tools: `select hand note text box ellipse diamond arrow pen frame`.
+`onOpen(item)` fires when a session or agent card is opened. `onStatus(text)` shows a line above the command bar.
+
+## D. `createSessionViews({ client, onOpen, onStatus })`
+Returns `{ renderers:{session, agent}, renderDetail(panel, sessionId), renderList(panel, { onReveal(sessionId), filter? }), tally(root, onPick(state)), refresh() }`.
+
+## E. `createCommand({ root, client, board, openSession, openPanel, onStatus })`
+Returns `{ focus(), run(text), status(text, tone?:'info'|'problem') }`. `parse(text, { board, selection, sessions, viewport })` is pure and exported from `web/js/command/parse.js`. `renderSkydive(panel)` is exported from `web/js/command/skydive.js`.
+
+## Running your own copy
+`PORT=48xx DATA_DIR=<your scratch folder> node server/main.mjs` from the project root. Ports: A 4851, B 4852, C 4853, D 4854, E 4855. Never use 4848 or the project's own `data/`. If a sibling module is not there yet, copy the project to your scratch folder and stub it there. Screenshots: `node <scratchpad>/shot.mjs <url> <out.png> [--w --h --dark --wait ms --steps file.mjs]` (read its header), then look at the PNG with Read. Kill what you start.
