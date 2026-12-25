@@ -3,7 +3,7 @@ import { applyOps, byNumber } from '../shared/ops.js';
 import { adding } from './add.js';
 import { reading } from './apps.js';
 import { changing } from './change.js';
-import { looking } from './look.js';
+import { looking, plainZoom } from './look.js';
 import { mend, working } from './work.js';
 import { BOARD_COLOR, NUMBER, noSuch, Problem, straighten, stripLead, stripTail, wordToNumber } from './words.js';
 
@@ -16,7 +16,7 @@ const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], source
  */
 export function parse(text, options) {
   const ctx = context(options); const raw = straighten(text);
-  const free = stripLead(raw) || raw; const cmd = stripTail(free);
+  const free = stripLead(raw) || raw; const cmd = plainZoom(stripTail(free));
   if (!cmd) return { kind: 'problem', say: 'Type or say what the board should do, for example "connect 3 to 5".' };
   try {
     for (const [rules, words] of [[looking.free, free], [looking.first, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
@@ -94,6 +94,14 @@ export const touched = (result) => (result.kind === 'ops' ? result.reveal : resu
  * sentence is one request. Each part is read against the board as the parts before it leave it, so "it" and new numbers work.
  */
 export function parseAll(text, options) {
+  const steps = readOrMend(text, options); if (steps.length > 1 || steps[0].kind !== 'ai') return steps;
+  // "Clear the board. I don't understand it." People say why. That is no reason to ask Claude, unless they also want something.
+  const m = straighten(text).match(/^([^.!?\n"]+)[.!?]+\s+((?:i|i'm|it|it's|that|that's|this|there|there's|sorry|thanks?|because|cause)\b[^]*)$/i);
+  if (!m || /\b(?:want|need|like|would|should|please|make|draw|show|put|add|can you|could|let's|chart|table)\b/i.test(m[2].replace(/\b(?:don't|didn't|doesn't|do not|did not|never) (?:want|need|like)\b/gi, ''))) return steps;
+  const first = readOrMend(m[1], options);
+  return first.every((s) => s.kind === 'view' || s.kind === 'ops') && !/\b(?:add|write|create|new|connect|link)\b/i.test(m[1]) ? first : steps;
+}
+function readOrMend(text, options) {
   const heard = readAll(text, options); const sure = (steps) => steps.every((s) => s.kind === 'ops' || s.kind === 'view');
   const better = sure(heard) ? text : mend(text); if (better === text) return heard;
   const again = readAll(better, options);

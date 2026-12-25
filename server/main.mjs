@@ -105,17 +105,19 @@ function sendFile(res, base, name, headers = {}) {
 
 /* ---- Routes ---- */
 const TALLEST = 2200;
-const roomy = new Set();
-/** How much an app sends is only known once it is there. A new drawing then grows once, as far down as there is free space. Not an undo step. */
+const roomy = new Map();
+/** How much an app sends is only known once it is there. A new drawing then fits itself to it, as far down as there is free space, and gives back what a shorter answer leaves empty. Once a person sizes it, it stays as they made it. Not an undo step. */
 function makeRoom(id, visualId, need) {
   const item = store.board.items[id];
   if (item?.type !== 'visual' || !(item.feeds?.length || item.saved) || item.visualId !== visualId || !Number.isFinite(need)) return null;
-  if (roomy.has(visualId) || Date.now() - Math.max(item.createdAt || 0, feeds.firstAt(item.feeds || [])) > 5 * 60000) return item.h;
-  roomy.add(visualId);
-  const want = Math.min(TALLEST, Math.ceil(need) + VISUAL_HEAD); const gap = 24;
+  const key = `${id} ${visualId}`; const before = roomy.get(key); if (before && before.h !== item.h) return item.h;
+  if (Date.now() - Math.max(item.createdAt || 0, feeds.firstAt(item.feeds || [])) > 5 * 60000) return item.h;
+  const least = before ? before.least : item.h;
+  const want = Math.max(least, Math.min(TALLEST, Math.ceil(need) + VISUAL_HEAD)); const gap = 24;
   const below = store.board.order.map((other) => store.board.items[other]).filter((o) => o.id !== id && !['arrow', 'scene', 'frame'].includes(o.type)).map((o) => boxOf(store.board, o)).filter((b) => b.x < item.x + item.w && b.x + b.w > item.x && b.y >= item.y + item.h - 1).map((b) => b.y - gap - item.y);
   const h = Math.floor(Math.min(want, ...below));
-  if (h > item.h + 8) store.commit([{ op: 'update', id, patch: { h } }], { label: 'Made room', undoable: false });
+  if (before ? Math.abs(h - item.h) > 8 && h >= least : h > item.h + 8) store.commit([{ op: 'update', id, patch: { h } }], { label: 'Made room', undoable: false });
+  roomy.set(key, { least, h: store.board.items[id].h });
   return store.board.items[id].h;
 }
 

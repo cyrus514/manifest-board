@@ -541,14 +541,16 @@
     sheet,
   });
 
-  /* ---- A drawing taller than its frame asks the page for more room; the page may ignore it ---- */
+  /* ---- A drawing taller than its frame asks the page for more room, and gives back what it does not need; the page may ignore it ---- */
   let asked = 0;
   const measure = () => {
     const hidden = Math.max(0, ...[...document.querySelectorAll('.manifest-scroll, .manifest-span-body, .manifest-steps')].map((el) => el.scrollHeight - el.clientHeight));
-    const need = Math.min(2200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, innerHeight + hidden)));
-    if (need > innerHeight + 2 && Math.abs(need - asked) > 8) { asked = need; post({ type: 'manifest:size', h: need }); }
+    const list = document.querySelector('.manifest-steps'); const spare = list && !hidden ? Math.max(0, list.parentElement.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom) : 0;
+    const tall = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight); const need = Math.min(2200, Math.ceil(tall > innerHeight ? tall : innerHeight + hidden - spare));
+    if (Math.abs(need - innerHeight) > 8 && Math.abs(need - asked) > 8) { asked = need; post({ type: 'manifest:size', h: need }); }
   };
   addEventListener('load', () => { setTimeout(measure, 300); setTimeout(measure, 1500); });
+  addEventListener('message', (event) => { if (event.source === parent && event.data?.type === 'manifest:data' && event.data.feeds) setTimeout(measure, 400); });
 
   post({ type: 'manifest:ready' });
   // Opened on its own, outside the board: draw the empty state instead of waiting for data that will not come.

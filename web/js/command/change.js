@@ -247,18 +247,21 @@ function duplicate(cmd, ctx) {
 
 /* ---- Remove ---- */
 const DROP = '(?:remove|delete|erase|clear|get rid of|take away|throw away|throw out|trash|bin|wipe|rub out|discard|scrap)';
-function clearBoard(ctx) {
-  const all = seen(ctx.board); const ids = all.filter((i) => i.type !== 'session' && i.type !== 'agent').map((i) => i.id);
+/** "The board" keeps the session cards, which are what it is for. "Everything" means everything. */
+function clearBoard(ctx, everything = false) {
+  const all = seen(ctx.board); const ids = all.filter((i) => everything || (i.type !== 'session' && i.type !== 'agent')).map((i) => i.id);
+  if (everything && ids.length) return change([{ op: 'remove', ids }], `Cleared everything.${all.some((i) => i.type === 'session') ? ' The sessions themselves are not affected.' : ''} Undo brings ${ids.length > 1 ? 'them' : 'it'} back.`);
   const cards = all.length - ids.length;
   if (!ids.length) throw new Problem(cards ? 'There is nothing to clear. Session cards stay. To take one off, say "remove 3".' : 'The board is already empty', 'info');
   return change([{ op: 'remove', ids }], `Cleared ${counted(ids.length, 'drawing')}.${cards ? ' Session cards stay.' : ''} Undo brings ${ids.length > 1 ? 'them' : 'it'} back.`);
 }
 function remove(cmd, ctx) {
-  if (rx(`^(?:${DROP}|empty|reset|clean off)(?: off| out| down)?(?: all)?(?: of)?(?: (?:the|this|my))?(?: whole| entire)? (?:board|whiteboard|canvas|screen|everything|all|it all|all of it|drawings)(?: (?:on|from|off) (?:the|this) board)?$`).test(cmd) || /^(?:start (?:over|again|fresh|from scratch)|(?:a )?(?:blank|fresh|clean) (?:board|slate))$/i.test(cmd)) return clearBoard(ctx);
+  if (rx(`^(?:${DROP}|empty|reset|clean off)(?: off| out| down)?(?: all)?(?: of)?(?: (?:the|this|my))?(?: whole| entire)? (?:board|whiteboard|canvas|screen|everything|all|it all|all of it|drawings)(?: (?:on|from|off)(?: of)? (?:the|this|my) (?:board|whiteboard|canvas|screen))?(?: (?:off|out|away|up|completely|entirely))?$`).test(cmd)) return clearBoard(ctx, /\b(?:everything|all)\b/i.test(cmd));
+  if (/^(?:start (?:over|again|fresh|from scratch)|(?:a )?(?:blank|fresh|clean) (?:board|slate))$/i.test(cmd)) return clearBoard(ctx);
   if (rx(`^${DROP}$`).test(cmd)) throw new Problem('Say what to remove, for example "remove 3" or "clear the board".');
   const m = cmd.match(rx(`^${DROP} (.+?)(?: (?:from|off)(?: of)? (?:the|this|my) (?:board|whiteboard|canvas))?$`)) || cmd.match(/^take (.+?) (?:off|away|down)(?: (?:of )?(?:the|this|my) (?:board|whiteboard))?$/i);
   const found = m && refs(m[1], ctx, SURE); if (!found) return null;
-  if (found.everything) return clearBoard(ctx);
+  if (found.everything) return clearBoard(ctx, true);
   return removed(found, ctx);
 }
 export function removed(found, ctx, as) {

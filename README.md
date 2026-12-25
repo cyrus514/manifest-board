@@ -40,7 +40,7 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | Add and join things | add a note next to 3 saying call Sam; connect 3 to 5 |
 | Move around | show everything; zoom to 3; find billing |
 | Keep a view | save this view as Launch; go to Launch |
-| Tidy or take back | tidy up; undo |
+| Tidy, clear or take back | tidy up; clear the board (keeps session cards); clear everything; undo |
 
 Simple commands run at once. Everything else goes to Claude and counts towards your Claude plan.
 

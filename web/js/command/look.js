@@ -77,6 +77,14 @@ function goScene(cmd, ctx) {
 }
 
 /* ---- Undo, zoom, theme, model ---- */
+/** "Zoom me out", "zoom the board way out", "zoom out so I can see it all": said out loud, a zoom comes with more words round it. */
+export function plainZoom(cmd) {
+  const m = cmd.match(/^zoom(?: (?:me|us|it|this|that|everything|(?:the |this |my )?(?:whole )?(?:board|whiteboard|view|screen|canvas)))?(?: (back|way|far|right|all the way))? (in|out)\b(.*)$/i);
+  if (!m) return cmd;
+  const [, far, way, rest] = m; const all = '(?:everything|it all|all of it|all of them|the (?:whole|entire|full) (?:board|thing|picture))';
+  if (/out/i.test(way) && new RegExp(`^,?(?: so| to| until| till)(?: that)?(?: (?:i|we))?(?: can| could)?(?: see)? ${all}$`, 'i').test(rest)) return 'show everything';
+  return `zoom ${/right|all/i.test(far || '') && !rest ? `all the way ${way}` : `${way}${/way|far/i.test(far || '') ? ' a lot' : ''}`}${rest}`;
+}
 const times = (text) => (/twice/i.test(text) ? 2 : wordToNumber((text.match(rx(`(${NUMBER}) times`)) || [])[1] || '') || 1);
 function simple(cmd) {
   let m = cmd.match(rx(`^(?:undo|reverse|revert|take (?:that|it) back|put (?:that|it) back|oops)(?: (?:that|it|this|the last (?:one|thing|change|step|command|action)|last|my last change))?( twice| ${NUMBER} times| again)?$`));

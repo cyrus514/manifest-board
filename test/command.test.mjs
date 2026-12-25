@@ -98,7 +98,7 @@ test('duplicate', () => {
 });
 table('remove', [
   ['remove 3', 'c'], ['delete three', 'c'], ['get rid of 3 please', 'c'], ['take 3 off the board', 'c'], ['remove this', 'c'], ['delete all notes', 'c d'], ['clear all the notes', 'c d'], ['remove the selection', 'c'], ['remove ended sessions', 'i'],
-  ['delete 3, 4 and 5', 'c d e ar'], ['remove 3 to 5', 'c d e ar'], ['remove all arrows', 'ar'], ['delete the red note', 'd'], ['clear the board', 'c d e f g h ar'], ['delete everything', 'c d e f g h ar'],
+  ['delete 3, 4 and 5', 'c d e ar'], ['remove 3 to 5', 'c d e ar'], ['remove all arrows', 'ar'], ['delete the red note', 'd'], ['clear the board', 'c d e f g h ar'], ['delete everything', 'a b c d e f g h i ar'], ['clear everything on this board out', 'a b c d e f g h i ar'], ['clear this board', 'c d e f g h ar'],
 ], (text, gone) => { const b = board(); const { items } = ops(text, { selection: ['c'] }).board; assert.deepEqual(b.order.filter((id) => !items[id]).sort(), gone.split(' ').sort()); });
 test('bulk removal says how many and that Undo works, and scenes stay', () => {
   assert.equal(ops('delete all notes').say, 'Removed 2 notes: 3 and 4. Undo brings them back.');
@@ -301,4 +301,19 @@ test('the Skydive panel draws its instructions and examples from what the page h
       assert.match(panel.textContent, /Copy the instructions[^]*Manifest is my whiteboard[^]*Things to say[^]*Tidy up/); assert.equal(/Show my unread email/.test(panel.textContent), held === client); stop();
     }
   } finally { [globalThis.document, globalThis.fetch] = before; }
+});
+
+/* ---- Said out loud to the real board on 24 December 2026 ---- */
+test('a zoom said the way people say it zooms, and never goes to Claude', () => {
+  const does = (text) => { const [s, ...more] = parseAll(text, { board: board(), sessions: SESSIONS }); assert.equal(more.length, 0, text); return s.action || s.kind; };
+  for (const text of ['Zoom me out.', 'zoom it out', 'zoom the board out', 'zoom way out', 'zoom out. This is too close']) assert.equal(does(text), 'zoomOut', text);
+  for (const text of ['zoom out so I can see everything', 'zoom me out all the way', 'zoom right out', 'zoom out until I see it all']) assert.equal(does(text), 'fit', text);
+  for (const text of ['zoom me in', 'zoom in a lot']) assert.equal(does(text), 'zoomIn', text);
+  for (const text of ['zoom me in to 3', 'zoom in on 3', 'zoom to 3']) assert.equal(does(text), 'zoomTo', text);
+});
+test('saying why does not send a simple command to Claude, but asking for more does', () => {
+  const read = (text) => parseAll(text, { board: board(), sessions: SESSIONS });
+  const [clear] = read("Clear everything on this board out. I don't understand a single thing of it."); assert.equal(clear.kind, 'ops'); assert.match(clear.say, /^Cleared everything\. The sessions themselves are not affected\. Undo brings them back\.$/);
+  assert.equal(read("Tidy up. I can't read this.")[0].kind, 'ops'); assert.equal(read("Undo. I didn't want that.")[0].action, 'undo');
+  assert.equal(read('Show my sessions. I want a chart of them.')[0].kind, 'ai'); assert.equal(read('Draw a cat. It should be blue.')[0].kind, 'ai');
 });
