@@ -21,6 +21,7 @@ const STAND_INS = `
 swiftc() { echo "$*" >> "$STAND/swiftc"
   case "$*" in --version) echo "Stand-in Swift"; return 0;; *-target*) if [ -e "$STAND/no-14" ]; then echo "main.swift:1: error: only in macOS 15 or newer" >&2; return 1; fi;; esac
   while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo program > "$2"; fi; shift; done; }
+cc() { while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo ear > "$2"; fi; shift; done; }
 codesign() { return 0; }; caffeinate() { return 0; }; pgrep() { return 1; }; sysctl() { echo 1; }; nice() { shift 2; "$@"; }
 ditto() { cp -R "$1" "$2"; }; tccutil() { echo "$*" >> "$STAND/tccutil"; }; pbcopy() { cat > "$STAND/copied"; }; sleep() { /bin/sleep 0.05; }
 sw_vers() { if [ "$1" = -productVersion ]; then echo 27.0.1; else echo "ProductVersion: 27.0.1"; fi; }
@@ -55,7 +56,7 @@ let shared; let first; // the repository as every test finds it
 async function begin() {
   shared = realpathSync(mkdtempSync(join(tmpdir(), 'manifest update '))); const online = join(shared, 'online');
   const files = {
-    'app/Manifest.swift': '// app\n', 'app/Voice.swift': '// voice\n', 'app/Reader.swift': '// reader\n', 'app/Reader.plist': '<plist/>\n', 'app/Manifest.icns': 'icon', 'server/main.mjs': '// board 1\n', 'web/index.html': '<p>board</p>\n', 'docs/a.txt': 'a\n', 'bin/a.mjs': '//\n',
+    'app/Manifest.swift': '// app\n', 'app/Voice.swift': '// voice\n', 'app/Second.swift': '// second\n', 'app/Ear.c': '// ear\n', 'app/Reader.swift': '// reader\n', 'app/Reader.plist': '<plist/>\n', 'app/Manifest.icns': 'icon', 'server/main.mjs': '// board 1\n', 'web/index.html': '<p>board</p>\n', 'docs/a.txt': 'a\n', 'bin/a.mjs': '//\n',
     'package.json': '{\n  "version": "1.0.0"\n}\n', 'test/fine.test.mjs': FINE, '.gitignore': 'data/\n', 'scripts/install.sh': text(join(REPO, 'scripts', 'install.sh')), 'scripts/make-app.sh': QUICK,
     // Instead of the real one, which goes to the internet.
     'scripts/get-node.sh': '#!/bin/bash\necho "Downloading, 50%"; if [ -e "$STAND/no-net" ]; then echo "This Mac could not reach nodejs.org."; exit 1; fi\nmkdir -p "$1/node/bin"; echo "Node.js is ready"\n',

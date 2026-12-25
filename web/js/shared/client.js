@@ -40,6 +40,8 @@ export function createClient() {
     remember: async (what) => { const { say, several, id, ...now } = await api('POST', '/api/memory', what); client.memory = now; emit('memory'); return { say, several, id }; },
     /** Gets something this Mac is missing, such as ('claude', 'sign-in'). How it goes arrives as 'setup'. */
     getReady: (id, what, text) => api('POST', '/api/setup', { id, do: what, ...(text && { text }) }),
+    /** The larger speech model: 'get', 'cancel', 'on', 'off' or 'delete'. How it goes arrives as 'ear'. */
+    listening: (what) => api('POST', '/api/ear', { do: what }),
     /** 'check', 'start' or 'seen'. How it goes arrives as 'update'. */
     updating: (what) => api('POST', '/api/update', { do: what }),
     /** Makes a copy of the app to give to somebody, and shows it in the Finder. */
@@ -144,8 +146,8 @@ export function createClient() {
       done.clear(); left = null; loaded = heard = state.board.rev; newest = { rev: loaded, plates: numbered(state.board).map((i) => i.id), order: [...state.board.order] };
       // What was done here since and is still in the queue belongs on top.
       for (const { ops } of waiting) try { applyOps(state.board, ops); } catch { /* what it was about is gone */ }
-      Object.assign(client, { board: state.board, back: state.back || 0, can: state.can || client.can, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, feeds: state.feeds || {}, sources: state.sources || { list: [] }, settings: state.settings || client.settings, setup: state.setup || client.setup, update: state.update || client.update, ready: true });
-      emit('reset'); numbersFrom(before, false); emit('history'); emit('sessions'); emit('jobs', null); emit('sources'); emit('settings'); emit('setup'); emit('update'); if (state.macApps) client.macApps = state.macApps; if (state.memory) { client.memory = state.memory; emit('memory'); }
+      Object.assign(client, { board: state.board, back: state.back || 0, can: state.can || client.can, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, feeds: state.feeds || {}, sources: state.sources || { list: [] }, settings: state.settings || client.settings, setup: state.setup || client.setup, update: state.update || client.update, ear: state.ear || null, ready: true });
+      emit('reset'); numbersFrom(before, false); emit('history'); emit('sessions'); emit('jobs', null); emit('sources'); emit('settings'); emit('setup'); emit('update'); emit('ear'); if (state.macApps) client.macApps = state.macApps; if (state.memory) { client.memory = state.memory; emit('memory'); }
     } catch (error) { emit('problem', `Could not load the board: ${error.message}`); }
   }
 
@@ -173,7 +175,7 @@ export function createClient() {
     events.addEventListener('sessions', (event) => { const data = JSON.parse(event.data); client.sessions = data.sessions; client.stats = data.stats; emit('sessions'); });
     events.addEventListener('feed', (event) => { const { key, ...value } = JSON.parse(event.data); client.feeds[key] = value; emit('feed', key); });
     events.addEventListener('sources', (event) => { client.sources = JSON.parse(event.data); emit('sources'); });
-    for (const name of ['ai', 'settings', 'setup', 'update', 'memory']) events.addEventListener(name, (event) => { client[name] = JSON.parse(event.data); emit(name); });
+    for (const name of ['ai', 'settings', 'setup', 'update', 'ear', 'memory']) events.addEventListener(name, (event) => { client[name] = JSON.parse(event.data); emit(name); });
     events.addEventListener('job', (event) => {
       const job = JSON.parse(event.data);
       const at = client.jobs.findIndex((j) => j.id === job.id);

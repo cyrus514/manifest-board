@@ -108,6 +108,27 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
     if (held >= 0) more.querySelectorAll('button')[held]?.focus({ preventScroll: true });
   }
 
+  /* ---- Better listening ---- */
+  const hears = make('section', { id: 'settings-ear' }); let heardAs = '';
+  const HEARS = {
+    none: ({ mb }) => `For when it often hears you wrong, for example because of an accent. A larger speech model then listens to every sentence a second time, on this Mac. It is a download of ${mb} MB, and uses about 800 MB of memory while the board listens.`,
+    getting: ({ done }) => `Getting it, ${Math.round(done * 100)}%. You can go on using the board.`,
+    on: () => 'On, from the next time you press Talk. Every sentence is listened to twice, on this Mac. It uses about 800 MB of memory while the board listens, and gives it back a few minutes later.',
+    off: () => 'Off. The download is still on this Mac.',
+  };
+  const listening = (what) => () => client.listening(what).catch((error) => { heardAs = ''; drawEar(error.message); });
+  function drawEar(problem = '') {
+    const { ear } = client; hears.hidden = !talks || !ear?.there; if (hears.hidden) return;
+    const key = JSON.stringify([ear, problem]); if (key === heardAs) return; const again = heardAs && hears.dataset.state === ear.state && !problem && ear.state === 'getting'; heardAs = key;
+    if (again) { hears.querySelector('p').textContent = HEARS.getting(ear); hears.querySelector('progress').value = ear.done; return; } // the button under the pointer stays the same one
+    const held = hears.contains(document.activeElement); const wrong = problem || ear.say; hears.dataset.state = ear.state;
+    const off = async () => { if (await ask({ title: 'Delete the download?', words: 'The board then hears you as before. You can get it again at any time.', yes: 'Delete it', no: 'Cancel' })) listening('delete')(); };
+    const buttons = { none: () => [button(ear.say ? 'Try again' : 'Get better listening', 'mic', listening('get'))], getting: () => [button('Cancel', 'x', listening('cancel'))], on: () => [button('Turn off', 'x', listening('off'))], off: () => [button('Turn on', 'mic', listening('on')), button('Delete the download', 'trash-2', off)] }[ear.state]();
+    hears.replaceChildren(...[make('h3', {}, 'Better listening'), make('p', {}, HEARS[ear.state](ear)), ear.state === 'getting' && make('progress', { max: 1, value: ear.done, 'aria-label': 'How far the download is' }),
+      wrong && make('p', { role: 'alert' }, wrong), make('div', { className: 'apps-buttons' }, ...buttons)].filter(Boolean));
+    if (held) hears.querySelector('button').focus({ preventScroll: true });
+  }
+
   /* ---- A newer version ---- */
   const news = make('section', { className: 'settings-update' }); let told = '';
   const version = (what) => () => client.updating(what).catch((error) => { told = ''; drawUpdate(error.message); });
@@ -146,13 +167,13 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
       make('section', {}, make('h3', { id: 'limit-name' }, 'Questions to Claude'),
         make('p', {}, 'Live and timed drawings ask Claude by themselves, which uses your Claude plan. Choose how often they may. What you ask for yourself always works and does not count.'),
         make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'limit-name' }, none.el, some.el), asked, trouble),
-      remembers,
+      hears, remembers,
       make('section', {}, make('h3', {}, 'What the board uses'), needs, more),
       news, giving),
   );
-  drawLimit(); drawMemory(); drawNeeds(); drawMore(); drawUpdate(); if (at === 'memory') requestAnimationFrame(() => remembers.scrollIntoView({ block: 'start' }));
+  drawLimit(); drawMemory(); drawNeeds(); drawMore(); drawEar(); drawUpdate(); if (at === 'memory') requestAnimationFrame(() => remembers.scrollIntoView({ block: 'start' }));
   // What was asked an hour ago drops out of the count without any news from the server.
   const tick = setInterval(() => { if (!document.hidden) client.lookAtSettings().catch(() => {}); }, 60_000);
-  const off = [client.on('settings', () => { drawLimit(); giving.hidden = !client.settings.canShare; }), client.on('memory', drawMemory), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate())];
+  const off = [client.on('settings', () => { drawLimit(); giving.hidden = !client.settings.canShare; }), client.on('memory', drawMemory), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate()), client.on('ear', () => drawEar())];
   return () => { gone = true; clearInterval(tick); for (const stop of off) stop(); if (sending) { clearTimeout(sending); send(); } };
 }

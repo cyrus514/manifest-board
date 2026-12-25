@@ -13,11 +13,11 @@ export const PACE = {
   give: 9000, // after this an unfinished sentence is put aside
   ahead: 280, // so long before the end the Mac is asked for its last word, which is better than its first guess
   grace: 200, // and so long after the end it is still waited for
-  second: 1700, // or so long when the Mac listens to the sentence a second time, with more care
+  second: 2000, // or so long when the Mac listens to the sentence a second time, with more care
   hush: 300, // the room has to be quiet at least this long
   most: 2, // but a noisy room can stretch a pause only this many times
   last: 1200, // how long the last words may take after Stop
-  lastSecond: 2600, // and with a second look
+  lastSecond: 2700, // and with a second look
   again: 700, // new words that do not follow on the old ones, after a pause this long, are the next words and not a second guess
   recent: 30000, // "no, I meant 4" is about a sentence no older than this
   regret: 12000, // and "never mind" takes back one no older than this
@@ -42,6 +42,17 @@ export function restOf(text, used) {
   for (const [a, { key }] of had.entries()) { const next = [a + 1]; have.forEach((h, b) => next.push(Math.min(row[b + 1] + 1, next[b] + 1, row[b] + (h.key === key ? 0 : 1)))); row = next; }
   let at = 0; row.forEach((off, i) => { if (off <= row[at]) at = i; }); // as many words as possible count as used: nothing may run twice
   return row[at] > had.length * 0.34 ? null : wordsIn(text).slice(at ? have[at - 1].upto : 0).join(' ');
+}
+
+// In silence and noise the larger model writes down what it knows from the end of films.
+const MADE_UP = /^(?:(?:thank you|thanks)(?: (?:very|so) much)?(?: for (?:watching|listening))?|you|bye(?:[ -]bye)?|please subscribe|subtitles? by .*|the end)[\s.!]*$/i;
+/** The same sound, heard by macOS (`text`) and by the larger model (`again`): the larger one counts, unless it has nothing, made
+ * something up, went round in circles, or only says one of the `names` it was given, which is what it does when it hears next to nothing. */
+export function better(text, again, others = [], names = []) {
+  const words = String(again || '').replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]/g, ' ').trim().replace(/\s+/g, ' '); const first = String(text || '').trim();
+  const said = keys(first).map((k) => k.key); const echo = names.some((name) => !USED.includes(name) && sameWords(name, words)) && !keys(words).some((k) => said.includes(k.key));
+  if (!words || !first || echo || sameWords(words, first) || MADE_UP.test(words) || wordsIn(words).length > wordsIn(first).length * 3 + 6) return { text: first, others };
+  return { text: words, others: [first, ...others] };
 }
 
 /**
@@ -354,7 +365,7 @@ export function createVoice({ root, client, board, command, onListen }) {
     },
     level({ level }) { if (mode === 'on') talk.style.setProperty('--level', talking.level(level, now()).toFixed(2)); },
     heard(message) {
-      if (mode === 'off') return; talking.heard(message, now()); if (typing && input.value) { talking.take(); return; }
+      if (mode === 'off') return; talking.heard(message.again ? { ...message, ...better(message.text, message.again, message.others, known()) } : message, now()); if (typing && input.value) { talking.take(); return; }
       draw(); if (mode === 'ending' && message.final && message.run === talking.newest) settle();
     },
     switching() { moving = true; draw(); },

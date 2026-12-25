@@ -35,7 +35,7 @@ It watches the screen as live video, moves the real pointer, clicks, types. It *
 | Videos | `server/video.mjs` `web/js/command/video.js` `web/js/board/video.js` `web/video.css` `test/video.test.mjs` |
 | Apps in cards | `app/Apps.swift` `server/apps.mjs` `web/js/shared/sites.js` `web/js/command/open.js` `web/js/board/apps.js` `web/apps.css` `test/open.test.mjs` |
 | Memory | `server/memory.mjs` `web/js/command/memory.js` `test/memory.test.mjs` |
-| Talking | `app/Voice.swift` `web/js/voice.js` `web/voice.css` `test/voice.test.mjs` |
+| Talking | `app/Voice.swift` `app/Second.swift` `app/Ear.c` `server/ear.mjs` `test/ear.test.mjs` `web/js/voice.js` `web/voice.css` `test/voice.test.mjs` |
 | Settings and pop-ups | `server/settings.mjs` `server/setup.mjs` `server/update.mjs` `server/share.mjs` `web/js/settings.js` `web/js/setup.js` `web/js/popup.js` `web/js/sessions/open.js` `web/js/command/settings.js` `web/settings.css` `web/popup.css` `test/settings.test.mjs` `test/setup.test.mjs` `test/update.test.mjs` `test/share.test.mjs` `test/popup.test.mjs` |
 | Mac app | `app/Manifest.swift` `app/Voice.swift` `app/Apps.swift` (built together) `app/Manifest.icns` `scripts/make-app.sh`, `scripts/install.sh` (try, test, then put in place), `scripts/get-node.sh` `test/get-node.test.mjs` |
 | Command | `web/js/command/*` `web/command.css` `bin/manifest.mjs` `docs/skydive-instructions.txt` `test/command.test.mjs` `test/actions.test.mjs` `test/clear.test.mjs` `test/numbers.test.mjs` `test/understand.test.mjs` (what a sentence means) |
@@ -123,6 +123,8 @@ Finds the one somebody means (a link, words to search for, a channel's newest, w
 
 ## Talking: `app/Voice.swift` and `web/js/voice.js`
 The Mac app turns sound into words and passes them on as they change; the page decides when a sentence is over (`PACE`), what it corrects, and runs it like a typed command. The first half of `voice.js` is pure and tested without a microphone. Every sentence comes with what else it could have been (`others`): `likeliest` takes the one that the board understands when the first makes no sense, never to take something off that was not asked for, and Claude gets all of them. What the person puts right with Correct is learned (`lesson`), a few words at a time, in the page's own storage on this Mac. The microphone is on only while the page shows that it is and keeps answering: hiding, covering or leaving the window turns it off. Sound leaves the Mac only when the person chose that.
+
+**Better listening** is off until the person gets it in Settings. `server/ear.mjs` (`POST /api/ear {do: get|cancel|on|off|delete}`, SSE `ear` `{there, state: none|getting|on|off, done, mb, say}`) fetches one pinned release of whisper.cpp and its model into `<DATA> tools/ear`, each checked against its SHA-256; an empty file `off` there switches it off. `app/Second.swift` starts `Contents/Helpers/Manifest Ear` (`app/Ear.c`) when the board listens and ends it after three idle minutes. When a recognition is over, its sound goes there from memory, never over a file, and `heard` waits up to 2.5 s for it and carries it as `again`. `better` in `voice.js` chooses, and the other one stays in `others`. A new release of whisper.cpp needs its checksum, the names in `Second.swift` and the structs in `Ear.c` changed together.
 
 ## Running your own copy
 `PORT=4851 DATA_DIR=<a scratch folder> node server/main.mjs` from the project root. Never test on 4848 or in `~/Library/Application Support/Manifest`: that is the person's own board.

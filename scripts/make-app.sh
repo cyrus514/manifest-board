@@ -21,7 +21,7 @@ with_swiftc() {
 }
 # With more than one file, Swift runs loose lines only from a file called main.swift.
 cp app/Manifest.swift "$BUILD/main.swift"
-with_swiftc -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift app/Apps.swift
+with_swiftc -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift app/Second.swift app/Apps.swift
 cp app/Manifest.icns "$NEW/Contents/Resources/"
 cp -R server web docs bin package.json "$NEW/Contents/Resources/board/"
 mkdir "$NEW/Contents/Resources/board/scripts"; cp scripts/get-node.sh "$NEW/Contents/Resources/board/scripts/"
@@ -69,6 +69,9 @@ if [ $FRESH = 1 ]; then
   codesign --force --sign - "$READER"
   echo "Manifest Reader is new. If you let it read your apps before, macOS asks once more."
 fi
+# The program for the second look at what was said. It is small: what it needs comes only when the person asks for it (server/ear.mjs).
+cc -O2 -Wall -target "$ARCH-apple-macosx$MADE_FOR" -o "$NEW/Contents/Helpers/Manifest Ear" app/Ear.c
+codesign --force --sign - "$NEW/Contents/Helpers/Manifest Ear"
 codesign --force --sign - "$NEW"
 # Boards used to be kept beside the code. The app keeps them in the usual place; the old copy stays where it is.
 KEEP="$HOME/Library/Application Support/Manifest"

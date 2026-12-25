@@ -15,6 +15,7 @@ import { createSettings } from './settings.mjs';
 import { createMacApps } from './apps.mjs';
 import { createMemory, isSecret } from './memory.mjs';
 import { createSetup } from './setup.mjs';
+import { createEar } from './ear.mjs';
 import { createShare } from './share.mjs';
 import { createUpdate } from './update.mjs';
 import { createVideos } from './video.mjs';
@@ -50,6 +51,7 @@ const settings = createSettings({ dataDir: DATA });
 const memory = createMemory({ dataDir: DATA, onChange: () => broadcast('memory', memory.state()) });
 const macApps = createMacApps();
 const setup = createSetup({ tools: TOOLS, cleanEnv, onChange: () => broadcast('setup', setup.state()), onReady: (id) => { if (id === 'claude') { broadcast('ai', ai.info()); feeds.look(); ai.wake(); } } });
+const ear = createEar({ tools: TOOLS, onChange: () => broadcast('ear', ear.state()) });
 const share = createShare({ root: ROOT, tools: TOOLS });
 const update = createUpdate({ root: ROOT, tools: TOOLS, onChange: () => broadcast('update', update.state()) });
 /** Something the person asked for needs a thing this Mac does not have yet: a pop-up offers to get it. */
@@ -168,7 +170,7 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), memory: memory.state(), macApps: macApps.list() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), ear: ear.state(), memory: memory.state(), macApps: macApps.list() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
@@ -221,6 +223,7 @@ async function route(req, res) {
   }
   // Getting what is missing, and a newer version. The page only names what to do: every command, address and place comes from the board's own code.
   if (key === 'POST /api/share') { await readJson(req); try { return json(res, 200, { say: (await share.make()).say }); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); } }
+  if (key === 'POST /api/ear') { const body = await readJson(req); try { return json(res, 202, await ear.act(String(body.do || ''))); } catch (error) { if (!error.plain) throw error; throw new HttpError(400, error.message); } }
   if (key === 'POST /api/setup' || key === 'POST /api/update' || key === 'POST /api/sessions/open') {
     const body = await readJson(req);
     try {
@@ -302,7 +305,7 @@ if (process.env.MANIFEST_APP) { process.stdin.on('end', () => close()).on('error
 let closing = false;
 function close() {
   if (closing) return; closing = true;
-  ai.stop(); feeds.stop(); sessions.stop(); setup.stop(); update.stop(); memory.stop(); store.saveNow();
+  ai.stop(); feeds.stop(); sessions.stop(); setup.stop(); ear.stop(); update.stop(); memory.stop(); store.saveNow();
   for (const res of streams) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

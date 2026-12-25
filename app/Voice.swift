@@ -4,6 +4,8 @@
 // while the page shows that it is: closing, hiding or covering the window, going to another app, sleep, or a page that no longer
 // answers turns it off. When a sentence is over and what it means is worked out in web/js/voice.js.
 //
+// When a sentence is over its sound can go through a larger model as well, also on this Mac: app/Second.swift.
+//
 // It uses the older calls of the Speech framework on purpose. Built together with Manifest.swift by scripts/make-app.sh.
 import AppKit
 import AVFoundation
@@ -19,6 +21,7 @@ private final class Funnel: @unchecked Sendable {
     private var loudest: Float = 0
     private var count = 0
     private var silent: Double = 0
+    private let sound = Sound()
 
     /// The sound goes to the next one from here on. The one before is told that this was all, and hands in what it heard.
     func pour(into next: SFSpeechAudioBufferRecognitionRequest?) {
@@ -43,8 +46,15 @@ private final class Funnel: @unchecked Sendable {
         // A microphone that works always hears a little. Nothing at all means it is muted.
         if power > 0 { silent = 0 } else if rate > 0 { silent += Double(frames) / rate }
         request?.append(buffer)
+        if keeping { sound.take(buffer) }
         gate.unlock()
     }
+
+    /// Whether the sound of a sentence is held until it is over, for the second look.
+    private var keeping = false
+    func keep(_ on: Bool) { gate.lock(); keeping = on; if !on { sound.drop() }; gate.unlock() }
+    func began() { gate.lock(); sound.began(); gate.unlock() }
+    func hand() -> [Float] { gate.lock(); defer { gate.unlock() }; return sound.hand() }
 
     /// How loud it was since the last time this was asked, how much came in so far, and for how many seconds there was nothing at all.
     func read() -> (loudest: Float, count: Int, silent: Double) {
@@ -102,6 +112,11 @@ final class Voice: NSObject, WKScriptMessageHandler {
     private var run = 0
     private var begun = Date()
     private var stumbles = 0
+    private var second: Second!
+    /// The words of this recognition so far.
+    private var latest = ""
+    /// The recognitions that wait for the second look: what each of the two has heard.
+    private var looks: [Int: (first: String?, again: String?, latest: String)] = [:]
 
     private var opened = Date()
     private var repairs = 0
@@ -114,10 +129,16 @@ final class Voice: NSObject, WKScriptMessageHandler {
     private var seen = Date()
     private var detail = ""
 
-    init(web: WKWebView, port: Int) {
+    init(web: WKWebView, port: Int, tools: String) {
         self.web = web
         self.port = port
         super.init()
+        let program = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Manifest Ear").path
+        second = Second(tools: tools, program: program) { [weak self] in
+            guard let self else { return }
+            self.funnel.keep(self.second.isReady)
+            self.flowing = false // says "listening" again, and whether there is a second look
+        }
         web.configuration.userContentController.add(self, name: "voice")
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(hidden(_:)), name: NSApplication.didHideNotification, object: nil)
@@ -321,7 +342,7 @@ final class Voice: NSObject, WKScriptMessageHandler {
             sounded = now
             if !flowing {
                 flowing = true
-                tell(["type": "listening", "away": away, "microphone": microphone, "language": Locale.preferredLanguages.first ?? "en"])
+                tell(["type": "listening", "away": away, "microphone": microphone, "second": second.isReady, "language": Locale.preferredLanguages.first ?? "en"])
             }
         }
         if level > 0.45 { loud = now }
@@ -342,6 +363,8 @@ final class Voice: NSObject, WKScriptMessageHandler {
     /// Starts the next recognition without a gap. The one before still hands in its last words, under its own number.
     private func renew() {
         guard let recognizer else { return }
+        listenAgain()
+        second.wake()
         run += 1
         let mine = run
         let request = SFSpeechAudioBufferRecognitionRequest()
@@ -360,7 +383,9 @@ final class Voice: NSObject, WKScriptMessageHandler {
 
     private func heard(_ id: Int, _ text: String?, _ over: Bool, _ trouble: NSError?) {
         let ended = over || trouble != nil
-        if text != nil || ended { tell(["type": "heard", "run": id, "text": text ?? "", "final": ended]) }
+        if id == run, let text, !text.isEmpty { if latest.isEmpty { funnel.began() }; latest = text }
+        if ended, id == run { listenAgain() }
+        if ended, looks[id] != nil { looks[id]?.first = text ?? ""; settle(id) } else if text != nil || ended { tell(["type": "heard", "run": id, "text": text ?? "", "final": ended]) }
         guard ended else { return }
         tasks[id] = nil
         guard on, id == run else { return }
@@ -379,6 +404,28 @@ final class Voice: NSObject, WKScriptMessageHandler {
         DispatchQueue.main.asyncAfter(deadline: .now() + pause) {
             if self.on, mine == self.turn, id == self.run { self.renew() }
         }
+    }
+
+    /// This recognition is over: when it heard anything, its sound goes through the larger model as well, and its last words wait for that a little.
+    private func listenAgain() {
+        let id = run, heard = latest
+        latest = ""
+        guard !heard.isEmpty, second.isReady else { return }
+        let sound = funnel.hand()
+        if sound.isEmpty { return }
+        looks[id] = (first: nil, again: nil, latest: heard)
+        second.listen(sound, words: words) { text in
+            self.looks[id]?.again = text
+            self.settle(id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.settle(id, late: true) }
+    }
+    /// The page chooses between the two (`better` in voice.js). When the second look takes too long, the first counts.
+    private func settle(_ id: Int, late: Bool = false) {
+        guard let look = looks[id], late || (look.first != nil && look.again != nil) else { return }
+        looks[id] = nil
+        guard let first = look.first else { return } // its last words are still to come, and are told by themselves
+        tell(["type": "heard", "run": id, "text": first.isEmpty ? look.latest : first, "again": look.again ?? "", "final": true])
     }
 
     // MARK: Stopping
@@ -406,6 +453,8 @@ final class Voice: NSObject, WKScriptMessageHandler {
         clock = nil
         closeMicrophone()
         funnel.pour(into: nil)
+        listenAgain()
+        _ = funnel.hand() // nothing stays behind
     }
 
     @objc private func hidden(_ note: Notification) { stop("hidden") }

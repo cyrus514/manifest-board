@@ -33,6 +33,7 @@ Press **Talk** next to the command bar and say what you want, or hold the **righ
 - The first time, macOS asks for the microphone and for speech recognition. After an update it asks again.
 - Your Mac turns the sound into words by itself. Nothing you say is sent away unless you choose that.
 - "No, I meant 4" and "never mind" take back or change the last thing. If a word was heard wrong, press **Correct** and type it.
+- If it often hears you wrong, press **Get better listening** in Settings (Macs with an Apple chip). It downloads a larger speech model, about 641 MB, that listens to every sentence a second time on your Mac.
 - The microphone is off when the board is hidden, covered or not in front. A video on the board is silent while it listens.
 - Talking needs the Manifest app. In a browser, type instead.
 
