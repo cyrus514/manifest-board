@@ -199,6 +199,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var watch: NSKeyValueObservation?
     private var quitting = false
     private var voice: Voice!
+    private var apps: Apps!
     private var pressed: TimeInterval = 0 // when the person last pressed something in this window
     private var notice: Notice!
     private var getting: Process? // fetches Node.js
@@ -229,7 +230,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = false
-        window.contentView = web
+        // Apps that run on the board lie over its page, so both are in one view.
+        let both = NSView(frame: NSRect(x: 0, y: 0, width: 1440, height: 900))
+        web.frame = both.bounds
+        web.autoresizingMask = [.width, .height]
+        both.addSubview(web)
+        window.contentView = both
+        window.initialFirstResponder = web
+        apps = Apps(over: web, in: both, keep: dataFolder == nil)
         voice = Voice(web: web, port: port)
         notice = Notice(over: window)
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { [weak self] event in
@@ -459,7 +467,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     /// Only the board listens, and it does that itself. No page in this window gets the microphone or the camera.
     func webView(_ web: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
     /// The page that showed the listening is going away.
-    func webView(_ web: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { loaded = false; voice.stop("page") }
+    func webView(_ web: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { loaded = false; voice.stop("page"); apps.hide() }
     func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) { loaded = true; tell() }
     private func outside(_ url: URL) { if ["https", "http"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) } }
     func webViewWebContentProcessDidTerminate(_ web: WKWebView) { voice.stop("page"); web.reload() }

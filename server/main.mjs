@@ -12,6 +12,7 @@ import { cleanEnv, createAI } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
 import { READY } from './ready.mjs';
 import { createSettings } from './settings.mjs';
+import { createMacApps } from './apps.mjs';
 import { createMemory, isSecret } from './memory.mjs';
 import { createSetup } from './setup.mjs';
 import { createShare } from './share.mjs';
@@ -47,6 +48,7 @@ const MOST_WAITING = 32 * 1048576; // for a page that stopped listening, such as
 const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) if (res.writableLength > MOST_WAITING) res.destroy(); else res.write(text); };
 const settings = createSettings({ dataDir: DATA });
 const memory = createMemory({ dataDir: DATA, onChange: () => broadcast('memory', memory.state()) });
+const macApps = createMacApps();
 const setup = createSetup({ tools: TOOLS, cleanEnv, onChange: () => broadcast('setup', setup.state()), onReady: (id) => { if (id === 'claude') { broadcast('ai', ai.info()); feeds.look(); ai.wake(); } } });
 const share = createShare({ root: ROOT, tools: TOOLS });
 const update = createUpdate({ root: ROOT, tools: TOOLS, onChange: () => broadcast('update', update.state()) });
@@ -166,7 +168,7 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), memory: memory.state() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), memory: memory.state(), macApps: macApps.list() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
@@ -200,6 +202,7 @@ async function route(req, res) {
     const { id, saved, origin } = await readJson(req); if (store.board.items[id]?.type !== 'visual') throw new HttpError(404, 'That item is no longer on the board');
     try { return json(res, 200, { rev: store.commit([{ op: 'update', id, patch: { saved } }], { label: 'Saved', origin: String(origin || 'cli').slice(0, 40), undoable: false }).rev }); } catch (error) { throw new HttpError(400, error.message); }
   }
+  if (key === 'POST /api/apps/open') { const body = await readJson(req); try { return json(res, 200, await macApps.open(body.name)); } catch (error) { if (!error.plain) throw error; throw new HttpError(404, error.message); } }
   if (key === 'POST /api/memory') {
     // What to remember. Everything here is said back, so the person sees what is kept and what is gone.
     const body = await readJson(req); const text = String(body.text || '').slice(0, 400).trim(); const answer = (say, more = {}) => json(res, 200, { say, ...more, ...memory.state() });

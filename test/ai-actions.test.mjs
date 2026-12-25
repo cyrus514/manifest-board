@@ -9,6 +9,7 @@ import { boardAsSeen, buildMessage, SYSTEM, wishOf } from '../server/prompt.mjs'
 import { createStore } from '../server/store.mjs';
 import { clearView } from '../web/js/shared/place.js';
 
+process.env.MANIFEST_PLACES = ''; // so that no test ever asks the Claude of whoever runs it
 /* ---- Helpers ---- */
 const temp = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-actions-')); t.after(async () => { await new Promise((ok) => setTimeout(ok, 150)); rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 }); }); return dir; };
 function boardOf(t, items) {

@@ -488,7 +488,7 @@ export function putInto(board, ids, id) {
 }
 
 /* ---- Sizes ---- */
-const LEAST = { session: [300, 200], agent: [220, 120], note: [120, 72], text: [48, 24], shape: [48, 36], visual: [300, 220], image: [48, 48], video: [320, 223], frame: [160, 120] };
+const LEAST = { session: [300, 200], agent: [220, 120], note: [120, 72], text: [48, 24], shape: [48, 36], visual: [300, 220], image: [48, 48], video: [320, 223], app: [320, 240], frame: [160, 120] };
 /** Kept to what the thing can be. A frame stays as large as what is in it, and a video keeps the shape of its picture. */
 export function fitted(board, item, patch, most = LONGEST) {
   let [minW, minH] = LEAST[item.type]; const held = item.type === 'frame' ? withContents(board, [item.id]).filter((id) => id !== item.id) : [];

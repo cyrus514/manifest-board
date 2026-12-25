@@ -9,6 +9,7 @@ import { looking, plainZoom } from './look.js';
 import { choosing } from './settings.js';
 import { withContents } from '../shared/place.js';
 import { videos } from './video.js';
+import { opens } from './open.js';
 import { remembering } from './memory.js';
 import { mend, working } from './work.js';
 import { COLOR, elsewhere, BOARD_COLOR, listed, named, NUMBER, noSuch, numbersFor, Problem, refs, straighten, stripLead, stripTail, wordToNumber } from './words.js';
@@ -50,7 +51,7 @@ function asProblem(error) {
 /** The first rule that understands the sentence wins. One that only thinks it does leaves the word to the next, except where something would be taken off. */
 function follow(free, cmd, ctx) {
   let doubt = null;
-  for (const [rules, words] of [[videos, free], [looking.free, free], [looking.first, cmd], [remembering, free], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
+  for (const [rules, words] of [[videos, free], [opens, free], [looking.free, free], [looking.first, cmd], [remembering, free], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
     for (const rule of rules) {
       try { const found = rule(words, ctx); if (found) return found; } catch (error) { if (!(error instanceof Problem) || error.sure) throw error; if (rule === clearing || rule === removing) throw Object.assign(error, { last: true }); doubt ||= error; }
     }
@@ -274,8 +275,11 @@ function readParts(text, parts, options) {
 const APART = ['theme', 'model', 'panel', 'close', 'zoomIn', 'zoomOut', 'zoomScale', 'fit', 'pan', 'limit', 'update'];
 const POINTS = rx(`\\b(?:it|its|this|that|them|these|those|they|their|there|here|ones?|everything|all|rest|others?|same|next|first|last|${NUMBER})\\b`);
 const NEW_THING = /^(?:draw|make|create|show|chart|plot|build|add|open|find|get|give)(?: me)? (?:an?|my|some|the) (?!(?:\S+ )?(?:summary|comparison|overview|legend|title|label|heading|note|copy|list)$)\S/i;
+/** "Go to Canvas and show my grades": the grades are in Canvas, so opening it is only the way there. */
+const FROM_THERE = /^(?:show|list|tell|get|give|find|check|see|read|chart|graph|plot|draw|make)(?: me)? (?:a (?:chart|graph|table|list|summary) of |all )?(?:my|the|our|who|what|which|how)\b/i;
 function restFor(steps, text, ctx) {
-  const words = stripLead(text); if (!steps.every((s) => (s.kind === 'view' && APART.includes(s.action)) || (!POINTS.test(words) && NEW_THING.test(words) && (s.kind === 'ops' || s.action === 'undo')))) return null;
+  const words = stripLead(text); if (FROM_THERE.test(words) && steps.at(-1).ops?.some((o) => o.op === 'add' && o.item.type === 'app')) return null;
+  if (!steps.every((s) => (s.kind === 'view' && APART.includes(s.action)) || (!POINTS.test(words) && NEW_THING.test(words) && (s.kind === 'ops' || s.action === 'undo')))) return null;
   const step = parse(text, { ...ctx, selection: [], recent: [] }); return step.kind === 'ai' ? step : null;
 }
 

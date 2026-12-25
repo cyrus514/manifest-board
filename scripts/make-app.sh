@@ -21,7 +21,7 @@ with_swiftc() {
 }
 # With more than one file, Swift runs loose lines only from a file called main.swift.
 cp app/Manifest.swift "$BUILD/main.swift"
-with_swiftc -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift
+with_swiftc -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift app/Apps.swift
 cp app/Manifest.icns "$NEW/Contents/Resources/"
 cp -R server web docs bin package.json "$NEW/Contents/Resources/board/"
 mkdir "$NEW/Contents/Resources/board/scripts"; cp scripts/get-node.sh "$NEW/Contents/Resources/board/scripts/"

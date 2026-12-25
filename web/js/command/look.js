@@ -307,7 +307,7 @@ function find(cmd, ctx) {
 }
 
 /* ---- Questions about the board: answered in words, with the thing shown ---- */
-const A = { session: 'a session', agent: 'a subagent', visual: 'a drawing', image: 'a picture', video: 'a video', ink: 'a pen mark', arrow: 'an arrow', text: 'text' };
+const A = { session: 'a session', agent: 'a subagent', visual: 'a drawing', image: 'a picture', video: 'a video', app: 'an app', ink: 'a pen mark', arrow: 'an arrow', text: 'text' };
 const brief = (text, most = 60) => { const line = String(text || '').replace(/\s+/g, ' ').trim(); return line.length > most ? `${line.slice(0, most - 1).trim()}…` : line; };
 const titleOf = (i, ctx) => brief(i.type === 'session' ? ctx.sessions.find((s) => s.id === i.sessionId)?.title : i.title || i.text);
 /** "a note, "Call Sam"", "a session, "Fix the parser", working". */

@@ -11,6 +11,7 @@ import { createJobs } from './jobs.js';
 import { createKeys } from './keys.js';
 import { createOverlay } from './overlay.js';
 import { createVideos } from './video.js';
+import { createApps } from './apps.js';
 import { createVisuals } from './visuals.js';
 
 const TOOLS = ['select', 'hand', 'note', 'text', 'box', 'ellipse', 'diamond', 'arrow', 'pen', 'frame'];
@@ -52,16 +53,17 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
 
   ctx.visuals = createVisuals(ctx);
   ctx.videos = createVideos(ctx);
+  ctx.apps = createApps(ctx);
   ctx.items = createItems(ctx);
   const { items } = ctx;
   ctx.camera = createCamera({
     root, layer, grid, pattern, isBusy: () => Boolean(ctx.gestures?.busy),
     onFrame() {
-      ctx.gestures?.follow(); ctx.overlay?.sync();
+      ctx.gestures?.follow(); ctx.overlay?.sync(); ctx.apps.lay();
       const now = performance.now(); if (now - culledAt > 100) { culledAt = now; items.cull(camera.viewport()); }
       emit('viewport', camera.viewport());
     },
-    onSettle() { items.cull(camera.viewport()); ctx.overlay.update(); },
+    onSettle() { items.cull(camera.viewport()); ctx.overlay.update(); ctx.apps.lay(); },
   });
   const { camera } = ctx;
   ctx.overlay = createOverlay(ctx);
@@ -221,6 +223,7 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     if (it.type === 'session' || it.type === 'agent') onOpen?.(it);
     else if (it.type === 'visual') ctx.visuals.use(id);
     else if (it.type === 'video') ctx.videos.activate(id);
+    else if (it.type === 'app') ctx.apps.use(id);
     else if (!editText(id)) ctx.say('There are no words to edit on this one');
   }
   function editText(id) {
@@ -333,6 +336,6 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     viewport: () => ({ ...camera.viewport(), clear: camera.clear() }),
     on(name, fn) { if (!listeners[name]) throw new Error(`The board has no event called ${name}`); listeners[name].add(fn); return () => listeners[name].delete(fn); },
     refresh(type) { for (const view of items.views.values()) if (!type || view.type === type) items.paint(view.id); catchUp([]); },
-    duplicate, removeSelected: () => removeSelected(), editText, video: ctx.videos,
+    duplicate, removeSelected: () => removeSelected(), editText, video: ctx.videos, apps: ctx.apps,
   };
 }

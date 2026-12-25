@@ -1,5 +1,6 @@
 // The panel of apps the board can read, with something to say for each one.
 import { icon } from './shared/icons.js';
+import { OFTEN } from './shared/sites.js';
 
 const CONNECT = 'https://claude.ai/settings/connectors';
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -49,6 +50,12 @@ export function renderApps(panel, { client, run }) {
     if (held) look.querySelector('button')?.focus({ preventScroll: true });
   }
 
+  /* ---- Apps that run in a card on the board ---- */
+  const address = make('input', { type: 'text', name: 'open', autocomplete: 'off', spellcheck: false, placeholder: 'An app or a website, such as bbc.com', 'aria-label': 'An app or a website to open on the board' });
+  const here = make('section', {}, make('h3', {}, 'Open on the board'), make('p', {}, 'These run right on the board. Sign in once and they remember you. Or just say “open Gmail”.'),
+    make('form', { className: 'apps-go', onsubmit: (event) => { event.preventDefault(); const text = address.value.trim(); if (!text) { address.focus(); return; } address.value = ''; run(`open ${text.replace(/^open /i, '')}`); } }, address, Object.assign(withIcon(make('button', { className: 'btn btn--primary' }), 'globe', 'Open'), { type: 'submit' })),
+    make('ul', { className: 'apps-here' }, ...OFTEN.map((name) => make('li', {}, make('button', { className: 'btn', 'aria-label': `Open ${name} on the board`, onclick: () => run(`open ${name}`) }, name)))));
+
   function draw() {
     drawLook();
     const { list: every, checkedAt, checking, claude } = client.sources; const list = every.filter((s) => s.id !== 'screen');
@@ -70,7 +77,7 @@ export function renderApps(panel, { client, run }) {
     make('div', { className: 'panel-head' }, make('h2', { tabIndex: -1 }, 'Your apps'), close),
     make('div', { className: 'apps' },
       make('p', {}, 'Say what you want to see and name the app, by voice or in the bar. The board gets it and draws it. It only looks things up: it never sends, buys, changes or deletes anything.'),
-      look,
+      here, look,
       make('section', {}, make('h3', {}, 'Ready to use'), ready),
       closedPart,
       make('section', {}, make('h3', {}, 'Add another app'), make('p', {}, 'Connect it to Claude, then press Check again.'), make('div', { className: 'apps-buttons' }, link('Open Claude’s connectors', CONNECT), again), checked),

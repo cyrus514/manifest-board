@@ -93,7 +93,7 @@ function shapeSize(text, shape) {
 const textSize = (text, size) => { const per = { s: 9, m: 11, l: 16, xl: 22 }[size]; const long = Math.max(...text.split('\n').map((l) => l.length)); return { w: Math.max(120, Math.min(720, Math.round(long * per + 24))), h: DEFAULT_SIZE.text.h }; };
 
 /** Where something new goes, and what moves along for it: right beside what was named, or the free spot nearest to where they look. */
-function place(ctx, size, options) {
+export function place(ctx, size, options) {
   const all = !options.near && options.edge && boundsOf(ctx.board); const { w, h } = size;
   if (all) return [{ top: { x: all.x, y: all.y - 40 - h }, bottom: { x: all.x, y: all.y + all.h + 40 }, left: { x: all.x - 40 - w, y: all.y }, right: { x: all.x + all.w + 40, y: all.y } }[options.edge], []];
   if (!options.near) return [spaceNear(ctx.board, size.w, size.h, lookingAt(ctx)), []];

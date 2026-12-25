@@ -14,6 +14,7 @@ import { startSetup } from './setup.js';
 import { createScenes } from './scenes.js';
 import { createVoice } from './voice.js';
 import { quiet } from './board/video.js';
+import { quietApps } from './board/apps.js';
 
 const $ = (id) => document.getElementById(id);
 const client = createClient();
@@ -138,7 +139,7 @@ const board = createBoard({
   onChange: (item) => command.prefill(`Change ${item.n}: `, item.id), onUndo: () => step('undo'),
 });
 command = createCommand({ root: $('command'), client, board, openSession, openPanel, closePanel, onSwarm: showSwarm, setTheme });
-const voice = createVoice({ root: $('command'), client, board, command, onListen: quiet });
+const voice = createVoice({ root: $('command'), client, board, command, onListen: (on) => { quietApps(on); return quiet(on); } });
 
 /* ---- Tool rail ---- */
 const TOOLS = [

@@ -1,0 +1,22 @@
+/* An app on the board: the head of every other card, and under it the page. The Mac app lays the running page over the picture. */
+.item--app { --corner: var(--radius-card); --grow: max(1, min(1 / var(--scale), var(--h, 680) * 0.33 / 42)); }
+.item--app > .item-body { border: 1px solid var(--edge); border-radius: var(--radius-card); background: var(--color-paper-3); box-shadow: var(--shadow-card); overflow: hidden; }
+.item--app .visual-title { flex: 0 1 auto; margin-right: 0; padding-right: 0; }
+.app-out { text-decoration: none; }
+.app-stage { position: absolute; inset: calc(42px * var(--grow)) 0 0; overflow: hidden; background: var(--color-paper); }
+.app-picture, .app-shield, .app-cover { position: absolute; inset: 0; width: 100%; height: 100%; }
+.app-picture { object-fit: cover; object-position: 0 0; }
+.app-picture[hidden], .app-cover[hidden], .app-doors > [hidden] { display: none; }
+.app-cover { display: grid; place-content: center; justify-items: center; gap: var(--space-sm); padding: var(--space-lg); text-align: center; color: var(--color-ink); background: var(--color-paper); pointer-events: none; }
+.app-globe { color: var(--color-muted); }
+.app-note { max-width: 40ch; margin: 0; font-size: var(--text-md); line-height: 1.45; }
+.app-doors { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
+.app-doors .btn { min-height: 44px; pointer-events: auto; text-decoration: none; }
+.item--app.is-using .app-shield { pointer-events: none; }
+@container visual-head (max-width: 620px) { .app-out span, .app-again span, .app-back span { display: none; } .item--app .video-by { min-width: 0; } }
+@container visual-head (max-width: 400px) { .app-out { display: none; } }
+/* "Open on the board" in the panel of apps */
+.apps-here { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+.apps-go { display: flex; gap: var(--space-xs); margin-block: var(--space-sm); }
+.apps-go input { flex: 1 1 auto; min-width: 0; min-height: 44px; padding-inline: var(--space-sm); border: 1px solid var(--edge); border-radius: var(--radius-control); background: var(--color-paper); color: var(--color-ink); font: inherit; }
+.apps-go input:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 1px; }

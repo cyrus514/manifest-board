@@ -105,7 +105,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -136,6 +136,11 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     state({ state, ids }) { if (ids.length) board.fit(ids); else openPanel('sessions', { filter: state }); },
     openSession({ sessionId }) { openSession(sessionId); },
     async swarm({ id }) { await onSwarm(client.board.items[id]); return { say: line.textContent, buttons: shown.buttons }; },
+    app({ do: what, ids }) { const done = ids.map((id) => board.apps.work(what, id)); return done.length > 1 && what === 'reload' ? { say: `Reloading ${done.length} apps` } : done[0]; },
+    async macApp({ names }) {
+      const open = []; for (const name of names) { try { open.push((await client.openMacApp(name)).name); } catch (error) { return { say: sentence(error.message), tone: 'problem' }; } }
+      return { say: `Opened ${listed(open)} in ${open.length > 1 ? 'their own windows' : 'its own window'}. macOS lets no app show another one inside it, so only what is also a website can run on the board` };
+    },
     close: () => closePanel(), panel: ({ name, args }) => openPanel(name, args),
     theme({ theme }) { const night = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'night' : matchMedia('(prefers-color-scheme: dark)').matches; setTheme(theme === 'toggle' ? (night ? 'day' : 'night') : theme); },
     model({ model }) { const found = choices().find((m) => m.label.toLowerCase() === model); if (!found?.id) return { say: 'The model cannot be changed until the board has loaded', tone: 'problem' }; choose(found.id); return null; },
@@ -231,6 +236,8 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
           buttons = changes.length ? [UNDO(...changes)] : [];
           if (part.scene) scene = part.scene;
           if (part.fit) board.fit(); else if (part.reveal?.length) board.reveal(part.reveal);
+          // What was just opened takes the keys and the pointer at once, as a window does.
+          const apps = part.ops.filter((o) => o.op === 'add' && o.item.type === 'app'); if (apps.length === 1 && board.apps.runs) { board.apps.use(apps[0].item.id); focus = false; }
         } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
         if (!['say', 'instead'].includes(part.action)) last = { ...remember(part, words, was, client.board), changes: changes.slice(count), ...(LOOKS.includes(part.action) && { view }) };

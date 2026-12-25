@@ -9,6 +9,7 @@ import { cleanFeed } from '../server/feeds.mjs';
 import { buildMessage, pointsBack } from '../server/prompt.mjs';
 import { createStore } from '../server/store.mjs';
 
+process.env.MANIFEST_PLACES = ''; // so that no test ever asks the Claude of whoever runs it
 /* ---- Helpers ---- */
 const temp = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-check-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 const until = async (what, most = 8000) => { for (const end = Date.now() + most; Date.now() < end; await new Promise((ok) => setTimeout(ok, 15))) { const got = await what(); if (got) return got; } throw new Error(`waited for ${what}`); };

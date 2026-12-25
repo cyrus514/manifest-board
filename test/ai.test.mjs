@@ -10,6 +10,7 @@ import { buildMessage, mentioned, SYSTEM } from '../server/prompt.mjs';
 import { cleanFragment, createVisuals, scriptProblem, VISUAL_HEAD } from '../server/visuals.mjs';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
 
+process.env.MANIFEST_PLACES = ''; // so that no test ever asks the Claude of whoever runs it
 /* ---- Helpers ---- */
 const parse = (chunks) => { const out = []; const parser = createTagParser((e) => out.push(e)); for (const c of [].concat(chunks)) parser.push(c); parser.end(); return { all: out, tags: out.filter((e) => e.type === 'tag'), prose: parser.prose }; };
 const temp = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-ai-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
@@ -254,7 +255,7 @@ test('hears plate numbers but not amounts', () => {
   assert.deepEqual(said('a countdown to 5pm with 3 columns and 2.5 of 4%'), []);
 });
 
-test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2450); });
+test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2480); });
 test('the instructions let no wish end in a question back: the data is found, kept live, and what is new stays until it is seen', () => {
   for (const rule of ['Never draw something that asks what to show or where to find it', 'never refuse because no source has that name', 'live="true" goes on a feed from screen or web', 'stays until they press Seen']) assert.ok(SYSTEM.includes(rule), rule);
 });

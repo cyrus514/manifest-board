@@ -30,7 +30,7 @@ export function suggest(state) {
   const f = facts(state); const [a, b] = f.picked;
   return [
     b && now(`Connect ${a.n} to ${b.n}`), f.picked.length > 1 && now('Put these in a row'), a?.type === 'visual' && !b && claude(`Turn ${a.n} into a table`),
-    a?.feeds?.length && now(`Refresh ${a.n}`), !f.usage && now('Show my AI usage'), f.waiting && now('Show waiting sessions'), f.apps[0] && claude(upper(f.apps[0].say)), f.swarm && now(`Show the swarm of ${f.swarm.n}`),
+    a?.feeds?.length && now(`Refresh ${a.n}`), !f.usage && now('Show my AI usage'), !f.items.some((i) => i.type === 'app') && now('Open Gmail'), f.waiting && now('Show waiting sessions'), f.apps[0] && claude(upper(f.apps[0].say)), f.swarm && now(`Show the swarm of ${f.swarm.n}`),
     (a?.type === 'session' || f.cards[0]) && now(`Show what ${a?.type === 'session' ? a.n : f.cards[0].n} did`), f.any && claude('Chart tool calls per day for the last two weeks'), now('Make a table with columns item, cost and due date'), claude('Make a habit tracker for this week'),
     f.items.length > 3 && now('Tidy up'), f.scenes[0] ? now(`Go to ${f.scenes[0].title}`) : f.items.length > 1 && now('Save this view as Overview'),
     f.items.length > 1 && now('Show everything'), claude('Draw a mind map for planning a launch'), claude('Draw a calendar of this month'), now('Add a note saying ship on Friday'), now('Show sessions'), now('Help'),

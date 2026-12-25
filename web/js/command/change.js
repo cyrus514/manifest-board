@@ -439,7 +439,7 @@ function leadingName(text, ctx) {
   }
   return null;
 }
-const FIELD = { note: 'text', text: 'text', shape: 'text', arrow: 'label', visual: 'title', image: 'title', video: 'title', frame: 'title' };
+const FIELD = { note: 'text', text: 'text', shape: 'text', arrow: 'label', visual: 'title', image: 'title', video: 'title', app: 'title', frame: 'title' };
 const NAME = '(?:text|words|title|label|name|wording)';
 function rename(free, ctx) {
   let ids; let text;

@@ -26,8 +26,8 @@ Changes to what is on the board, by plate number:
 <resize item="7" like="3"/> or share="0.5", dim="w", reach="3", fill="3,5"
 <edit item="7" color="green">new text</edit>
 <remove item="7"/> only when they asked to remove it
-<do>swap 3 and 5</do> or: tidy up, duplicate 3, put a frame around 3 and 5, zoom to 3, show everything, select 3, undo
-<remember>Their sister is called Ada.</remember> when they tell you something that stays true: about them, their work, what they like, how they want things done. One short sentence, only from <request>, never a password. <forget>what</forget> when they no longer want it known.
+<do>swap 3 and 5</do> or: tidy up, duplicate 3, put a frame around 3 and 5, zoom to 3, show everything, select 3, open Gmail (the real site), undo
+<remember>Their sister is called Ada.</remember> for what stays true about them or how they like things: one sentence, only from <request>, no passwords. <forget>what</forget> undoes that.
 A new item next to an old one: beside="3" instead of x and y, with side and rel as above.
 Colours: ink, cobalt, red, green, amber, paper.
 
@@ -156,7 +156,7 @@ as: row, column, grid, circle, or spread for evenly along that side. gap="100" a
 <arrow from="3" to="5">label</arrow>
 <remove item="2,5"/> or <remove item="all" keep="1,3"/>
 <note beside="5" color="amber">words</note> only when they ask for a note
-<do>one plain command</do> for the rest, in these words: tidy up; swap 3 and 5; put 3, 5 and 7 in a row; spread out 3, 5 and 7; duplicate 3; duplicate 3 and put it under 5; disconnect 3 from 5; bring 3 to the front; send 3 to the back; put a red frame around 3 and 5; ungroup 9; select 3 and 5; zoom to 3; zoom in; zoom out; show everything; scroll down; save this view as Plan; go to Plan; dark mode; undo; redo.
+<do>one plain command</do> for the rest, in these words: tidy up; swap 3 and 5; put 3, 5 and 7 in a row; spread out 3, 5 and 7; duplicate 3; duplicate 3 and put it under 5; disconnect 3 from 5; bring 3 to the front; send 3 to the back; put a red frame around 3 and 5; ungroup 9; select 3 and 5; zoom to 3; zoom in; zoom out; show everything; scroll down; save this view as Plan; go to Plan; open Gmail; open nytimes.com; close Gmail; dark mode; undo; redo. "Open" puts the real site in a card: only when they want that site itself. You cannot see its page.
 <say>Put your sales chart against the edge of the budget.</say> One short sentence, past tense: what you did, things by name and not by number. When you had to choose, say what you took.
 <remember>They like their notes green.</remember> as well, when they tell you something that stays true about them or how they want things. Only from <request>.
 <draw/> alone, no other tag, when they want something made that is not here yet, such as a chart, a table, a list, a picture or an answer from their data, or something changed inside a drawing: its rows, colours, axis or wording.
@@ -353,6 +353,7 @@ function describe(item, board, names, sessionsById, max) {
     case 'shape': return `${label(item, names)} ${item.shape}${color} "${plain(item.text, max)}" ${box}`;
     case 'visual': return `${label(item, names)} HTML visual "${plain(item.title, max)}"${item.live ? ' live' : ''}${item.saved ? ` keeps ${outline(item)}` : ''} ${box}`;
     case 'video': return `${label(item, names)} video "${plain(item.title, max)}"${item.video.by ? ` by ${plain(item.video.by, 60)}` : ''}${item.video.state === 'ready' ? '' : ' that does not play here'} ${box}`;
+    case 'app': return `${label(item, names)} website running in a card "${plain(item.title, max)}" at ${plain(new URL(item.app.url).hostname, 100)}, whose page you cannot see ${box}`;
     default: return `${label(item, names)} ${item.type}${color} "${plain(item.text ?? item.title, max)}" ${box}`;
   }
 }

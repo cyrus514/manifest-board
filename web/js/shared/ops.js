@@ -1,6 +1,8 @@
 // The board's data model. Pure, no DOM and no Node APIs: the server and the page both run this file.
 
-export const TYPES = ['session', 'agent', 'note', 'text', 'shape', 'arrow', 'ink', 'visual', 'image', 'video', 'frame', 'scene'];
+import { webAddress } from './sites.js';
+
+export const TYPES = ['session', 'agent', 'note', 'text', 'shape', 'arrow', 'ink', 'visual', 'image', 'video', 'app', 'frame', 'scene'];
 
 // A scene is a saved view with a name, as in Freeform. It has a box but nothing is drawn for it.
 export const isDrawn = (type) => type !== 'scene';
@@ -20,6 +22,7 @@ export const DEFAULT_SIZE = {
   visual: { w: 640, h: 440 },
   image: { w: 400, h: 300 },
   video: { w: 640, h: 403 },
+  app: { w: 960, h: 680 },
   frame: { w: 800, h: 560 },
   scene: { w: 1200, h: 800 },
   arrow: { w: 0, h: 0 },
@@ -142,6 +145,8 @@ const FIELD = {
       ...(Array.isArray(v.others) && v.others.length && { others: v.others.slice(0, 6).map((o) => ({ ...source(o), title: str(o.title, 'video title', LIMIT.title), ...about(o) })) }),
     };
   },
+  // A website that runs in a card. Only its address: https and out on the internet, never something on this Mac.
+  app: (v) => ({ url: webAddress(typeof v?.url === 'string' ? v.url : '') || fail('an app needs a plain https address') }),
   points: (v) => {
     if (!Array.isArray(v) || v.length < 1 || v.length > LIMIT.points) fail(`points must hold 1 to ${LIMIT.points} pairs`);
     return v.map((p) => [num(p[0], 'point', LIMIT.coord), num(p[1], 'point', LIMIT.coord)]);
@@ -162,7 +167,7 @@ export const asksOut = (feeds) => (feeds || []).some((f) => isOutside(f) && gaps
 
 const REQUIRED = {
   session: ['sessionId'], agent: ['sessionId', 'agentId'], note: [], text: [], shape: ['shape'],
-  arrow: ['from', 'to'], ink: ['points'], visual: ['visualId'], image: ['assetId'], video: ['video'], frame: [], scene: ['title'],
+  arrow: ['from', 'to'], ink: ['points'], visual: ['visualId'], image: ['assetId'], video: ['video'], app: ['app'], frame: [], scene: ['title'],
 };
 
 function cleanFields(source, allowNull) {

@@ -10,6 +10,7 @@ import { parse } from '../web/js/command/parse.js';
 import { askedWords, stepped, typedNumber } from '../web/js/settings.js';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
 
+process.env.MANIFEST_PLACES = ''; // so that no test ever asks the Claude of whoever runs it
 const dirOf = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-settings-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 const MINUTE = 60_000; const HOUR = 60 * MINUTE;
 

@@ -4,10 +4,10 @@ import { isDrawn } from '../shared/ops.js';
 import { boxFrom, contains, curveAt, curveBox, curvePoints, holds, inflate, inkBox, inkLine, inkOutline, insideOutline, lineTouches, roughArrow, roughOutline, routeArrow, seedOf, solidOutline, touches } from './geometry.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
-export const KIND = { session: 'session', agent: 'agent', note: 'note', text: 'text', arrow: 'arrow', ink: 'pen stroke', visual: 'visual', image: 'picture', video: 'video', frame: 'frame' };
+export const KIND = { session: 'session', agent: 'agent', note: 'note', text: 'text', arrow: 'arrow', ink: 'pen stroke', visual: 'visual', image: 'picture', video: 'video', app: 'app', frame: 'frame' };
 export const kindOf = (item) => (item.type === 'shape' ? { rect: 'box', ellipse: 'ellipse', diamond: 'diamond' }[item.shape] : KIND[item.type]);
-export const MIN_SIZE = { session: [300, 200], agent: [220, 120], note: [120, 72], text: [48, 24], shape: [48, 36], visual: [300, 220], image: [48, 48], video: [320, 223], frame: [160, 120], ink: [4, 4], arrow: [0, 0] };
-export const TEXT_FIELD = { note: 'text', text: 'text', shape: 'text', arrow: 'label', frame: 'title', visual: 'title', video: 'title' };
+export const MIN_SIZE = { session: [300, 200], agent: [220, 120], note: [120, 72], text: [48, 24], shape: [48, 36], visual: [300, 220], image: [48, 48], video: [320, 223], app: [320, 240], frame: [160, 120], ink: [4, 4], arrow: [0, 0] };
+export const TEXT_FIELD = { note: 'text', text: 'text', shape: 'text', arrow: 'label', frame: 'title', visual: 'title', video: 'title', app: 'title' };
 const Z = { frame: 1, item: 3000, draft: 6000 };
 const SHAPE_ROOM = { rect: 1, ellipse: 0.72, diamond: 0.5 };
 
@@ -115,6 +115,7 @@ export function createItems(ctx) {
     },
     visual: { size: (view, w, h) => view.el.style.setProperty('--h', h), build: (view) => ctx.visuals.build(view), paint: (view, it) => { words(view, it.title || 'Visual'); ctx.visuals.paint(view, it); } },
     video: { size: (view, w, h) => view.el.style.setProperty('--h', h), build: (view) => ctx.videos.build(view), paint: (view, it) => ctx.videos.paint(view, it), drop: (view) => ctx.videos.drop(view) },
+    app: { size: (view, w, h) => { view.el.style.setProperty('--h', h); ctx.apps.lay(); }, build: (view) => ctx.apps.build(view), paint: (view, it) => ctx.apps.paint(view, it), drop: (view) => ctx.apps.drop(view) },
   };
   for (const type of ['session', 'agent']) {
     PAINT[type] = {
@@ -136,7 +137,7 @@ export function createItems(ctx) {
     el.dataset.id = it.id; el.tabIndex = -1;
     el.setAttribute('role', ['ink', 'image', 'arrow'].includes(it.type) ? 'img' : 'group');
     const view = { id: it.id, type: it.type, el, body: make('div', 'item-body'), plate: make('span', 'num-plate item-plate'), seed: seedOf(it.id), box: { x: 0, y: 0, w: 0, h: 0 }, needs: 0, near: null, z: 0 };
-    if (!['session', 'agent', 'visual', 'video'].includes(it.type)) view.plate.classList.add('num-plate--small');
+    if (!['session', 'agent', 'visual', 'video', 'app'].includes(it.type)) view.plate.classList.add('num-plate--small');
     view.plate.setAttribute('aria-hidden', 'true');
     el.append(view.body);
     if (it.n || !['arrow', 'ink'].includes(it.type)) el.append(view.plate);

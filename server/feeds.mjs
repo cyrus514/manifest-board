@@ -122,7 +122,9 @@ const runnable = (file) => { try { accessSync(file, constants.X_OK); return true
 /** The board may be opened from Finder, which knows none of the places tools are usually installed in. */
 export function findTool(name, env = process.env) {
   const home = env.HOME || homedir();
-  return [...String(env.PATH || '').split(delimiter).filter(Boolean), join(home, '.local', 'bin'), join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'].map((dir) => join(dir, name)).find(runnable) || null;
+  // MANIFEST_PLACES stands in for the usual places, as in the Mac app. Empty means none: then a test never finds the person's own Claude, which costs them.
+  const usual = env.MANIFEST_PLACES === undefined ? [join(home, '.local', 'bin'), join(home, '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'] : env.MANIFEST_PLACES.split(delimiter).filter(Boolean);
+  return [...String(env.PATH || '').split(delimiter).filter(Boolean), ...usual].map((dir) => join(dir, name)).find(runnable) || null;
 }
 /** `needs` names what this Mac is missing for it, so that a pop-up can offer to get it. */
 const say = (message, needs = null) => Object.assign(new Error(message), { plain: true, ...(needs && { needs }) });

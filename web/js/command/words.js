@@ -145,6 +145,7 @@ const KINDS = [
   ['charts?|graphs?|visuals?|diagrams?|drawings?|visualizations?|visualisations?', 'drawing', (i) => i.type === 'visual'],
   ['images?|pictures?|photos?|screenshots?', 'picture', (i) => i.type === 'image'],
   ['videos?|clips?|vids?|movies?|trailers?', 'video', (i) => i.type === 'video'],
+  ['apps?|websites?|sites?|webpages?|browsers?|tabs?', 'app', (i) => i.type === 'app'],
   ['frames?|groups?', 'frame', (i) => i.type === 'frame'],
   ['cards?', 'card', (i) => i.type === 'session' || i.type === 'agent'],
   ['items?|things?|ones?', 'item', () => true],

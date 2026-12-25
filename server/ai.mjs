@@ -561,7 +561,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const plates = Object.fromEntries(Object.values(seen.items).filter((i) => i.n).map((i) => [i.id, i.n]));
   const mayGo = (id) => { const item = board().items[id]; return allowed || (item?.type === 'text' && item.by === 'board') || (item?.type === 'frame' && /\b(?:un-?group|split up|break up|take apart)\b/i.test(prompt)); };
   const isPlain = (op) => ['order', 'number'].includes(op.op) || (op.op === 'update' && Object.keys(op.patch).every((key) => PLAIN_KEYS.has(key))) || op.op === 'remove'
-    || (op.op === 'add' && (['arrow', 'frame', 'scene'].includes(op.item.type) || op.item.by === 'board' || (!only && ['note', 'text', 'shape'].includes(op.item.type)) || Object.values(board().items).some((i) => i.type === op.item.type && core(i) === core(op.item))));
+    || (op.op === 'add' && (['arrow', 'frame', 'scene', 'app'].includes(op.item.type) || op.item.by === 'board' || (!only && ['note', 'text', 'shape'].includes(op.item.type)) || Object.values(board().items).some((i) => i.type === op.item.type && core(i) === core(op.item))));
   /**
    * A plain command, such as "swap 3 and 5", carried out by the board's own grammar as if somebody had said it, in the same undo step as the rest.
    * What that grammar would hand to Claude ends here, so it never goes round in a circle, and only what is listed above is done at all.

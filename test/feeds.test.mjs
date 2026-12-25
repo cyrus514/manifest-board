@@ -9,6 +9,7 @@ import { appsFrom, claudeLimits, cleanFeed, codexLimits, conform, createFeeds, j
 import { asksOut, gapsIn, isBlank } from '../web/js/shared/ops.js';
 import { createStore } from '../server/store.mjs';
 
+process.env.MANIFEST_PLACES = ''; // so that no test ever asks the Claude of whoever runs it
 const at = (...parts) => new Date(...parts).getTime();
 const NOW = at(2026, 11, 24, 16, 0);
 const wait = async (ready, ms = 5000) => { const end = Date.now() + ms; while (!ready()) { if (Date.now() > end) throw new Error('it never happened'); await new Promise((ok) => setTimeout(ok, 10)); } };

@@ -4,7 +4,7 @@ import { boxOf, isDrawn, isNumbered } from '../web/js/shared/ops.js';
 const FAR = 400;          // further than this from everything else is alone
 const TOUCHING = 4;       // closer than this is edge against edge
 const MOST = { named: 4, pairs: 6, listed: 14 };
-const KIND = { session: 'session card', agent: 'subagent card', visual: 'drawing', image: 'picture', ink: 'pen mark', shape: 'shape' };
+const KIND = { session: 'session card', agent: 'subagent card', visual: 'drawing', image: 'picture', app: 'app', ink: 'pen mark', shape: 'shape' };
 const round = (n) => (n < 20 ? Math.round(n) : Math.round(n / 10) * 10);
 const some = (n, name) => `${n} ${name}${n === 1 ? '' : /(?:x|s)$/.test(name) ? 'es' : 's'}`;
 const list = (all) => (all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`);
