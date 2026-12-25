@@ -7,7 +7,7 @@ const SAY_NOTHING_MS = 8000;
 const SAVE_AFTER_MS = 400;
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const day = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });
-const when = (at) => (new Date(at).toDateString() === new Date().toDateString() ? clock.format(at) : day.format(at));
+const when = (at) => (new Date(at).toDateString() === new Date().toDateString() || Date.now() - at < 12 * 3600000 ? clock.format(at) : day.format(at));
 
 export function labelled(className, name, text) {
   const button = make('button', className); button.type = 'button';
@@ -87,7 +87,7 @@ export function createVisuals(ctx) {
     const waits = list.filter(isBlank); view.again.hidden = waits.length === list.length; if (view.again.hidden) { view.fresh.textContent = 'Nothing looked up yet'; view.fresh.classList.remove('is-failed'); view.fresh.title = ''; return; }
     const reading = list.filter((f) => !waits.includes(f) && (!valueOf(f) || valueOf(f).state === 'loading')); const failed = list.find((f) => valueOf(f)?.state === 'failed');
     const ages = list.map((f) => valueOf(f)?.at).filter(Boolean); const old = ages.length ? when(Math.min(...ages)) : '';
-    const text = reading.length ? `Reading ${appOf(reading[0])}` : failed ? (old ? `Not updated since ${old}` : 'Could not be read') : `Updated ${old}`;
+    const text = reading.length ? `Reading ${appOf(reading[0])}` : failed && list.some((f) => valueOf(f)?.state === 'ready') ? `${appOf(failed)} was not read` : failed ? (old ? `Not updated since ${old}` : 'Could not be read') : `Updated ${old}`;
     view.fresh.textContent = text; view.fresh.title = failed && !reading.length ? valueOf(failed).error : ''; view.fresh.classList.toggle('is-failed', Boolean(failed) && !reading.length);
     view.again.disabled = Boolean(reading.length); view.again.setAttribute('aria-label', `Refresh ${it.n || ''} ${it.title || 'Visual'}. ${text}`);
   }
