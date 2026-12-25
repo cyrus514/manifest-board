@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createFeeds } from '../server/feeds.mjs';
+import { createFeeds, findTool } from '../server/feeds.mjs';
+import { findClaude } from '../server/ai.mjs';
 import { createSettings } from '../server/settings.mjs';
 import { createStore } from '../server/store.mjs';
 import { parse } from '../web/js/command/parse.js';
@@ -11,6 +12,7 @@ import { askedWords, stepped, typedNumber } from '../web/js/settings.js';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
 
 process.env.MANIFEST_PLACES = ''; // so that no test ever asks the Claude of whoever runs it
+test('with no usual places, nothing finds the Claude of whoever runs the tests', () => { for (const find of [findClaude, (env) => findTool('claude', env)]) assert.equal(find({ PATH: '', MANIFEST_PLACES: '' }), null); });
 const dirOf = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-settings-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 const MINUTE = 60_000; const HOUR = 60 * MINUTE;
 

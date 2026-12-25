@@ -860,7 +860,9 @@ export const plainMistake = (message, html) => String(message || '').slice(0, 30
 
 const runnable = (file) => { try { accessSync(file, constants.X_OK); return true; } catch { return false; } };
 export function findClaude(env = process.env) {
-  const places = [...String(env.PATH || '').split(delimiter).filter(Boolean), join(env.HOME || homedir(), '.local', 'bin'), join(env.HOME || homedir(), '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin'];
+  // MANIFEST_PLACES stands in for the usual places, as in `findTool`: empty in the tests, so that none reaches the Claude of whoever runs them.
+  const usual = env.MANIFEST_PLACES === undefined ? [join(env.HOME || homedir(), '.local', 'bin'), join(env.HOME || homedir(), '.claude', 'local'), '/opt/homebrew/bin', '/usr/local/bin'] : env.MANIFEST_PLACES.split(delimiter).filter(Boolean);
+  const places = [...String(env.PATH || '').split(delimiter).filter(Boolean), ...usual];
   return places.map((dir) => join(dir, 'claude')).find(runnable) || null;
 }
 
