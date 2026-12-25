@@ -6,11 +6,25 @@ A whiteboard for Mac that tracks your Claude Code sessions, shows what they did 
 
 Open **Manifest** from your Applications folder. Closing the window hides it; quitting the app stops the board.
 
-To build the app from this folder, run `scripts/make-app.sh`. It goes to `~/Applications`. Run it again after changing the code. It needs Apple's developer tools (`xcode-select --install`).
+You never need to type a command. What Manifest needs, it gets when you press a button:
 
-You can also use the board in a browser: double-click **Start Manifest.command**, or go to http://localhost:4848 while the app is open.
+| It needs | What you do |
+|---|---|
+| Node.js, the engine it runs on | press **Get it** in the window that asks |
+| Claude, to draw and to read your apps | press **Install Claude**, then **Sign in to Claude** |
+| GitHub, for your work there and for updates | press **Connect GitHub** and type the code it shows |
+| Your permission to talk, or to read other apps | allow it when your Mac asks |
 
-It needs Node.js 22 or newer, and the `claude` command signed in. Without `claude`, everything works except drawing and reading most apps.
+Without Claude, everything works except drawing and reading most apps. You can also use the board in a browser: go to http://localhost:4848 while the app is open.
+
+## Settings
+
+Press the gear at the top right, or say "open settings".
+
+- **Questions to Claude.** Live and timed drawings ask Claude by themselves, which uses your Claude plan. Choose **No limit**, or a number of questions an hour. You can also say it: "limit Claude to 30 an hour", "no limit". What you ask for yourself always works and does not count.
+- **What the board uses.** Install, sign in to or sign out of Claude and GitHub.
+- **Updates.** Manifest looks for a newer version by itself and shows a small window when there is one. Press **Update now**. It checks the new version on your Mac first, keeps a copy of your board, and opens again by itself.
+- **Give Manifest to somebody.** Makes one file to send. It holds the app only, nothing from your board.
 
 ## Talk to it
 
@@ -111,14 +125,16 @@ Say "live", "keep an eye on", "track" or "tell me when", and the drawing keeps c
 
 - The drawing says **Live**, when it last looked, or why it is not looking. Press **Stop** on it, or say "stop checking 2".
 - An app stays on the page that is being followed. If you go somewhere else in it, the drawing says so, and the board goes back after that app has not been in front for a minute. Two live drawings on different pages of one app take turns.
-- When a page changes so much that the board cannot read it any more, Claude looks again, as often as the page changes and about once a minute at most. The board itself has no limit on questions. Each one uses some of your Claude plan, and when the plan is used up the drawing says so and goes on once it starts again.
+- When a page changes so much that the board cannot read it any more, Claude looks again, as often as the page changes and about once a minute at most. There is no limit on these questions unless you set one in Settings. With a limit, drawings wait for their turn and say so. Each question uses some of your Claude plan, and when the plan is used up the drawing says so and goes on once it starts again.
 - Some sites ask programs not to check their pages. The board respects that and says so. Ask for the page in your browser instead.
 
 macOS ties the permission to one exact build of Manifest Reader. Most updates of the board leave it as it is. After one that changes it, press **Ask again** once. While it is allowed, another program on this Mac could also start Manifest Reader. The label would show then too, so turn it off in System Settings if you ever see it without asking.
 
 Cursor, GitHub Copilot and Gemini do not share how much of their plan is used.
 
-## From a terminal or another Claude session
+## For developers
+
+Nothing here is needed to use Manifest. `scripts/install.sh` checks this folder's version, builds it and puts it in place; the Update button does the same. `scripts/make-app.sh` only builds the app, into `~/Applications`. Both need Apple's developer tools. Another Claude session or a script can post to the board:
 
     node bin/manifest.mjs note "Tests pass" --color green --near 3
     node bin/manifest.mjs draw "a flowchart of the release" --wait
@@ -128,7 +144,8 @@ Cursor, GitHub Copilot and Gemini do not share how much of their plan is used.
 
 ## Where things are kept
 
-- Your board, drawings, pictures and the last data read from your apps: `~/Library/Application Support/Manifest`. Delete that folder to start again.
+- Your board, drawings, pictures, settings and the last data read from your apps: `~/Library/Application Support/Manifest`. Delete that folder to start again.
+- What Manifest got for itself, such as Node.js and the code for updates: `~/Library/Application Support/Manifest tools`. An update keeps copies of your board beside it, the newest five.
 - Claude's session logs in `~/.claude` are read and never changed.
 - The board answers only to this Mac. Drawings run sealed off, with no network access.
 

@@ -79,10 +79,10 @@ table('size', [
 ], (text, rules, words) => lands(text, rules, words));
 test('"it" is the only thing there is', () => {
   for (const [text, words] of [['make it bigger', 'Made 1 bigger'], ['make it smaller', 'Made 1 smaller'], ['move it to the left', 'Moved 1 left']]) assert.equal(done(text, { items: DESK.slice(0, 1) }).said[0], words);
-  assert.match(say('make it bigger').said[0], /^Nothing is selected\. Say which one/);
+  assert.match(say('make it bigger').steps[0].otherwise, /^Nothing is selected\. Say which one/);
 });
 table('with something picked', [
-  ['bigger', [6], '6+'], ['too big', [6], '6-'], ['up a bit', [6], '6 ^ 9', 'Moved 6 up'], ['put these side by side', [1, 2], '1 < 2, 1.'], ['make these the same size', [1, 2], '1 = 2'], ['put these under 5', [1, 2], '1 v 5, 1 << 2, 1 out 9, 2 out 9'], ['swap them', [1, 2], '2 << 1'], ['put this in ideas', [6], '6 in 9'], ['line it up with 7', [6], '6 < 7, 6.'],
+  ['bigger', [6], '6+'], ['too big', [6], '6-'], ['up a bit', [6], '6 ^ 9', 'Moved 6 up'], ['put these side by side', [1, 2], '1 < 2, 1.'], ['make these the same size', [1, 2], '1 = 2'], ['put these under 5', [1, 2], '1 v 5, 1 << 2, 1 out 9, 2 out 9'], ['swap them', [1, 2], '2 << 1'], ['put this in ideas', [6], '6 in 9'], ['line it up with 7', [6], '6 << 7'],
 ], (text, pick, rules, words) => (/up a bit/.test(text) ? assert.equal(done(text, { pick }).said[0], words) : lands(text, rules, words, { pick })));
 
 /* ---- Rows, grids and tidying ---- */
@@ -127,9 +127,15 @@ table('several', [
   ['zoom out, tidy up and go dark', 'Zoomed out | Tidied up 1 session by state, 5 drawings, 2 notes and 1 other item | Switched to night colours'], ['move twitch next to usage, make them the same size', 'Moved 2 next to 1 | Made 2 and 1 the same size', '1 = 2, 2 ~ 1'], ['move 1 next to 2 make it bigger', 'Moved 1 next to 2 | Made 1 bigger. 5 others made room.', '1+'],
 ], (text, words, rules) => { const r = done(text); assert.equal(r.said.join(' | '), words); for (const rule of rules ? rules.split(', ') : []) holds(rule, r, text); });
 
-/* ---- Asking instead of guessing ---- */
-table('asks', [
-  ['move tool calls next to usage', /^2 things fit "tool calls": 4 and 8\. Say the number you mean\.$/], ['move twitch over', /^Say where, for example "move 2 next to 1"/], ['move 9', /^Say where/], ['rename the frame', /^Say the new name/], ['change the color of 6', /^Say the colour/], ['resize 1', /^Say how/], ['swap 1', /two things to swap|what to swap/], ['take 7 out of the frame', /^7 is not in frame 9$/], ['again', /^Say it in full, for example "make 1 bigger"/], ['move the view to the left', /show everything/], ['go right', /show everything/], ['bring back the note', /say "undo"/], ['open the panel', /^Say which one/], ['turn 6 pink', /has no pink/], ['move 1 next to 12', /^There is no 12 on the board/], ['save this as a pdf', /cannot be printed or sent/],
+/* ---- What is not clear goes to Claude, with words for when Claude is not there ---- */
+table('for Claude', [
+  ['move tool calls next to usage', '', /^2 things fit "tool calls": 4 and 8\./], ['move twitch over', '2'], ['move 9', '9'], ['rename the frame', ''], ['change the color of 6', ''], ['resize 1', '1'], ['swap 1', '1'], ['again', ''],
+], (text, targets, want) => {
+  const { steps, b, before } = say(text); assert.equal(steps.length, 1); assert.equal(steps[0].kind, 'ai', steps[0].say); if (want) assert.match(steps[0].otherwise, want); assert.deepEqual(b, before);
+  for (const n of targets.split(' ').filter(Boolean)) assert.ok(steps[0].targets.includes(at(b, Number(n)).id), `${text} points at ${n}`);
+});
+table('certain, and nothing to do', [
+  ['take 7 out of the frame', /^7 is not in frame 9$/], ['bring back the note', /say "undo"/], ['turn 6 pink', /has no pink/], ['move 1 next to 12', /^There is no 12 on the board/], ['save this as a pdf', /cannot be printed or sent/],
 ], (text, want) => { const { steps, b, before } = say(text); assert.equal(steps.length, 1); assert.equal(steps[0].kind, 'problem', steps[0].say); assert.match(steps[0].say, want); assert.deepEqual(b, before); });
 test('an empty board says that it is empty', () => { for (const text of ['line them up', 'make it bigger', 'move everything left', 'select everything', 'sort by name']) assert.equal(say(text, { items: [] }).said[0], 'The board is empty', text); });
 
@@ -143,7 +149,7 @@ table('live', [
   ...['stop checking 4', 'stop following that', 'pause the live updates', 'turn off live updates', 'stop following my orders', 'stop 4 from updating', 'unfollow orders', 'stop checking everything'].map((t) => [t, 4, undefined, /^4 no longer checks by itself\. "Refresh 4" still works\.$/]), ['pause this', 4, undefined, /^4 no longer/, [4]],
 ], (text, n, on, words, pick) => { const [b, [step, ...more]] = ask(text, pick); assert.equal(more.length, 0); assert.equal(step.kind, 'ops', step.say); assert.match(step.say, words); assert.equal(step.ops.length, 1); assert.equal(step.ops[0].id, at(b, n).id); assert.deepEqual(Object.keys(step.ops[0].patch), ['feeds']); assert.equal(step.ops[0].patch.feeds[0].live, on); assert.equal(step.ops[0].patch.feeds[0].key, at(b, n).feeds[0].key); });
 table('live, and there is nothing to do', [
-  ['make 6 live', /^6 reads nothing from an app or the web/], ['make 5 live', /^5 reads nothing/], ['make 4 live', /^4 already checks by itself$/], ['stop checking 8', /^8 is not checking by itself$/], ['make 2 live', /^2 already checks again every few minutes while the board is open$/], ['make 3 live', /^3 cannot check by itself\. Say "refresh 3"/], ['make it live', /^Nothing is selected/],
+  ['make 6 live', /^6 reads nothing from an app or the web/], ['make 5 live', /^5 reads nothing/], ['make 4 live', /^4 already checks by itself$/], ['stop checking 8', /^8 is not checking by itself$/], ['make 2 live', /^2 already checks again every few minutes while the board is open$/], ['make 3 live', /^3 cannot check by itself\. Say "refresh 3"/], 
 ], (text, want) => { const [, [step]] = ask(text); assert.equal(step.kind, 'problem'); assert.match(step.say, want); });
 test('stopping when nothing is followed says so, and following something new is for Claude', () => {
   assert.equal(say('stop the live updates').said[0], 'No drawing is following an app or a page right now');

@@ -7,9 +7,10 @@ import { delimiter, join } from 'node:path';
 import { createAI, createDrawing, createTagParser, mayRemove } from '../server/ai.mjs';
 import { boardAsSeen, buildMessage, SYSTEM, wishOf } from '../server/prompt.mjs';
 import { createStore } from '../server/store.mjs';
+import { clearView } from '../web/js/shared/place.js';
 
 /* ---- Helpers ---- */
-const temp = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-actions-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const temp = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-actions-')); t.after(async () => { await new Promise((ok) => setTimeout(ok, 150)); rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 }); }); return dir; };
 function boardOf(t, items) {
   const dataDir = mkdtempSync(join(tmpdir(), 'manifest-actions-')); const store = createStore({ dataDir });
   t.after(() => { store.saveNow(); rmSync(dataDir, { recursive: true, force: true }); });
@@ -152,12 +153,12 @@ function artist(t, store) {
 test('a request that waited means the numbers its person saw', async (t) => {
   const store = boardOf(t, [note('A'), note('B'), note('C'), note('D')]);
   const claude = fakeClaude(t, `if (/<request>\\s*slow/.test(input)) await wait(400); else { fs.writeFileSync(process.argv[1] + '.seen', input); say('<say>Turned 3 green.</say><edit item="3" color="green"/>'); }`);
-  const { ai, ended } = artist(t, store); for (let i = 0; i < 3; i += 1) ai.start({ prompt: `slow ${i}` });
+  const { ai, ended } = artist(t, store); const slow = [0, 1, 2].map((i) => ai.start({ prompt: `slow ${i}` }).id);
   const { id } = ai.start({ prompt: 'colour the third one, 3, green' });
   store.commit([{ op: 'remove', ids: [at(store, 'A').id] }]); store.commit([{ op: 'add', item: note('New') }]);
   const job = await ended(id); assert.equal(at(store, 'C').color, 'green'); assert.equal(at(store, 'D').color, 'amber');
-  const seen = readFileSync(claude.file('claude.seen'), 'utf8'); assert.match(seen, /said in the request: 3 note amber "C"/); assert.match(seen, /\n2 note amber "B"[^]*\n4 note amber "D"/);
-  assert.deepEqual([job.say, job.changed], ['Changed "C".', true]);
+  const seen = readFileSync(claude.file('claude.seen'), 'utf8'); assert.match(seen, /<things>\n3 amber note "C"/); assert.match(seen, /\n2 amber note "B"[^]*\n4 amber note "D"/);
+  assert.deepEqual([job.say, job.changed], ['Changed "C".', true]); await Promise.all(slow.map(ended));
   const board = { order: ['x', 'y'], items: { x: { id: 'x', n: 1 }, y: { id: 'y', n: 2 } } };
   assert.equal(boardAsSeen(board, { x: 1, y: 2 }), board); assert.deepEqual(Object.values(boardAsSeen(board, { x: 2 }).items).map((i) => i.n), [2, 3]);
 });
@@ -168,4 +169,98 @@ test('a removal by itself: said as it was done, and a stop says what stays', asy
   const job = await ended(ai.start({ prompt: 'delete the first note' }).id); assert.deepEqual([job.state, job.say, job.items, job.changed], ['done', 'Removed the first note. The numbers closed up.', [], true]);
   const { id } = ai.start({ prompt: 'delete the first note slowly' }); while (Object.keys(store.board.items).length > 1) await new Promise((ok) => setTimeout(ok, 10));
   ai.cancel(id); assert.equal((await ended(id)).say, 'Stopped. What was changed so far stays. Undo puts it back.'); store.undo(); assert.equal(see(store), '1 B, 2 C');
+});
+
+/* ---- Moving, sizing and plain commands, in the words the board itself uses ---- */
+const VIEW = { x: 0, y: 0, w: 1440, h: 900, scale: 1 };
+const box = (item) => [item.x, item.y, item.x + item.w, item.y + item.h];
+/** Whether two things stand edge against edge, and at which side of the second the first is. */
+const touchesAt = (a, b) => { const [l, t, r, d] = box(a); const [L, T, R, D] = box(b); const across = l < R && r > L; const down = t < D && d > T; return down && l === R ? 'right' : down && r === L ? 'left' : across && t === D ? 'bottom' : across && d === T ? 'top' : null; };
+const clear = (store) => { const all = Object.values(store.board.items).filter((i) => i.w && !['frame', 'arrow'].includes(i.type)); return all.every((a, i) => all.slice(i + 1).every((b) => !(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y))); };
+
+test('puts things where the words say, several at once, and says what was so already', (t) => {
+  const items = () => [drawing('Chart', { x: 0, y: 0, w: 640, h: 480 }), drawing('Twitch', { x: 700, y: 0, w: 480, h: 520 }), note('Red', { x: 200, y: 700 }), note('Blue', { x: 500, y: 700 }), note('Green', { x: 800, y: 700 }), { type: 'frame', title: 'Ideas', x: 0, y: 1000, w: 700, h: 500 }, note('In it', { x: 60, y: 1080 })];
+  const done = (text, prompt = 'do it', more = {}) => { const store = boardOf(t, items()); const out = answer(store, prompt, text, { viewport: VIEW, ...more }); return { store, out, at: (called) => at(store, called) }; };
+  let r = done('<move item="3" to="1" rel="touch" side="bottom"/><say>Put it there.</say>'); assert.equal(touchesAt(r.at('Red'), r.at('Chart')), 'bottom'); assert.equal(r.out.say, 'Put it there.'); r.store.undo(); assert.deepEqual([r.at('Red').x, r.at('Red').y], [200, 700]);
+  r = done('<move item="3,4 and 5" to="2" as="column" side="right"/>'); assert.ok(clear(r.store)); assert.equal(new Set(['Red', 'Blue', 'Green'].map((n) => r.at(n).x)).size, 1); assert.ok(r.at('Red').x >= r.at('Twitch').x + r.at('Twitch').w);
+  r = done('<move item="3" to="1" rel="around"/><move item="4" to="1" rel="around"/><move item="5" to="1" rel="around"/>'); const c = r.at('Chart'); assert.ok(new Set(['Red', 'Blue', 'Green'].map((n) => { const [l, tt, rr, d] = box(r.at(n)); return rr <= c.x ? 'left' : l >= c.x + c.w ? 'right' : d <= c.y ? 'top' : tt >= c.y + c.h ? 'bottom' : 'on'; })).size === 3, 'one tag each still goes around it');
+  r = done('<move item="3" to="view" side="left"/>'); assert.equal(r.at('Red').x, clearView(VIEW).x);
+  r = done('<move item="3" to="1" rel="touch" side="top-left"/>'); assert.ok(r.at('Red').x >= 0 && r.at('Red').x < 60 && r.at('Red').y >= 0 && r.at('Red').y < 90, 'a corner is within it');
+  r = done('<move item="2" rel="away" side="right"/>'); assert.ok(r.at('Twitch').x >= 1020, 'off to the side is past everything there');
+  r = done('<move item="3" by="40,-20"/>'); assert.deepEqual([r.at('Red').x, r.at('Red').y], [240, 680]);
+  r = done('<move item="6" x="100" y="1000"/>'); assert.deepEqual([r.at('Ideas').x, r.at('In it').x], [100, 160], 'what stands in a frame goes along');
+  r = done('<move item="3" to="6" rel="in"/>'); assert.ok(r.at('Red').y > 1000 && r.at('Red').x > 0); assert.ok(clear(r.store));
+  r = done('<move item="3" to="99" rel="touch"/>'); assert.match(r.out.say, /no 99 on the board/); assert.ok(!r.out.changed);
+  r = done('<move item="3" to="1" rel="touch" side="bottom"/>'); const again = answer(r.store, 'again', '<move item="3" to="1" rel="touch" side="bottom"/><say>Moved it to the bottom.</say>', { viewport: VIEW }); assert.ok(!again.changed); assert.match(again.say, /^3 is already /);
+  r = done('<move item="3" to="1" rel="touch"/><say>Put the red note against the top of the chart.</say>'); assert.notEqual(touchesAt(r.at('Red'), r.at('Chart')), 'top'); assert.doesNotMatch(r.out.say, /\btop\b/, 'the side it really took'); assert.match(r.out.say, new RegExp(touchesAt(r.at('Red'), r.at('Chart'))));
+});
+
+test('sizes by another thing, by a share, and up to an edge', (t) => {
+  const items = [drawing('Chart', { x: 0, y: 0, w: 640, h: 480 }), note('Red', { x: 0, y: 700, w: 220, h: 160 }), note('Blue', { x: 800, y: 700, w: 220, h: 160 }), { type: 'text', text: 'Big', size: 'm', x: 0, y: 1000, w: 200, h: 40 }];
+  const done = (text, more = {}) => { const store = boardOf(t, items); const out = answer(store, 'do it', text, { viewport: VIEW, ...more }); return { store, out, at: (called) => at(store, called) }; };
+  let r = done('<resize item="2" like="1" dim="w"/>'); assert.deepEqual([r.at('Red').w, r.at('Red').h], [640, 160]);
+  r = done('<resize item="2,3" like="1" share="0.5"/>'); assert.deepEqual([r.at('Red').w, r.at('Red').h, r.at('Blue').w], [320, 240, 320]);
+  r = done('<resize item="2" reach="3"/>'); assert.equal(r.at('Red').x + r.at('Red').w, 800);
+  r = done('<resize item="1" times="50%"/>'); assert.deepEqual([r.at('Chart').w, r.at('Chart').h], [320, 240]);
+  r = done('<resize item="4" times="1.6"/>'); assert.equal(r.at('Big').size, 'l'); assert.equal(r.out.deeds.find((d) => d.how === 'resized').items[0].name, '"Big"');
+});
+
+test('a plain command goes through the grammar of the board, in one undo step with the rest', (t) => {
+  const items = () => [note('A', { x: 0 }), note('B', { x: 400 }), drawing('Chart', { x: 800, w: 640, h: 480, feeds: [{ name: 'usage', from: 'usage', key: 'usage' }] })];
+  let store = boardOf(t, items()); let out = answer(store, 'swap a and b and make b red', '<do>swap 1 and 2</do><edit item="2" color="red"/><say>Swapped them.</say>', { viewport: VIEW });
+  assert.deepEqual([at(store, 'A').x, at(store, 'B').x, at(store, 'B').color, out.say], [400, 0, 'red', 'Swapped them.']); store.undo(); assert.deepEqual([at(store, 'A').x, at(store, 'B').x, at(store, 'B').color], [0, 400, 'amber']);
+  out = answer(store, 'box them', '<frame around="1,2" color="red" title="Pair"/>'); const frame = at(store, 'Pair'); assert.equal(frame.color, 'red'); assert.ok(frame.x < 0 && frame.x + frame.w > 620); store.undo();
+  out = answer(store, 'a line around both', '<do>put a ink frame around 1 and 2</do>'); assert.ok(out.changed); assert.equal(store.board.order.filter((id) => store.board.items[id].type === 'frame').length, 1); store.undo();
+  out = answer(store, 'swap them and push both against the chart', '<do>swap 1 and 2</do><move item="1,2" to="3" rel="touch" side="bottom"/>', { viewport: VIEW }); assert.ok(at(store, 'B').x < at(store, 'A').x, 'they stay swapped'); assert.equal(touchesAt(at(store, 'A'), at(store, 'Chart')), 'bottom'); store.undo();
+  out = answer(store, 'one more of the chart', '<do>duplicate 3</do>'); assert.equal(Object.values(store.board.items).filter((i) => i.visualId === 'v_Chart').length, 2); store.undo();
+  // What only the page can do goes to the page that asked, and is no change.
+  out = answer(store, 'closer look at the chart', '<do>zoom to 3</do><say>Here is the chart.</say>', { viewport: VIEW, quick: true }); assert.deepEqual([out.acts, out.changed, out.say], [[{ action: 'zoomTo', args: { ids: [at(store, 'Chart').id] } }], false, 'Here is the chart.']);
+  out = answer(store, 'scroll down', '<do>scroll down</do><say>Further down.</say>', { viewport: VIEW, quick: true }); assert.deepEqual([out.acts.map((a) => a.action), out.changed], [['pan'], false]);
+});
+
+test('a plain command does nothing that nobody asked for, and nothing outside the board', (t) => {
+  const store = boardOf(t, [note('A'), note('B'), drawing('Chart', { feeds: [{ name: 'usage', from: 'usage', key: 'usage' }] })]); const before = see(store);
+  const tell = (text, prompt = 'make it look nice') => answer(store, prompt, text, { viewport: VIEW, quick: true, cards: [{ id: 's1', title: 'Fix it', state: 'waiting' }] });
+  for (const said of ['clear the board', 'remove 1', 'delete everything except 3']) { const out = tell(`<do>${said}</do><say>Cleared it.</say>`); assert.equal(see(store), before, said); assert.match(out.say, /stayed on the board/); assert.doesNotMatch(out.say, /Cleared/); }
+  for (const said of ['refresh 3', 'refresh everything', 'play the newest video from Ada', 'open session s1', 'open settings', 'show my apps', 'use the best model', 'draw a map of the city', 'stop', 'keep 3 live', 'update the app', 'https://example.com']) { const out = tell(`<do>${said}</do>`); assert.equal(see(store), before, said); assert.deepEqual([out.changed, out.acts], [false, []], said); }
+  assert.match(tell('<do>juggle 1 and 2</do><say>Juggled them.</say>').say, /^Nothing was changed\. The board cannot do "juggle 1 and 2"\.$/);
+  tell('<do>remove 1</do>', 'get rid of the first note'); assert.equal(see(store), '1 B, 2 Chart');
+});
+
+test('not that one but this: takes back the last thing first, and never its own work', (t) => {
+  const store = boardOf(t, [note('A', { x: 0 }), note('B', { x: 400 })]); store.commit([{ op: 'update', id: at(store, 'A').id, patch: { color: 'red' } }], { label: 'Made 1 red' });
+  const out = answer(store, 'not that one, 2', '<do>undo</do><edit item="2" color="red"/><say>Made the second one red instead.</say>', { quick: true }); assert.deepEqual([at(store, 'A').color, at(store, 'B').color, out.changed], ['amber', 'red', true]);
+  answer(store, 'and undo', '<edit item="1" color="green"/><do>undo</do>', { quick: true }); assert.deepEqual([at(store, 'A').color, at(store, 'B').color], ['green', 'red']);
+});
+
+test('something new goes to the side that was named', (t) => {
+  const store = boardOf(t, [drawing('Chart', { x: 0, y: 0, w: 640, h: 480 })]);
+  answer(store, 'chart my cost at the right edge of 1', '<visual title="Cost" beside="1" side="right" rel="touch" w="400" h="300"><p>x</p></visual>', { viewport: VIEW }); assert.equal(touchesAt(at(store, 'Cost'), at(store, 'Chart')), 'right');
+  answer(store, 'a note left of 1', '<note beside="1" side="left">Left</note>', { viewport: VIEW }); assert.ok(at(store, 'Left').x + at(store, 'Left').w <= 0); assert.ok(clear(store));
+});
+
+test('a request about what is there gets the short instruction, and one that needs a drawing still gets it', async (t) => {
+  const store = boardOf(t, [note('A', { x: 0, y: 0 }), note('B', { x: 900, y: 0 }), drawing('Chart', { x: 0, y: 500, w: 640, h: 480 })]); const { ai, ended } = artist(t, store);
+  const claude = fakeClaude(t, `const args = process.argv; const act = args[args.indexOf('--system-prompt') + 1].startsWith('You are the hands'); fs.appendFileSync(args[1] + '.seen', JSON.stringify([act, args[args.indexOf('--model') + 1], input]) + '\\n');
+    if (!act) say('<say>Drawing it.</say><visual title="Drawn"><p>x</p></visual>'); else if (/gizmo/.test(input)) say('<move item="1" to="2" rel="beside"/><draw/>'); else if (/blue/.test(input)) say('<edit item="3" color="cobalt"/><say>Made it blue.</say>'); else if (/nothing/.test(input)) say(' '); else say('<move item="1" to="2" rel="touch" side="left"/><do>zoom to 1</do><say>Put A against the left of B.</say>');`);
+  const seen = () => readFileSync(claude.file('claude.seen'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); const run = async (prompt, more = {}) => ended(ai.start({ prompt, model: 'claude-sonnet-5-5', viewport: VIEW, ...more }).id);
+  let job = await run('shove A right up against B'); assert.deepEqual([job.state, job.say, job.quick, job.acts.map((a) => a.action)], ['done', 'Put A against the left of B.', true, ['zoomTo']]); assert.equal(touchesAt(at(store, 'A'), at(store, 'B')), 'left');
+  assert.deepEqual([seen().length, seen()[0][0], seen()[0][1]], [1, true, 'claude-haiku-5-5']); assert.match(seen()[0][2], /<things>[^]*<picture>/); store.undo(); assert.equal(at(store, 'A').x, 0, 'one undo step');
+  job = await run('place the gizmo next to B', { unclear: true }); assert.equal(job.say, 'Drawing it.'); assert.ok(at(store, 'Drawn')); assert.equal(at(store, 'A').x, 0, 'what the short answer had begun is taken back'); assert.deepEqual(seen().slice(1).map((s) => s.slice(0, 2)), [[true, 'claude-haiku-5-5'], [false, 'claude-sonnet-5-5']]); assert.ok(!job.quick);
+  job = await run('move the chart, blue', { unclear: true }); assert.equal(job.say, 'Drawing it.', 'the colours of a drawing are in the drawing'); job = await run('move nothing there', { unclear: true }); assert.equal(job.say, 'Drawing it.', 'an empty answer is no answer');
+  job = await run('chart my tool calls by day'); assert.equal(seen().at(-1)[0], false); assert.equal(seen().length, 8);
+});
+
+test('what was just done is told in words that say how, so that "the other side" means something', async (t) => {
+  const store = boardOf(t, [note('A', { x: 0 }), note('B', { x: 900 }), note('C', { x: 1200 })]); const { ai, ended } = artist(t, store);
+  const claude = fakeClaude(t, `fs.writeFileSync(process.argv[1] + '.seen', input); say('<move item="1" to="2" rel="touch" side="left"/><say>Put A against B.</say>');`); const seen = () => readFileSync(claude.file('claude.seen'), 'utf8').match(/<before>\n[^]*<\/before>/)[0];
+  await ended(ai.start({ prompt: 'shove A right up against B', unclear: true }).id); await ended(ai.start({ prompt: 'no, the other side' }).id); assert.match(seen(), /"shove A right up against B" \(moved 1 "A": \w+ 1 [^)]*left[^)]*2\)/);
+  const { applied } = store.commit([{ op: 'update', id: at(store, 'B').id, patch: { x: 2000 } }, { op: 'update', id: at(store, 'C').id, patch: { x: 2400 } }]); ai.heard({ said: 'move 2 away', did: 'Moved 2 away', ops: applied });
+  await ended(ai.start({ prompt: 'a bit further' }).id); assert.match(seen(), /"move 2 away" \(done at once, with 2 "B": Moved 2 away\)/, 'what only made room was not meant');
+});
+test('new things placed beside each other are all there, joined, and nothing is said to be missing', (t) => {
+  const store = boardOf(t, [drawing('Tool calls')]);
+  const done = answer(store, 'draw how rain forms in three boxes below 1', '<say>Drawing three boxes for how rain forms, below plate 1.</say><shape id="evap" kind="rect" beside="1" side="below" rel="beside" w="200" h="112">Vapor rises</shape><shape id="cond" kind="rect" beside="evap" side="right" rel="beside" w="200" h="112">Clouds</shape><shape id="rain" kind="rect" beside="cond" side="right" rel="beside" w="200" h="112">Rain</shape><arrow from="evap" to="cond">cools</arrow><arrow from="cond" to="rain">merges</arrow>');
+  assert.doesNotMatch(done.say, /There is no|skipped/); const [a, b, c, on] = ['Vapor rises', 'Clouds', 'Rain', 'Tool calls'].map((called) => at(store, called)); assert.ok(a.y >= on.y + on.h, 'below 1'); assert.ok(a.x + a.w <= b.x && b.x + b.w <= c.x, 'in a row'); assert.ok(Math.abs(a.y - b.y) < 2 && Math.abs(b.y - c.y) < 2);
+  assert.deepEqual(Object.values(store.board.items).filter((i) => i.type === 'arrow').map((i) => [i.from.id, i.to.id]), [[a.id, b.id], [b.id, c.id]]);
 });

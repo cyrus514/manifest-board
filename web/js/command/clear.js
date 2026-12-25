@@ -3,10 +3,10 @@
 import { byNumber, sayClosedUp } from '../shared/ops.js';
 import { change } from './add.js';
 import { withContents } from './layout.js';
-import { COLOR, counted, fold, idsOfNumbers, keywords, listed, mentions, named, nameOf, NUMBER, numbersIn, Problem, refs, seen, STATE_WORD, stateOf, wordToNumber } from './words.js';
+import { COLOR, counted, described, fold, idsOfNumbers, isBroken, isEmpty, keywords, listed, mentions, named, nameOf, NUMBER, numbersIn, Problem, refs, seen, STATE_WORD, stateOf, unsure, wordToNumber } from './words.js';
 
 const rx = (source, flags = 'i') => new RegExp(source, flags);
-const SURE = { sounds: false }; // Where a wrong guess would lose something, sound-alikes are not read as numbers.
+const SURE = { sounds: false, safe: true }; // Where a wrong guess would lose something, sound-alikes are not read as numbers, and only what leaves no doubt counts.
 const DROP = '(?:remove|delete|erase|clear|get rid of|take (?:away|off|out|down)|throw (?:away|out)|trash|bin|wipe|rub out|discard|scrap|hide|ditch|dump|drop|lose|toss|chuck|kill|nuke|destroy|purge|eliminate|clean (?:off|out))';
 const DROP_ALL = `(?:${DROP}|empty|reset)`; // "Empty 3" and "reset the timer" are about what is in a thing.
 const AWAY = '(?: (?:off|out|away|up|down|clean))?';
@@ -88,21 +88,20 @@ const plates = (ids, ctx) => itemsOf(ids, ctx).map((i) => i.n).filter(Boolean).s
 const whichOne = (ids, ctx, one) => { const list = plates(ids, ctx); return new Problem(list.length && list.length < 9 ? `${ids.length} things fit that: ${listed(list)}. ${one ? `Say the one you mean, for example "remove ${list[0]}".` : `Say "remove ${listed(list)}", or the one you mean.`}` : `${ids.length} things fit that. Say the number you mean.`); };
 const byAge = (items) => [...items].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0) || a.n - b.n);
 
-const broken = (item, ctx) => (item.feeds || []).some((f) => ctx.feeds?.[f.key]?.state === 'failed');
-const nothingIn = (item, ctx, words) => (item.type === 'frame' ? /\bframes?\b/i.test(words) && withContents(ctx.board, [item.id]).length === 1 : item.type === 'visual' ? item.feeds?.length > 0 && item.feeds.every((f) => ctx.feeds?.[f.key]?.state === 'failed' && ctx.feeds[f.key].data == null) : ['note', 'text', 'shape'].includes(item.type) && !(item.text || '').trim());
+const nothingIn = (item, ctx, words) => (item.type !== 'frame' || /\bframes?\b/i.test(words)) && isEmpty(item, ctx);
 /** Things with one name, the one that stays first: one that works, then the one with the most typed into it, then the newest. */
 function doubles(ctx) {
   const groups = new Map(); for (const i of numbered(ctx).filter(titleOf)) { const key = `${i.type} ${titleOf(i)}`; groups.set(key, [...(groups.get(key) || []), i]); }
   const typed = (i) => (i.saved ? JSON.stringify(i.saved).length : 0);
-  return [...groups.values()].filter((list) => list.length > 1).map((list) => list.sort((a, b) => Number(broken(a, ctx)) - Number(broken(b, ctx)) || typed(b) - typed(a) || (b.createdAt || 0) - (a.createdAt || 0)));
+  return [...groups.values()].filter((list) => list.length > 1).map((list) => list.sort((a, b) => Number(isBroken(a, ctx)) - Number(isBroken(b, ctx)) || typed(b) - typed(a) || (b.createdAt || 0) - (a.createdAt || 0)));
 }
 const LACKS = "(?:without|with no|(?:has|have|got) no|(?:do|does)(?:n't| not) have)(?: an?| any)?";
 const TRAITS = [
   [/\b(?:duplicated?s?|dupes?|doubled?s?|twice|repeat(?:s|ed)?|cop(?:y|ies)|extras?|identical|(?:that are |with )?the same(?: name| title)?)\b/i, (ctx) => doubles(ctx).flatMap((list) => idsOf(list.slice(1))), 'No two things on the board have the same name'],
-  [/\b(?:broken|fail(?:ed|ing)(?: to (?:load|work|open))?|errored|(?:with |showing |have |has |had )?(?:(?:an?|the|some) )?errors?|(?:do|does|did|wo|ca|could|is|are)(?:n't|n?not| not) (?:even )?(?:work|load|open|show up|show anything)(?:ing)?|not (?:working|loading))\b/i, (ctx) => idsOf(drawn(ctx).filter((i) => broken(i, ctx))), 'Nothing on the board has failed to load'],
+  [/\b(?:broken|fail(?:ed|ing)(?: to (?:load|work|open))?|errored|(?:with |showing |have |has |had )?(?:(?:an?|the|some) )?errors?|(?:do|does|did|wo|ca|could|is|are)(?:n't|n?not| not) (?:even )?(?:work|load|open|show up|show anything)(?:ing)?|not (?:working|loading))\b/i, (ctx) => idsOf(drawn(ctx).filter((i) => isBroken(i, ctx))), 'Nothing on the board has failed to load'],
   [rx(`\\b(?:untitled|unnamed|nameless|(?:that )?${LACKS} (?:titles?|names?))\\b`), (ctx) => idsOf(numbered(ctx).filter((i) => ['visual', 'image', 'frame'].includes(i.type) && !titleOf(i))), 'Every drawing, picture and frame has a name'],
   [rx(`\\b(?:empty|blank|(?:that )?${LACKS} (?:text|words|data|contents?|anything (?:in|on) (?:it|them))|with nothing (?:in|on) (?:it|them))\\b`), (ctx, words) => idsOf(drawn(ctx).filter((i) => nothingIn(i, ctx, words))), 'Nothing on the board is empty'],
-  [/\b(?:that|which|what|whatever) (?:(?:still|actually|do|does) )*(?:works?|loads?|loaded)\b/i, (ctx) => idsOf(numbered(ctx).filter((i) => !broken(i, ctx))), 'Nothing on the board has loaded'],
+  [/\b(?:that|which|what|whatever) (?:(?:still|actually|do|does) )*(?:works?|loads?|loaded)\b/i, (ctx) => idsOf(numbered(ctx).filter((i) => !isBroken(i, ctx))), 'Nothing on the board has loaded'],
 ];
 const AROUND = rx(`\\b(?:all|any|every|each|of|the|my|that|which|is|are|have|has|had|those|these|this|there|here|everything|anything|whatever|what|ones?|cards?|${STUFF})\\b|'(?:s|re|ve)\\b`, 'gi');
 /** "The duplicates", "anything that did not load", "the broken weather card". */
@@ -156,7 +155,7 @@ function span(words, ctx, keep) {
   if (fits(`${some}?(?:from )?${n} (?:to|through|thru|until|up to) ${n}`)) ends = fits(`${some}?(?:from )?${n} (?:to|through|thru|until|up to) ${n}`);
   else if (fits(`${some}?between ${n} and ${n}`)) {
     ends = fits(`${some}?between ${n} and ${n}`); const [a, b] = ends; if (b > last || a >= b || picked(ctx)) return null;
-    if (!keep) throw new Problem(b - a > 1 ? `Say "remove ${a} to ${b}" to take ${a} and ${b} off as well, or "remove ${b - a > 2 ? `${a + 1} to ${b - 1}` : a + 1}".` : `There is nothing between ${a} and ${b}. Say "remove ${a} and ${b}" to take both off.`);
+    if (!keep) throw b - a > 1 ? unsure(`Say "remove ${a} to ${b}" to take ${a} and ${b} off as well, or "remove ${b - a > 2 ? `${a + 1} to ${b - 1}` : a + 1}".`) : new Problem(`There is nothing between ${a} and ${b}`, 'info');
   } else {
     const [from] = fits(`${some}?(?:from ${n} (?:on|up|to the end)|(?:from )?${n} (?:onwards?|upwards?|and (?:up|on|onwards?|above|after|higher|later)|or (?:higher|above|more)))`)?.filter(Boolean) || []; const [after] = fits(`${some}(?:after|past|beyond|higher than) ${n}`) || []; const [before] = fits(`${some}(?:before|lower than) ${n}`) || []; const [upTo] = fits(`${some}(?:up to|until) ${n}`) || [];
     if (from) ends = [from, last]; else if (after) ends = [after + 1, last]; else if (before) ends = [1, before - 1]; else if (upTo) ends = [1, upTo]; else return null;
@@ -170,7 +169,7 @@ const A_TYPE = { visual: 'a drawing', image: 'a picture', session: 'a session ca
 function asCalled(words, ids, ctx, keep) {
   const kind = words.match(/^(?:(?:the|my|all|both) )*(note|sticky|stickies|session|frame|chart|graph|diagram|drawing)/i)?.[1]?.toLowerCase(); if (!kind) return ids;
   const types = /^(?:note|stick)/.test(kind) ? ['note'] : kind === 'session' ? ['session', 'agent'] : kind === 'frame' ? ['frame'] : ['visual', 'image']; const odd = itemsOf(ids, ctx).find((i) => !types.includes(i.type)); if (!odd) return ids;
-  throw new Problem(`${odd.n} is ${A_TYPE[odd.type] || `a ${odd.type}`}, not a ${/^stick/.test(kind) ? 'note' : kind}.${keep ? '' : ` If you mean it, say "remove ${listed(plates(ids, ctx))}".`}`);
+  throw unsure(`${odd.n} is ${A_TYPE[odd.type] || `a ${odd.type}`}, not a ${/^stick/.test(kind) ? 'note' : kind}.${keep ? '' : ` If you mean it, say "remove ${listed(plates(ids, ctx))}".`}`);
 }
 /** What only they can know. */
 const THEIRS = rx(`^(?:(?:(?:all|any|of|the|my|those|these) )*(?:everything|anything|all|whatever|what|ones?|cards?|notes|charts|drawings|${STUFF}))(?: that| which| what)? (?:i|we) (?:(?:really|still|actually|do|no longer|never|don't|do not|didn't|did not|won't|will not|can't|will|might|just) )*(?:need|want|use|like|love|care about|read|look at|wanted|needed|used|liked)(?: (?:any ?more|any longer|right now|today|most|to (?:see|keep|have)))*$`);
@@ -200,7 +199,7 @@ function things(said, ctx, keep = false) {
     if (pool.length > 1 && !(count > 1)) throw whichOne(pool, ctx, true); if (pool.length || rx(`^(?:them|these|those|it|(?:\\S+ )?${CARD})$`).test(few[2])) throw new Problem(SAY_WHICH(ctx));
   }
   if (!keep && /^(?:the |my )?(?:ones|things|items)$/i.test(words)) throw new Problem(SAY_WHICH(ctx));
-  const found = inOrder(words, ctx) || traits(words, ctx, keep); if (found) return found;
+  const found = inOrder(words, ctx) || traits(words, ctx, keep) || (exactly(words, ctx).length ? null : described(words, ctx, keep ? { sounds: false } : SURE)); if (found) return found;
   const sum = words.match(rx(`^(?:both|(?:the|my|these|those|all)(?: of the| the)? (${NUMBER}))(?: of)?(?: the| my)?(?: (.+))?$`)); const whole = sum?.[1] && !sum[2]; const pool = sum && (whole ? idsOf(numbered(ctx)) : sum[2] ? group(sum[2], ctx) : null);
   if (pool?.length) { if (pool.length !== (sum[1] ? wordToNumber(sum[1]) : 2) && !keep) throw whole ? new Problem(SAY_WHICH(ctx)) : whichOne(pool, ctx); return { ids: pool }; }
   // "Tool calls 4", "number 4 tool calls": both have to fit.
@@ -221,7 +220,7 @@ function things(said, ctx, keep = false) {
   if (one.found?.ids.length) return one.found;
   const sheets = /^(?:(?:all|the|my|any|every|of) )*(?:tables?|spread ?sheets?|sheets?)$/i.test(words) ? idsOf(numbered(ctx).filter((i) => i.saved?.columns)) : []; if (sheets.length) { if (sheets.length > 1 && !keep && !MANY.test(words)) throw whichOne(sheets, ctx); return { ids: sheets }; }
   if (one.problem && !keep && ctx.selection?.length === 1 && group(words, ctx).includes(ctx.selection[0])) return { ids: pointedAt(ctx) };
-  const lost = list.filter((side, i) => sides.length && !sides[i].found); if (lost.length && lost.length < list.length && !keep && !picked(ctx) && lost.every((side) => /^(?:(?:the|my) .+|\S+)$/i.test(side) && !PART.test(side))) throw new Problem(`Nothing on the board is called ${listed(lost.map((side) => `"${side.replace(/^(?:the|my) /i, '')}"`), 'or')}. Nothing was removed.`);
+  const lost = list.filter((side, i) => sides.length && !sides[i].found); if (lost.length && lost.length < list.length && !keep && !picked(ctx) && lost.every((side) => /^(?:(?:the|my) .+|\S+)$/i.test(side) && !PART.test(side))) throw unsure(`Nothing on the board is called ${listed(lost.map((side) => `"${side.replace(/^(?:the|my) /i, '')}"`), 'or')}. Nothing was removed.`);
   const either = keep ? null : words.match(/^(.+?),? (?:or maybe|or|maybe|perhaps) (.+)$/i)?.slice(1).map((side) => things(side, ctx)); if (either?.every(Boolean)) throw new Problem(`Say which one: ${listed(either.map((s) => nameOf(s.ids, ctx.board)), 'or')}.`);
   // Of a kind the board knows but has none of now. In a drawing there may be some.
   const kind = words.match(/^(?:the |my )?(\S+)$/i); const none = [one.problem, kind && read(`all ${kind[1]}`, ctx).problem].find((p) => /^There are no /.test(p?.message)); if (none) { if (PART.test(words) && drawn(ctx).some((i) => i.type === 'visual')) return null; throw new Problem(none.message, 'info'); }
@@ -356,7 +355,7 @@ export function clearing(cmd, ctx) {
 const WHICH = rx(`^(?:(?:the|my|just|only) )*(?:very )?(${NTH.join('|')}|last|latest|newest|newer|new|most recent|oldest|older|old|original)(?: ${CARD})?$`);
 /** One or more by name or number, when nothing above fits. "The usage ones" are all of them; "the usage one" has to be one. */
 export function removing(cmd, ctx) {
-  if (rx(`^${DROP}$`).test(cmd)) throw new Problem('Say what to remove, for example "remove 3" or "clear everything".');
+  if (rx(`^${DROP}$`).test(cmd)) { const ids = (ctx.selection || []).filter((id) => ctx.board.items[id]); if (ids.length) return removed({ ids }, ctx); throw new Problem('Say what to remove, for example "remove 3" or "clear everything".', 'problem', null, true); }
   if (exactly(cmd, ctx).length) return null; // "Clear sky forecast" is a name
   const m = short(cmd).match(rx(`^(${DROP}|close|dismiss)${AWAY} (?!an? (?!couple |few |lot ).+ (?:of|for|with|on)\\b)(.+?)${AWAY}$`)); if (!m || (/^drop$/i.test(m[1]) && / (?:on|onto|in|into) /i.test(m[2]))) return null;
   const whole = attempt(() => things(m[2], ctx)); // "The ones that do not work" has a "not" of its own.
@@ -375,6 +374,6 @@ export function removing(cmd, ctx) {
   if (whole.problem) throw whole.problem; const { found } = whole; if (!found?.ids.length) return null;
   const only = found.ids.length === 1 && ctx.board.items[found.ids[0]];
   // To clear a list can mean to empty it.
-  if (only && /^(?:clear|wipe|erase)$/i.test(m[1]) && /^(?:clear|wipe|erase)/i.test(cmd) && (only.type === 'frame' ? withContents(ctx.board, found.ids).length > 1 : only.saved && /\b(?:table|list|sheet|spreadsheet|form|timer|counter|score|game)$/i.test(m[2]))) throw new Problem(only.type === 'frame' ? `Say "remove ${only.n}" for the frame, or "remove everything in ${only.n}" for what is inside.` : `To take ${only.n} off the board, say "remove ${only.n}".`);
+  if (only && /^(?:clear|wipe|erase)$/i.test(m[1]) && /^(?:clear|wipe|erase)/i.test(cmd) && (only.type === 'frame' ? withContents(ctx.board, found.ids).length > 1 : only.saved && /\b(?:table|list|sheet|spreadsheet|form|timer|counter|score|game)$/i.test(m[2]))) throw unsure(only.type === 'frame' ? `Say "remove ${only.n}" for the frame, or "remove everything in ${only.n}" for what is inside.` : `To take ${only.n} off the board, say "remove ${only.n}".`);
   return without(found, ctx);
 }

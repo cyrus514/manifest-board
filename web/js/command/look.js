@@ -1,8 +1,9 @@
 // Rules that change what is on screen, not the board: zoom, find, scenes, panels, undo, the drawing model. Pure, no DOM.
-import { canBeLive, isLive, sceneBox, scenesOf } from '../shared/ops.js';
+import { boxOf, canBeLive, isLive, sceneBox, scenesOf } from '../shared/ops.js';
+import { withContents } from '../shared/place.js';
 import { change } from './add.js';
 import { removed } from './clear.js';
-import { COLOR, counted, elsewhere, fold, keywords, listed, mentions, named, nameOf, NUMBER, Problem, refs, said, seen, STATE_WORD, STATES, wordsOfItem, wordToNumber } from './words.js';
+import { COLOR, colorOf, counted, described, elsewhere, fold, keywords, listed, mentions, named, nameOf, NUMBER, plural, Problem, refs, said, seen, STATE_WORD, stateOf, STATES, unsure, wordsOfItem, wordToNumber } from './words.js';
 
 const rx = (source) => new RegExp(source, 'i');
 const view = (action, args = {}, say = '') => ({ kind: 'view', action, args, say });
@@ -18,9 +19,10 @@ function sceneNamed(name, ctx, loose = true) {
   if (close.length > 1) throw new Problem(`${close.length} scenes fit that: ${listed(close.map((s) => quote(s.title)))}. Say the full name.`);
   return close[0] || null;
 }
-const noScene = (name, ctx) => {
+/** Only the board knows its scenes, so asking Claude would not help. "Show the opening scene" without any may be something to draw. */
+const noScene = (name, ctx, sure = true) => {
   const all = scenesOf(ctx.board).map((s) => s.title);
-  return new Problem(all.length ? `There is no scene called ${quote(name)}. The scenes are ${listed(all.slice(0, 8))}.` : `There is no scene called ${quote(name)}. Say "save this view as ${name}" to make it.`);
+  return new Problem(all.length ? `There is no scene called ${quote(name)}. The scenes are ${listed(all.slice(0, 8))}.` : `There is no scene called ${quote(name)}. Say "save this view as ${name}" to make it.`, 'problem', null, sure || all.length > 0);
 };
 const showScene = (s) => view('scene', { id: s.id, box: { x: s.x, y: s.y, w: s.w, h: s.h } }, `Showing ${s.title}`);
 
@@ -54,7 +56,7 @@ function editScene(free, ctx) {
   }
   if (/^(?:remove|delete|forget|drop|clear) (?:the |my |this |that )?(?:scene|saved view)\.?$/i.test(free)) {
     const all = scenesOf(ctx.board); if (!all.length) throw new Problem('There are no scenes', 'info'); const one = all.length === 1 ? all[0] : /th(?:is|at) /i.test(free) && all.find((s) => s.id === ctx.scene);
-    if (!one) throw new Problem(`Say which scene, for example "delete the scene ${all[0].title}". The scenes are ${listed(all.slice(0, 8).map((s) => s.title))}.`);
+    if (!one) throw new Problem(`Say which scene, for example "delete the scene ${all[0].title}". The scenes are ${listed(all.slice(0, 8).map((s) => s.title))}.`, 'problem', null, true);
     return change([{ op: 'remove', ids: [one.id] }], `Removed the scene ${one.title}`);
   }
   m = free.match(/^(?:remove|delete|forget|drop) (?:the )?scene (.+?)\.?$/i) || free.match(/^(?:remove|delete|forget) (?:the )?(.+?) scene\.?$/i);
@@ -75,7 +77,7 @@ function goScene(cmd, ctx) {
     return view('say', {}, scenes.length ? `${scenes.length === 1 ? 'There is 1 scene' : `There are ${scenes.length} scenes`}: ${listed(scenes.map((s) => s.title))}` : 'There are no scenes yet. Say "save this view as Launch" to make one.');
   }
   m = cmd.match(/^(?:go(?: back)? to|show|open|jump to|switch to|take me to|return to|zoom to|see|load)(?: me)?(?: the)? (?:scene|saved view)(?: called| named)? (.+)$/i) || cmd.match(/^(?:go(?: back)? to|show|open|jump to|switch to|take me to|return to|zoom to|see|load)(?: me)?(?: the)? (.+?) (?:scene|view)$/i);
-  if (m) { const s = sceneNamed(m[1], ctx); if (s) return showScene(s); if (/\bview$/i.test(cmd)) return null; throw noScene(m[1], ctx); }
+  if (m) { const s = sceneNamed(m[1], ctx); if (s) return showScene(s); if (/\bview$/i.test(cmd)) return null; throw noScene(m[1], ctx, !/^(?:show|see|open|load)/i.test(cmd)); }
   m = cmd.match(/^(?:go(?: back)? to|show|open|jump to|switch to|take me to|return to|zoom to|see|load|find)(?: me)? (.+)$/i);
   const s = m && scenes.length && !wordToNumber(m[1]) && sceneNamed(m[1], ctx, false);
   return s ? showScene(s) : null;
@@ -123,7 +125,7 @@ function simple(cmd, ctx) {
   if (m) return view('undo', { times: Math.min(20, times(m[1] || '')) });
   m = cmd.match(rx(`^(?:redo|undo (?:the|that|my) undo|go forwards?)(?: (?:that|it|this|the last (?:one|thing|change)))?( twice| ${NUMBER} times| again)?$`));
   if (m) return view('redo', { times: Math.min(20, times(m[1] || '')) });
-  if (/^undo (?:everything|it all|all(?: (?:of )?(?:it|that|this|them))?)(?: (?:that )?(?:i|you|we)(?:'ve| have)?(?: just)? (?:did|done|changed))?$/i.test(cmd)) throw new Problem('Say how many changes to take back, for example "undo 5 times".', 'info');
+  if (/^undo (?:everything|it all|all(?: (?:of )?(?:it|that|this|them))?)(?: (?:that )?(?:i|you|we)(?:'ve| have)?(?: just)? (?:did|done|changed))?$/i.test(cmd)) return view('undo', { times: 1, more: true });
   if (ALL_SEEN.some((form) => form.test(cmd))) return view('fit', {}, 'Showing everything');
   m = cmd.match(rx(`^(?:zoom (in|out)|(?:go |get |move |come )?(closer|further out|further away|farther out|back (?:up|away|out|off))|make ${ALL} (?:look |appear )?(?:a (?:little )?bit |a little |a lot |much |even |way )*(bigger|smaller|larger)(?: on (?:the |my )?screen)?)( a (?:(?:little )?bit|little|lot)(?: more)?| more| again| further| twice| ${NUMBER} times)*$`));
   // "It's too small", with nothing picked, is about how close they are.
@@ -136,8 +138,11 @@ function simple(cmd, ctx) {
   m = cmd.match(rx(`^(?:zoom |set (?:the )?zoom )(?:to |in to |out to |in |out )?(${NUMBER}) ?(?:%|percent)$`)); const per = m && wordToNumber(m[1]);
   if (per > 0 && per < 1000) return view('zoomScale', { scale: per / 100 }, `Zoomed to ${per}%`);
   if (/^(?:(?:zoom to )?actual size|reset (?:the )?zoom|zoom to normal|normal size|normal zoom)$/i.test(cmd)) return view('zoomScale', { scale: 1 }, 'Zoomed to 100%');
-  if (/^zoom$/i.test(cmd)) throw new Problem('Say "zoom in", "zoom out" or "zoom to 3".');
-  if (/^(?:(?:scroll|pan)(?: (?:the )?(?:board|view|screen))?|go(?: over)?|look|(?:move|slide|shift) (?:the |my )?(?:view|screen|camera|window))(?: a (?:bit|little|lot))?(?: to the| to)?(?: (?:left|right|up|down))(?: a (?:bit|little|lot)| more)?$|^(?:scroll|pan)(?: around)?$/i.test(cmd)) throw new Problem('To get around, say "show everything", "zoom to 3" or "find" and a word.');
+  if (/^zoom$/i.test(cmd)) return ctx.selection?.length ? view('zoomTo', { ids: ctx.selection }, `Showing ${nameOf(ctx.selection, ctx.board)}`) : view('zoomIn', { times: 1 }, 'Zoomed in');
+  if (/^(?:(?:scroll|pan)(?: (?:the )?(?:board|view|screen))?|go(?: over)?|look|(?:move|slide|shift) (?:the |my )?(?:view|screen|camera|window))(?: a (?:bit|little|lot))?(?: to the| to)?(?: (?:left|right|up|down))(?: a (?:bit|little|lot)| more)?$|^(?:scroll|pan)(?: around)?$/i.test(cmd)) {
+    const way = cmd.match(/\b(left|right|up|down)\b/i)?.[1].toLowerCase(); if (!way) return view('fit', {}, 'Showing everything');
+    const far = /bit|little/i.test(cmd) ? 0.25 : /\blot\b/i.test(cmd) ? 1 : 0.6; return view('pan', { x: { left: -far, right: far }[way] || 0, y: { up: -far, down: far }[way] || 0 }, way === 'up' || way === 'down' ? `Moved the view ${way}` : `Moved the view to the ${way}`);
+  }
   const theme = shade(cmd); if (theme) return view('theme', { theme }, `Switched to ${theme} colours`);
   if (/^(?:switch|toggle|change|flip|swap) (?:the )?(?:theme|colou?rs|mode|day and night|background|(?:light|dark)(?: and | or |\/)(?:light|dark)(?: mode)?)$/i.test(cmd)) return view('theme', { theme: 'toggle' }, 'Switched colours');
   if (rx(`^(?:make|turn|change|set|colou?r|paint) the (?:background|board|whiteboard|canvas|page|theme)(?: colou?r)?(?: to| into)? ${COLOR}$|^${COLOR} (?:background|board|theme)$`).test(cmd)) throw new Problem('The board itself is light or dark. Say "dark mode" or "light mode".', 'info');
@@ -148,8 +153,7 @@ function simple(cmd, ctx) {
   if (/^(?:help(?: me)?|what (?:can|could) (?:i|you) (?:say|do|ask)(?: here| for me)?|what are you able to do|(?:show|open)(?: me)?(?: the)? (?:skydive(?: (?:help|instructions|panel|setup))?|help|commands|instructions|examples)|skydive(?: help)?|how (?:does|do) (?:this|it|i) (?:work|use (?:this|it|skydive)))$/i.test(cmd)) return view('panel', { name: 'skydive' }, 'Opened the Skydive help');
   if (/^(?:close|hide|dismiss|shut)(?: (?:it|this|that|(?:the |this |that )?(?:side )?(?:panel|details?|list|sessions?|session list|sessions list|help|skydive|window|sidebar)))?$/i.test(cmd)) return view('close', {}, 'Closed the panel');
   if (/^(?:(?:show|open|list|see|view|find|bring up|pull up|go to)(?: me)?(?: a list of)?(?: all)?(?: of)?(?: the| my)?(?: recent| latest| other)? (?:sessions|session list|list of sessions|sessions list|sessions panel)|(?:my |all (?:of )?my |all )?sessions|(?:what|which) sessions (?:do i have|are there|have i got)|where are (?:all )?my sessions)$/i.test(cmd)) return view('panel', { name: 'sessions', args: {} }, 'Opened the list of sessions');
-  if (/^(?:show|open)(?: me)?(?: the| a)? (?:side ?)?(?:panel|bar)$/i.test(cmd)) throw new Problem('Say which one, for example "show my sessions", "show my apps" or "help".');
-  m = cmd.match(/^(?:show|open|close|hide)(?: me)?(?: the)? (\w+) (?:panel|side ?bar|side ?panel)$/i); if (m && !/^(?:side|apps?|sources?|connections?|connectors?|integrations?)$/i.test(m[1])) throw new Problem(`There is no ${m[1].toLowerCase()} panel. You can open sessions, apps or help.`, 'info');
+  if (/^(?:show|open)(?: me)?(?: the| a)? (?:side ?)?(?:panel|bar)$/i.test(cmd)) return view('panel', { name: 'sessions', args: {} }, 'Opened the list of sessions');
   return null;
 }
 
@@ -218,11 +222,14 @@ function swarm(cmd, ctx) {
     const found = refs(named, ctx); if (!found) return null;
     item = ctx.board.items[found.ids[0]];
     if (found.ids.length > 1) throw new Problem('Show one swarm at a time, for example "show the swarm of 3".');
-    if (item.type !== 'session') throw new Problem(`${nameOf(found.ids, ctx.board)} is not a session. Say the number on a session card.`);
+    if (item.type !== 'session') throw new Problem(`${nameOf(found.ids, ctx.board)} is not a session, so it has no subagents`);
   } else {
     const cards = seen(ctx.board).filter((i) => i.type === 'session' && ctx.sessions.find((s) => s.id === i.sessionId)?.subagents?.total > 0);
-    item = cards.find((c) => (ctx.selection || []).includes(c.id)) || (cards.length === 1 ? cards[0] : null);
-    if (!item) throw new Problem(cards.length ? `Say which one, for example "show the swarm of ${cards[0].n}". Sessions with subagents: ${listed(cards.map((c) => c.n))}.` : 'No session on the board has subagents', cards.length ? 'problem' : 'info');
+    // Of several, the one that has most of them at work now. Which one that is, is said.
+    const busy = (c) => { const s = ctx.sessions.find((x) => x.id === c.sessionId); return [s.subagents.running || 0, s.updatedAt || 0]; };
+    item = cards.find((c) => (ctx.selection || []).includes(c.id)) || [...cards].sort((a, b) => busy(b)[0] - busy(a)[0] || busy(b)[1] - busy(a)[1])[0];
+    if (!item) throw new Problem('No session on the board has subagents', 'info');
+    const more = cards.filter((c) => c !== item).map((c) => c.n); if (more.length) return view('swarm', { id: item.id, sessionId: item.sessionId }, `Showing the swarm of ${item.n}. ${listed(more)} ${more.length > 1 ? 'have' : 'has'} one too`);
   }
   return view('swarm', { id: item.id, sessionId: item.sessionId }, `Showing the swarm of ${item.n}`);
 }
@@ -233,7 +240,7 @@ function details(cmd, ctx) {
   const names = /^(?:open|click|press)\b/i.test(cmd) && (!elsewhere(cmd, ctx.sources) || /\b(?:card|one|chart|drawing|session|note|frame)$/i.test(cmd));
   const found = m && refs(m[1], ctx, { everything: false, loose: true, names }); if (!found) return away(cmd, ctx);
   const item = ctx.board.items[found.ids[0]];
-  if (found.ids.length > 1) { if (/^(?:open|show)/i.test(cmd)) throw new Problem(`Open one at a time, for example "open ${item.n || 3}".`); return null; }
+  if (found.ids.length > 1) return /^(?:open|show)/i.test(cmd) ? view('zoomTo', { ids: found.ids }, `Showing ${nameOf(found.ids, ctx.board, found.kind)}`) : null;
   if (item.type === 'session' || item.type === 'agent') return view('openSession', { sessionId: item.sessionId, id: item.id }, `Opened ${nameOf(found.ids, ctx.board)}`);
   return /^(?:open|click|press|show)/i.test(cmd) ? view('zoomTo', { ids: found.ids }, `Showing ${nameOf(found.ids, ctx.board)}`) : null;
 }
@@ -241,8 +248,7 @@ function details(cmd, ctx) {
 function away(cmd, ctx) {
   const m = cmd.match(/^(?:show|open|see|view)(?: me)?(?: up)? (?:the |my )?(.+?)( session)?$/i); if (!m) return null;
   const list = ctx.sessions.filter((s) => (m[2] ? mentions(s.title || '', keywords(m[1])) : fold(s.title || '') === fold(m[1]))); if (!list.length) return null;
-  if (list.length > 1) throw new Problem(`${list.length} sessions fit that: ${listed(list.slice(0, 4).map((s) => quote(s.title)))}. Say more of the title.`);
-  return view('openSession', { sessionId: list[0].id }, `Opened ${quote(list[0].title)}`);
+  const [last] = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); return view('openSession', { sessionId: last.id }, `Opened ${quote(last.title)}${list.length > 1 ? `, the latest of ${list.length} that fit` : ''}`);
 }
 /** The board only watches sessions. Saying so beats drawing a picture of the request. */
 function hands(cmd, ctx) {
@@ -293,11 +299,93 @@ function find(cmd, ctx) {
   // A question about the sessions, such as "find the longest session", is for Claude to work out.
   if (/\b(?:most|least|longest|biggest|busiest|slowest|oldest|\w{3,}est|which|why|how|what|average|total|between|per)\b/i.test(query) || query.split(' ').length > 6) return null;
   const away = ctx.sessions.find((s) => mentions(s.title || '', terms));
-  if (away) throw new Problem(`"${away.title}" is not on the board. Say "add session ${query} back" to put it there.`);
+  if (away) return view('openSession', { sessionId: away.id }, `${quote(away.title)} has no card on the board, so here are its details`);
   if ((go && !/^(?:zoom|go|jump|take me)/i.test(cmd)) || /^(?:(?:go|jump|take me)(?: back| over)? to my|find out) /i.test(cmd)) return null;
   if (elsewhere(cmd, ctx.sources)) return null; // "Find my grades in Helium" is about that app, and Claude can have it read.
   if (/^(?:find|search(?: for)?|look for|where (?:is|are))(?: me)? (?:my|all my|some|any|a|an|the (?:best|latest|newest|next|nearest|closest|cheapest|most)|good|cheap|nearby) /i.test(cmd)) return null; // Something of theirs that is not here: Claude can look in their apps.
-  throw new Problem(`Nothing on the board mentions "${query}"`);
+  throw unsure(`Nothing on the board mentions "${query}"`);
+}
+
+/* ---- Questions about the board: answered in words, with the thing shown ---- */
+const A = { session: 'a session', agent: 'a subagent', visual: 'a drawing', image: 'a picture', video: 'a video', ink: 'a pen mark', arrow: 'an arrow', text: 'text' };
+const brief = (text, most = 60) => { const line = String(text || '').replace(/\s+/g, ' ').trim(); return line.length > most ? `${line.slice(0, most - 1).trim()}…` : line; };
+const titleOf = (i, ctx) => brief(i.type === 'session' ? ctx.sessions.find((s) => s.id === i.sessionId)?.title : i.title || i.text);
+/** "a note, "Call Sam"", "a session, "Fix the parser", working". */
+const what = (i, ctx) => { const title = titleOf(i, ctx); const shape = i.type === 'shape' && { rect: 'a box', ellipse: 'a circle', diamond: 'a diamond' }[i.shape]; return `${shape || A[i.type] || `a ${i.type}`}${title ? `, ${quote(title)}` : ['note', 'text', 'shape'].includes(i.type) ? ' with nothing on it' : ''}${i.type === 'session' ? `, ${stateOf(i, ctx.sessions)}` : ''}`; };
+const tell = (say, ids = []) => view('say', ids.length ? { ids } : {}, say);
+/** "2, a drawing, "Live on Twitch"; 6, a note": a few in full, and more of them by number. */
+const each = (items, ctx) => (items.length < 4 ? items.map((i) => `${i.n}, ${what(i, ctx)}`).join('; ') : listed(items.map((i) => i.n)));
+const SIDE_OF = { left: 'to the left of', right: 'to the right of', above: 'above', below: 'below' };
+/** Where one thing is, from what is nearest to it. */
+function whereabouts(item, ctx) {
+  const frame = seen(ctx.board).find((i) => i.type === 'frame' && i !== item && withContents(ctx.board, [i.id]).includes(item.id)); const a = boxOf(ctx.board, item); let best = null;
+  for (const other of seen(ctx.board)) {
+    if (!other.n || other === item || other === frame || (other.type === 'frame' && !frame) || withContents(ctx.board, [item.id]).includes(other.id)) continue; const b = boxOf(ctx.board, other); const dx = Math.max(b.x - a.x - a.w, a.x - b.x - b.w); const dy = Math.max(b.y - a.y - a.h, a.y - b.y - b.h); if (dx < 0 && dy < 0) continue;
+    const off = Math.hypot(Math.max(0, dx), Math.max(0, dy)); if (!best || off < best.off) best = { off, other, side: dx > dy ? (a.x < b.x ? 'left' : 'right') : a.y < b.y ? 'above' : 'below' };
+  }
+  return [frame && `in frame ${frame.n}`, best && `${SIDE_OF[best.side]} ${best.other.n}`].filter(Boolean).join(', ');
+}
+const THERE = "(?: (?:(?:are|is|do) )?(?:there|(?:i|we) have|have i|got))?(?: (?:right )?(?:here|now|in total|altogether))?(?: on (?:the |my |this )?(?:board|whiteboard|canvas|screen))?";
+const COLOR_SAY = { ink: 'black', cobalt: 'blue', red: 'red', green: 'green', amber: 'amber', paper: 'white' };
+function asking(cmd, ctx) {
+  const all = seen(ctx.board).filter((i) => i.n).sort((a, b) => a.n - b.n); const itemsOf = (ids) => ids.map((id) => ctx.board.items[id]).filter((i) => i?.n); let m;
+  const get = (words, more) => { try { return refs(words, ctx, { names: 'all', loose: true, everything: false, sounds: false, ...more }); } catch (error) { if (error instanceof Problem && error.sure) throw error; return null; } }; const one = (words) => { const found = get(words); return found?.ids.length === 1 ? ctx.board.items[found.ids[0]] : null; };
+  if (/^(?:(?:what|tell me what)(?:'s| is| do (?:i|we) have)?(?: all)?(?: (?:here|there))? on (?:the|my|this) (?:board|whiteboard|canvas|screen)(?: (?:right )?now)?|what do (?:i|we) have here|(?:describe|list) (?:the|my|this) (?:board|whiteboard)|(?:list|name) (?:everything|all (?:the )?(?:things|cards|items))(?: on (?:the|my) board)?)$/i.test(cmd)) {
+    if (!all.length) return tell('The board is empty'); const kinds = new Map(); for (const i of all) { const kind = { session: 'session', agent: 'subagent', visual: 'drawing', image: 'picture' }[i.type] || (i.type === 'text' ? 'text' : i.type); kinds.set(kind, (kinds.get(kind) || 0) + 1); }
+    return tell(`${counted(all.length, 'thing')} on the board: ${listed([...kinds].map(([kind, n]) => counted(n, kind)))}${all.length < 9 ? `. ${all.map((i) => `${i.n} is ${titleOf(i, ctx) ? quote(titleOf(i, ctx)) : what(i, ctx)}`).join(', ')}` : ''}`, all.map((i) => i.id));
+  }
+  if (/^what(?:'s| is| do i have| have i(?: got)?) selected$/i.test(cmd)) { const items = itemsOf(ctx.selection || []); return tell(items.length ? `Selected: ${each(items, ctx)}` : 'Nothing is selected', items.map((i) => i.id)); }
+  // "How many notes are there", "how many cards are next to 3".
+  m = cmd.match(rx(`^(?:how many|(?:what is|what's) the number of|count(?: up)?(?: all)?(?: the| my)?) (.+?)${THERE}$`)); m = m && m[1].replace(/^(?:of )?(?:the|my) /i, '').replace(/ (?:are|is|do)$/i, '');
+  if (m) {
+    const state = m.match(rx(`^(?:(${STATE_WORD}) (?:claude )?sessions|(?:claude )?sessions(?: are| that are)? (${STATE_WORD})|(?:claude )?sessions)$`));
+    if (state && !/\bboard\b/i.test(cmd)) { const want = STATES[(state[1] || state[2] || '').toLowerCase()]; const list = ctx.sessions.filter((s) => !want || s.state === want); const cards = all.filter((i) => i.type === 'session' && list.some((s) => s.id === i.sessionId)); return tell(`${want ? `${counted(list.length, 'session')} ${STATE_SAY[want][list.length === 1 ? 0 : 1]}` : `There ${list.length === 1 ? 'is' : 'are'} ${counted(list.length, 'session')}`}${list.length ? `, ${cards.length ? `${cards.length === list.length ? 'all' : cards.length} with a card on the board` : 'none with a card on the board'}` : ''}`, cards.map((i) => i.id)); }
+    if (/^(?:things|cards|items|stuff|plates)$/i.test(m)) return tell(all.length ? `There ${all.length === 1 ? 'is' : 'are'} ${counted(all.length, 'thing')} on the board` : 'The board is empty', all.map((i) => i.id));
+    let found; try { found = refs(`all ${m.replace(/ (?:are|is) /i, ' that are ')}`, ctx, { loose: 'all', sounds: false }) || described(m.replace(/ (?:are|is) /i, ' '), ctx); } catch (error) { if (!(error instanceof Problem) || !error.sure) return null; return tell(error.message); }
+    if (!found) return null; const drawn = seen(ctx.board).filter((i) => found.ids.includes(i.id)); const plates = itemsOf(found.ids).map((i) => i.n); const name = found.kind || 'thing';
+    return tell(`There ${drawn.length === 1 ? 'is' : 'are'} ${counted(drawn.length, name)}${plates.length && plates.length < 9 ? `: ${listed(plates.sort((a, b) => a - b))}` : ''}`, found.ids);
+  }
+  // "What is next to 3", "what's in the frame", "which notes are below 5", "which one is the newest", "which ones are empty".
+  m = cmd.match(/^(?:what(?:'s| is| are| lies| sits| stands| do i have)|who(?:'s| is)) (.+)$/i); if (m) { const place = m[1].replace(/^(?:right |just |directly )?(?:standing |sitting |lying )?/i, ''); const head = /^(?:to |on |at )?the (?:left|right)(?: side)? of |^(?:left|right|next|beside|near|close|above|over|on top|below|under\w*|beneath|a?round|between|in|inside|within|connected|linked|joined) /i; if (!head.test(place) || /^(?:in|on) (?:the |my )?(?!frame|group|\d|it$|there$)\w+$/i.test(place)) m = null; else m = ['', `everything ${place}`, place]; }
+  const which = !m && cmd.match(rx(`^(?:which|what)(?: (?:one|ones|of (?:them|these|those)|(card|note|session|drawing|chart|frame|box|picture|thing|item)(s)?))?(?: (?:is|are)|'s)? (.+)$`));
+  if (m) { let found; try { found = described(m[1], ctx); } catch (error) { if (!(error instanceof Problem) || !error.sure) return null; return tell(error.message, error.about || []); } if (!found) return null; const items = itemsOf(found.ids); return items.length ? tell(`${items.length < 4 ? each(items, ctx) : `${listed(items.map((i) => i.n))}`}`.replace(/^(\d+), /, '$1 is there: ').replace(/^(\d+) is there: (.+)$/, items.length === 1 ? `It is $1, $2` : '$1, $2'), found.ids) : null; }
+  if (which && !/^(?:do|does|did|was|were|has|have|can|should|will|would)\b/i.test(which[3])) {
+    const kind = which[1]?.toLowerCase(); const rest = which[3].replace(/^(?:the|my) /i, '').replace(/ (?:one|card|thing)$/i, ''); if (/^(?:number|card)\b|^#?\d/.test(rest)) return number(cmd, ctx, one);
+    if (!rx(`^(?:what|which)(?: (?:one|ones|of|${kind || '-'}s?)\\b)?.*\\b(?:is|are|'s)\\b|^which `).test(cmd)) return null; const several = which[2] || /\bones\b| are /i.test(cmd) || (/^what(?:'s| is) (?:on|at|in|along) /i.test(cmd));
+    const phrases = several ? [`all ${rest} ${kind ? plural(kind) : 'ones'}`, `all ${kind ? plural(kind) : 'things'} ${rest}`] : [`the ${rest} ${kind || 'one'}`, `the ${kind || 'one'} ${rest}`, ...(kind ? [] : [`the ${rest}`])];
+    for (const phrase of phrases) {
+      let found; try { found = described(phrase, ctx) || refs(phrase, ctx, { everything: false, sounds: false }); } catch (error) { if (!(error instanceof Problem)) throw error; if (error.sure) return tell(error.message, error.about || []); const close = (error.message.match(/: ([\d, and]+)\./)?.[1].match(/\d+/g) || []).map(Number); const items = all.filter((i) => close.includes(i.n)); if (!items.length || items.length > 8) return null; return tell(`It is close between ${listed(items.map((i) => i.n))}`, items.map((i) => i.id)); }
+      const items = found ? itemsOf(found.ids) : []; if (!items.length) continue; const as = rest.toLowerCase(); const adjective = /^(?:\w+est|last|latest|top|bottom|left|right|middle|only)\b/.test(as);
+      return tell(several || items.length > 1 ? `${each(items, ctx)}` : `${items[0].n} is ${adjective ? `the ${as}` : as}: ${what(items[0], ctx)}`, found.ids);
+    }
+  }
+  return number(cmd, ctx, one);
+}
+/** "What is 4", "where is twitch", "what does 6 say", "what colour is 7", "is 3 connected to 5", "is there a note about milk", "which number is the calendar". */
+function number(cmd, ctx, one) {
+  let m = cmd.match(rx(`^(?:what(?:'s| is| are)|which (?:one )?is|what kind of thing is) ((?:(?:number|card|note|session|drawing|chart|frame|box|item|plate) )?#?${NUMBER}|this|that|it|(?:this|that) (?:one|thing|card|note|box|drawing))$`)); let item = m && one(m[1]);
+  if (item) return tell(`${item.n || 'That'} is ${what(item, ctx)}${item.type === 'frame' ? `, with ${counted(withContents(ctx.board, [item.id]).length - 1, 'thing')} in it` : ''}`, [item.id]);
+  m = cmd.match(/^(?:where(?:'s| is| are| did| has)?|do you (?:know|see) where) (.+?)(?: (?:is|are|go|gone|went|now|on the board))*$/i); const found = m && !/^(?:everything|all|my (?:stuff|things|cards|board))$/i.test(m[1]) ? m[1] : null; item = found && one(found);
+  if (item?.n) { const near = whereabouts(item, ctx); return view('zoomTo', { ids: [item.id] }, `${titleOf(item, ctx) ? `${quote(titleOf(item, ctx))} is ${item.n}` : `${item.n} is here`}${near ? `, ${near}` : ''}`); }
+  m = cmd.match(/^(?:what|which)(?: is the)? number (?:is|does|has|of|for) (.+?)(?: have)?$/i); item = m && one(m[1]); if (item?.n) return tell(`${titleOf(item, ctx) ? quote(titleOf(item, ctx)) : 'It'} is number ${item.n}`, [item.id]);
+  m = cmd.match(/^(?:what does (.+?) say|what(?:'s| is) (?:written |the text )?(?:on|in) ((?:note|text|box) #?\d+|#?\d+)|read(?: me)?(?: out)? (.+))$/i); item = m && one(m[1] || m[2] || m[3]); if (item && ['note', 'text', 'shape'].includes(item.type)) return tell(item.text ? `${item.n} says ${quote(brief(item.text, 400))}` : `Nothing is written on ${item.n}`, [item.id]);
+  m = cmd.match(/^(?:what|which) colou?r (?:is|does) (.+?)(?: have)?$/i); item = m && one(m[1]); if (item && COLOR_SAY[item.color]) return tell(`${item.n} is ${COLOR_SAY[item.color]}`, [item.id]);
+  m = cmd.match(rx(`^is (.+?) (${COLOR})$`)); item = m && one(m[1]); if (item && COLOR_SAY[item.color]) { const { token } = colorOf(m[2]); return tell(token === item.color ? `Yes, ${item.n} is ${COLOR_SAY[token]}` : `No, ${item.n} is ${COLOR_SAY[item.color]}`, [item.id]); }
+  m = cmd.match(/^(?:how (?:big|large|wide|tall|high) is|what(?:'s| is) the (?:size|width|height) of) (.+)$/i); item = m && one(m[1]); if (item) { const b = boxOf(ctx.board, item); return tell(`${item.n || 'It'} is ${Math.round(b.w)} wide and ${Math.round(b.h)} high`, [item.id]); }
+  m = cmd.match(/^(?:is|are) (.+?) (?:(?:connected|linked|joined) (?:to|with)|(bigger|larger|smaller|wider|taller|higher|narrower|shorter) than) (.+)$/i) || cmd.match(/^(?:is|are) (.+?) and (.+?) (?:connected|linked|joined)$/i);
+  if (m) {
+    const [a, b] = [one(m[1]), one(m[3] || m[2])]; if (!a?.n || !b?.n) return null; const word = m[3] && m[2]?.toLowerCase(); const ids = [a.id, b.id];
+    if (word) { const size = (i) => { const x = boxOf(ctx.board, i); return /wid|narr/.test(word) ? x.w : /tall|high|short/.test(word) ? x.h : x.w * x.h; }; const less = /small|narr|short/.test(word); const yes = less ? size(a) < size(b) : size(a) > size(b); return tell(size(a) === size(b) ? `${a.n} and ${b.n} are the same` : yes ? `Yes, ${a.n} is ${word} than ${b.n}` : `No, ${b.n} is ${word} than ${a.n}`, ids); }
+    const joined = seen(ctx.board).some((i) => i.type === 'arrow' && ids.includes(i.from.id) && ids.includes(i.to.id)); return tell(joined ? `Yes, ${a.n} and ${b.n} are connected` : `No, ${a.n} and ${b.n} are not connected`, ids);
+  }
+  m = cmd.match(/^(?:is there|are there|do i have|have i got|do we have)(?: already)? (?:an?|any|some)?\s*(notes?|cards?|drawings?|charts?|frames?|box(?:es)?|pictures?|sessions?|things?|ones?)?(?: (?:called|named|about|for|with|that says?|saying|on))? ?(.*?)( on (?:the|my|this) board| here)?$/i);
+  if (m && (m[1] || m[3])) {
+    const kind = (m[1] || '').toLowerCase(); const about = m[2].trim(); let ids = []; const those = kind && !/^(?:things?|ones?|cards?)$/.test(kind) ? (() => { try { return refs(`all ${/s$/.test(kind) ? kind : plural(kind)}`, ctx, { loose: 'all' })?.ids || []; } catch (error) { if (error instanceof Problem) return []; throw error; } })() : null;
+    if (!about && !those) return null; ids = about ? [...new Set([...named(about, ctx).map((i) => i.id), ...seen(ctx.board).filter((i) => mentions(wordsOfItem(i, ctx.sessions), keywords(about))).map((i) => i.id)])].filter((id) => !those || those.includes(id)) : those; const items = ids.map((id) => ctx.board.items[id]).filter((i) => i.n);
+    if (items.length) return tell(`Yes: ${each(items, ctx)}`, ids); if (!m[3] && about) return null; // it may be somewhere else than on the board
+    return tell(`No, there is nothing like that on the board`);
+  }
+  return null;
 }
 
 /** "Show the usage" when a drawing here is called that. "Show my unread email from today" asks for something newer, so every word has to be in its name. */
@@ -305,4 +393,4 @@ function shown(text, ctx) {
   const ids = named(text, ctx).filter((i) => ['visual', 'image', 'frame'].includes(i.type)).map((i) => i.id); return ids.length ? { ids } : null;
 }
 
-export const looking = { free: [saveScene, editScene], first: [simple, live, goScene, byState, swarm, select, hands, fill, details, edit], last: [find] };
+export const looking = { free: [saveScene, editScene], first: [simple, live, goScene, byState, asking, swarm, select, hands, fill, details, edit], last: [find] };

@@ -61,7 +61,7 @@ export function renderApps(panel, { client, run }) {
     closedPart.hidden = !out.length;
     closed.replaceChildren(...out.map((s) => make('li', { className: 'app-row' }, make('div', { className: 'app-words' }, make('h4', {}, s.name), make('p', {}, upper(s.about))), link('Sign in', CONNECT, `Sign in to ${s.name}`))));
     again.disabled = checking;
-    checked.textContent = !claude ? 'Claude Code is not installed, so only this Mac can be read.' : checking ? 'Asking Claude which apps you have connected' : checkedAt ? `Checked ${new Date(checkedAt).toDateString() === new Date().toDateString() ? `at ${clock.format(checkedAt)}` : `on ${day.format(checkedAt)}`}` : 'Not checked yet';
+    checked.textContent = !claude ? 'Claude is not on this Mac yet, so only this Mac can be read. Open Settings and press Install Claude.' : checking ? 'Asking Claude which apps you have connected' : checkedAt ? `Checked ${new Date(checkedAt).toDateString() === new Date().toDateString() ? `at ${clock.format(checkedAt)}` : `on ${day.format(checkedAt)}`}` : 'Not checked yet';
     if (held) panel.querySelector(`[data-app="${CSS.escape(held)}"]`)?.focus({ preventScroll: true });
   }
   const close = button('Close', 'x', () => close.dispatchEvent(new CustomEvent('panel-close', { bubbles: true })));

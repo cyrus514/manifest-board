@@ -2,6 +2,7 @@
 import { DEFAULT_SIZE, findSpace } from '../shared/ops.js';
 import { attr, button, h, keyed, put, show } from './dom.js';
 import { STATES, STATE_ORDER, agoShort, count, number, plural, title } from './format.js';
+import { opener } from './open.js';
 import { cells, occupant, occupy, panelHead, skeleton } from './panel.js';
 
 const WEEK = 7 * 86_400_000;
@@ -26,8 +27,10 @@ export function createSessionList({ client, clock, near, onStatus }) {
     view.clear = button('Show all sessions', { className: 'btn departures-more', onClick: () => { view.query = ''; view.input.value = ''; view.state = 'all'; view.states.set('all'); render(view); view.input.focus(); } });
     view.reload = button('Try again', { iconName: 'refresh-cw', className: 'btn departures-more', onClick: () => location.reload() });
     view.empty = h('div', { class: 'departures-empty' }, view.emptyText, view.clear, view.reload);
+    view.begin = opener({ client, name: 'Start a session', spare: true, done: 'Claude is in the Terminal window that just opened. Type there what you want, and the session shows up here.' });
+    view.begin.set({ command: 'claude', hint: 'A Terminal window opens with Claude in it, and the session shows up here.' });
     view.loading = skeleton(8);
-    view.board.append(view.columns, view.groups, view.older_, view.empty, view.loading);
+    view.board.append(view.columns, view.groups, view.older_, view.empty, view.begin.node, view.loading);
     view.root = h('div', { class: 'session-list' }, head.node,
       h('div', { class: 'list-controls' }, h('label', { class: 'field' }, h('span', { text: 'Find a session' }), view.input), view.states.node, view.found),
       view.board);
@@ -98,7 +101,8 @@ export function createSessionList({ client, clock, near, onStatus }) {
     show(view.loading, !client.ready && !problem);
     const nothing = !shown.length && !old.length && (client.ready || Boolean(problem));
     show(view.empty, nothing); show(view.reload, !client.ready); show(view.clear, client.ready && client.sessions.length > 0);
-    put(view.emptyText, !client.ready ? problem || '' : !client.sessions.length ? 'No Claude sessions on this Mac yet. Start one by typing claude in a terminal, and it shows up here.' : query ? `No session matches "${view.query.trim()}".` : `No sessions are ${(STATES[view.state] || 'here').toLowerCase()} right now.`);
+    put(view.emptyText, !client.ready ? problem || '' : !client.sessions.length ? 'There are no Claude sessions on this Mac yet.' : query ? `No session matches "${view.query.trim()}".` : `No sessions are ${(STATES[view.state] || 'here').toLowerCase()} right now.`);
+    show(view.begin.node, client.ready); attr(view.begin.go, 'class', `btn detail-copy${client.sessions.length ? '' : ' btn--primary'}`);
     put(view.found, client.ready ? count(shown.length, 'session') : '');
   }
 

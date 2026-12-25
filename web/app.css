@@ -90,8 +90,8 @@ body { font-size: var(--text-sm); line-height: 1.45; font-variant-numeric: tabul
 @media (max-width: 102.4rem) {
   .top { grid-template-columns: auto minmax(0, 1fr) auto; } .tools { justify-self: center; }
   .tool { min-width: 48px; padding-inline: 6px; }
-  .tally-button.is-idle, #open-scenes span, #toggle-theme span { display: none; }
-  #open-scenes, #toggle-theme { width: 40px; padding: 0; justify-content: center; }
+  .tally-button.is-idle, #open-scenes span, #open-settings span, #toggle-theme span { display: none; }
+  #open-scenes, #open-settings, #toggle-theme { width: 40px; padding: 0; justify-content: center; }
 }
 @media (max-width: 83rem) { .act span { display: none; } .act { width: 40px; padding: 0; justify-content: center; } .tally-button:not(.is-waiting):disabled { display: none; } }
 @media (max-width: 70rem) {
@@ -100,4 +100,4 @@ body { font-size: var(--text-sm); line-height: 1.45; font-variant-numeric: tabul
   .panel { left: var(--edge-gap); width: auto; }
   .stage.has-panel .command { right: 84px; }
 }
-@media (max-width: 40rem) { .wordmark { display: none; } .title { padding-left: var(--space-xs); } .command { left: var(--edge-gap); right: var(--edge-gap); } .stage.has-panel .command { right: var(--edge-gap); } .zoom { bottom: 136px; } }
+@media (max-width: 40rem) { .wordmark { display: none; } .title { padding-left: var(--space-xs); } .title:not(:has(:enabled)) { display: none; } .actions { grid-column: -2; } .command { left: var(--edge-gap); right: var(--edge-gap); } .stage.has-panel .command { right: var(--edge-gap); } .zoom { bottom: 136px; } }

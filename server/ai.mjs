@@ -7,10 +7,13 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isBlank, isDrawn, isOutside, newId, SHAPES } from '../web/js/shared/ops.js';
+import { arrange, moveBy, spread } from '../web/js/command/layout.js';
+import { parseAll, touched as aboutOf } from '../web/js/command/parse.js';
 import { addressOf, videoAt } from '../web/js/command/video.js';
+import { fitted, place as placeAt, resize as resizeTo, shiftOps, sideIn, sizable, sizeTo, withContents } from '../web/js/shared/place.js';
 import { jsonIn, LOCAL } from './feeds.mjs';
 import { appIn } from './screen.mjs';
-import { boardAsSeen, buildMessage, goneWished, handles, mentioned, pointsBack, spelled, SYSTEM, wishOf } from './prompt.mjs';
+import { aboutBoard, ACT, boardAsSeen, buildAct, buildMessage, goneWished, handles, mentioned, pointsBack, spelled, SYSTEM, wishOf } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
 const FAST = 'claude-haiku-5-5';
@@ -20,6 +23,8 @@ export const MODELS = [{ id: 'claude-haiku-5-5', label: 'Fast' }, { id: 'claude-
 const DEFAULT_MODEL = 'claude-sonnet-5-5';
 // Measured on one wish: 7.6 s to the first line and 12.7 s in all, against 3.6 s and 7.8 s when it thinks briefly. A mistake that costs is repaired afterwards.
 const THINKING = { [FAST]: NO_THINKING, [DEFAULT_MODEL]: { CLAUDE_CODE_EFFORT_LEVEL: 'low' } };
+// Moving, sizing and naming what is there: a short instruction and the quickest answer, whatever model draws.
+const QUICK = FAST;
 const AT_ONCE = 3;
 const TIMEOUT_MS = 5 * 60_000;
 const KEEP_MS = 10 * 60_000;
@@ -37,8 +42,8 @@ const AHEAD_MOST_MS = 30 * 60_000;    // how long a claude started ahead may wai
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
 
-const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'edit', 'remove', 'swarm'];
-const NO_BODY = new Set(['drawing', 'video', 'move', 'remove', 'swarm']);
+const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'resize', 'edit', 'remove', 'do', 'draw', 'swarm'];
+const NO_BODY = new Set(['drawing', 'video', 'move', 'resize', 'remove', 'draw', 'swarm']);
 const OPEN = new RegExp(`<(${TAGS.join('|')})(?=[\\s/>])`, 'i');
 const CLOSE = new RegExp(`</(?:${TAGS.join('|')})?\\s*>`, 'i');
 const HTML_START = /<(?:!doctype|html|style|svg|div|section|main|article|table|script)\b/i;
@@ -202,6 +207,19 @@ const list = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -
 const overlap = (a, b, gap = 0) => a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
 const copyOf = (board) => ({ ...board, order: [...board.order], items: Object.fromEntries(Object.entries(board.items).map(([id, item]) => [id, { ...item }])) });
 
+/* ---- Words of a tag that mean a place or a size ---- */
+const RELS = ['beside', 'touch', 'in', 'over', 'around', 'between', 'opposite', 'level', 'away', 'closer', 'free'];
+const REL_WORDS = { next: 'beside', 'next to': 'beside', near: 'beside', by: 'beside', at: 'touch', to: 'touch', edge: 'touch', border: 'touch', against: 'touch', flush: 'touch', on: 'over', onto: 'over', 'on top': 'over', inside: 'in', into: 'in', within: 'in', fit: 'in', aligned: 'level', align: 'level', across: 'opposite', apart: 'away', empty: 'free', space: 'free' };
+const LAID = { row: 'row', line: 'row', column: 'column', stack: 'column', grid: 'grid', circle: 'circle', ring: 'circle', spread: 'spread', evenly: 'spread' };
+const ratio = (value) => { const text = String(value ?? '').trim().toLowerCase(); const n = { half: 0.5, double: 2, twice: 2, third: 1 / 3, quarter: 0.25 }[text] ?? parseFloat(text) / (/%|percent/.test(text) ? 100 : 1); return n > 0 && n <= 20 ? n : null; };
+/** What a plain command may do when Claude gives it: only what somebody could do by hand on the board itself. */
+const PLAIN_KEYS = new Set(['x', 'y', 'w', 'h', 'color', 'size', 'style', 'shape', 'title', 'text', 'label', 'from', 'to']);
+/** Changes of the view, for the page that asked. Nothing here opens an app, a session or an address, or starts reading anything. */
+const VIEWS = new Set(['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'zoomTo', 'scene', 'pan', 'select', 'theme', 'close', 'state']);
+const SIDE_WORDS = { left: /\bleft\b/i, right: /\bright\b/i, top: /\b(?:top|above|over)\b/i, bottom: /\b(?:bottom|below|under(?:neath)?|beneath)\b/i };
+/** What makes a thing this thing, whatever its place, size and name: a copy has the same. */
+const core = (item) => JSON.stringify(Object.entries(item).filter(([key]) => !['id', 'n', 'x', 'y', 'w', 'h', 'by', 'at', 'createdAt', 'title', 'points'].includes(key)).sort(([a], [b]) => (a < b ? -1 : 1)));
+
 // How the board sets handwriting (web/board.css): letter size, line height, and how much of a shape's box its words may use.
 const HAND = { note: [19.2, 1.32], shape: [19.2, 1.32], s: [19.2, 1.32], m: [27.6, 1.3], l: [43.2, 1.2], xl: [69.7, 1.12] };
 const ROOM = { rect: { across: 1, down: 1 }, ellipse: { across: 0.72, down: 0.72 }, diamond: { across: 0.5, down: 0.5 } };
@@ -239,7 +257,7 @@ const listens = (html) => new Map(html.split(/<\/script\s*>/i).flatMap((part) =>
  * `mend` is for repairing what an earlier answer drew: { of: Map(item id -> the visualId it had), undo }. It touches nothing else, and what it does joins
  * the undo step of that answer, whose lists the store still holds: one Undo takes off the drawing, never only its repair.
  */
-export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null }) {
+export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null, selection = [], lately = [], cards = [], quick = false }) {
   const live = typeof store.record === 'function';
   const shadow = live ? null : copyOf(store.board);
   const board = () => shadow || store.board;
@@ -250,14 +268,18 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const touched = []; const missing = new Set(); const refused = new Set(); const lost = new Set();
   const problems = new Set();     // sentences, or functions that give one: a number in it is read at the end, when it has settled
   const waiting = [];             // arrows whose ends have not been drawn yet
-  let origin = null; let beside = null; let slot = null;
+  let origin = null; let block = null; let slot = null;
   const asked = [];               // what this answer wants from other apps
   const without = new Set();      // the names of those that could not be had, which has been said
   const allowed = mayRemove(prompt);
   const wish = mend ? null : wishOf(prompt); const only = wish === 'change'; // nothing new then, whatever the answer holds
   const unasked = []; const held = [];      // new things that were left out, and the feeds that came with them
   let replacing = false; let firstRev = null; // when its first piece came on the board
-  const did = { Removed: new Map(), Moved: new Map(), Changed: new Map(), Connected: new Map(), Drew: new Map() };
+  const did = { Removed: new Map(), Moved: new Map(), Resized: new Map(), Changed: new Map(), Connected: new Map(), Drew: new Map() };
+  let undone = false;
+  const told = []; const same = new Set();  // the board's own words for what was done, each with what it is about, and for what was so already
+  const stood = []; const shown = [];       // where things were put, and what the page that asked should show
+  let back = 0; let tried = 0; let wider = false; // changes it took back, tags that were read, and whether it takes a drawing after all
   // Numbers are read once, before anything changes, because that is what the answer was written against.
   const numbers = handles(seen).byHandle; const start = copyOf(seen).items;
 
@@ -309,6 +331,17 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     return findSpace(from, w, h, point, reserved());
   }
 
+  const isPlaced = (attrs) => attrs.beside !== undefined && (attrs.side !== undefined || attrs.rel !== undefined);
+  /** Where something new goes when its place was named: "at the right edge of 3". Tried on a copy, so the place shows before the thing is there. */
+  function spotFor({ w, h }, attrs) {
+    const want = isPlaced(attrs) && wantOf(attrs, []); if (!want?.to) return null;
+    const box = Array.isArray(want.to) || !board().items[want.to] ? boundsOf(board(), Array.isArray(want.to) ? want.to : undefined) : boxOf(board(), board().items[want.to]);
+    const trial = copyOf(board()); const id = newId(); applyOps(trial, [{ op: 'add', item: { id, type: 'shape', shape: 'rect', text: '', x: box.x + box.w + GAP, y: box.y, w, h } }]);
+    const { ops = [] } = placeAt(trial, [id], want, { viewport }); const at = { ...trial.items[id], ...ops.find((o) => o.id === id && o.patch?.x !== undefined)?.patch }; return { x: at.x, y: at.y };
+  }
+  /** The same once it is there: then the others make room. */
+  function seat(id, attrs) { const want = isPlaced(attrs) && wantOf(attrs, [id]); if (want?.to) { const { ops } = placeAt(board(), [id], want, { viewport }); if (ops?.length) commit(ops); } }
+
   const visualSize = (attrs, fallback) => ({
     w: Math.round(within(numberOr(attrs.w ?? attrs.width, fallback.w), 280, 1600)),
     h: Math.round(within(numberOr(attrs.h ?? attrs.height, fallback.h - VISUAL_HEAD), 160, 1200)) + VISUAL_HEAD,
@@ -323,12 +356,12 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const size = slot && !slot.replace ? { w: slot.w, h: slot.h } : visualSize(attrs, DEFAULT_SIZE.visual);
     const nextTo = slot && slot.at ? slot.at : attrs.beside !== undefined ? besideOf(attrs) : null;
     const fixed = attrs.at === 'board' && attrs.x !== undefined ? { x: numberOr(attrs.x, 0), y: numberOr(attrs.y, 0) } : origin && attrs.x !== undefined ? { x: origin.x + numberOr(attrs.x, 0), y: origin.y + numberOr(attrs.y, 0) } : null;
-    slot = { ...size, ...(fixed || space(size.w, size.h, nextTo || near())), grouped: Boolean(origin && attrs.x !== undefined && attrs.at !== 'board') };
+    slot = { ...size, ...(fixed || spotFor(size, attrs) || space(size.w, size.h, nextTo || near())), grouped: Boolean(origin && attrs.x !== undefined && attrs.at !== 'board') };
     onPlace(slot);
   }
   /** A repair is always of the drawing that needs it, whatever number the answer gives. */
   const aimed = (attrs) => { if (!mend) return attrs; const id = numbers.get(String(attrs.replace ?? '').trim().replace(/^#/, '')); return { ...attrs, replace: handles(seen).byId.get(mend.of.has(id) ? id : [...mend.of.keys()][0]) }; };
-  const besideOf = (attrs) => { const item = onBoard(attrs.beside); return item ? { beside: boxOf(board(), item) } : null; };
+  const besideOf = (attrs) => { const item = its(attrs.beside); return item ? { beside: boxOf(board(), item) } : null; };
 
   /** Words typed into a drawing that looks things up on the web go out, so it is kept apart from everything private. */
   const apart = (wants) => (asksOut(wants) ? wants.filter(isOutside) : wants);
@@ -371,7 +404,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       return;
     }
     const id = add({ type: 'visual', visualId, title: attrs.title || prompt.slice(0, 60), prompt, live: isLive, ...(named.length ? { feeds: named } : {}), x: place.x, y: place.y, w: place.w, h: place.h });
-    warn(id);
+    warn(id); seat(id, attrs);
     if (attrs.id) names.set(attrs.id, id);
     if (place.grouped) group.push(id);
   }
@@ -399,7 +432,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   /** Where a new native item goes: beside a plate, at exact board coordinates, or in the drawing's own coordinates. */
   function placed(attrs, size) {
     const w = Math.round(within(numberOr(attrs.w ?? attrs.width, size.w), 40, 4000)); const h = Math.round(within(numberOr(attrs.h ?? attrs.height, size.h), 24, 4000));
-    if (attrs.beside !== undefined) { const at = besideOf(attrs); if (at) return { box: { w, h, ...space(w, h, at) } }; }
+    if (attrs.beside !== undefined) { const at = besideOf(attrs); if (at) return { box: { w, h, ...(spotFor({ w, h }, attrs) || space(w, h, at)) } }; }
     if (attrs.at === 'board') return { box: { w, h, x: numberOr(attrs.x, 0), y: numberOr(attrs.y, 0) } };
     const x = numberOr(attrs.x, 0); const y = numberOr(attrs.y, 0);
     // No size was announced: guess one from this first item, and settle the whole group at the end.
@@ -409,7 +442,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   function native(attrs, item, size) {
     const { box, grouped } = placed(attrs, size);
     if (item.text) box.h = Math.max(box.h, heightFor(item, box.w));
-    const id = add({ ...item, ...box });
+    const id = add({ ...item, ...box }); seat(id, attrs);
     if (attrs.id) names.set(attrs.id, id);
     if (grouped) group.push(id);
     connect();
@@ -430,11 +463,41 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     }
   }
 
+  /* ---- Moving, sizing, and the board's own commands ---- */
+  const refs = (value) => String(value ?? '').split(/[\s,;]+/).filter((word) => word && !/^(?:and|&)$/i.test(word));
+  const its = (key) => (names.has(key) ? board().items[names.get(key)] : onBoard(key));
+  const there = (ids) => ids.filter((id) => board().items[id]);
+  /** Everything a tag is about: "7", "6,7", "all", or something this same answer drew. */
+  function several(attrs) {
+    const keys = refs(attrs.item ?? attrs.items ?? attrs.id); const not = new Set(refs(attrs.keep ?? attrs.except).map(its).filter(Boolean).map((i) => i.id));
+    const found = /^(?:all|everything|\*)$/i.test(keys[0]) ? there(board().order).map((id) => board().items[id]).filter((i) => i.n) : keys.map(its).filter(Boolean);
+    return [...new Set(found.map((i) => i.id))].filter((id) => !not.has(id));
+  }
+  /** What a place is named by: an id, several, the view or the board. Undefined when none of it is here. */
+  function whereTo(value) {
+    const text = String(value ?? '').trim(); if (/\b(?:view|screen|window)\b/i.test(text)) return 'view'; if (/\bboard\b/i.test(text)) return 'board';
+    const ids = refs(text).map(its).filter(Boolean).map((i) => i.id); return ids.length > 1 ? ids : ids[0];
+  }
+  /** `about` is what it is for: something new has a name of its own by now, which is nowhere on the board. */
+  function wantOf(attrs, about = several(attrs)) {
+    const word = String(attrs.rel ?? '').toLowerCase().trim(); const rel = pick(word, RELS, REL_WORDS); let as = LAID[String(attrs.as ?? '').toLowerCase().trim()]; const gap = parseFloat(attrs.gap);
+    const side = attrs.side ?? (rel || !word ? null : word); const way = sideIn(side); let to = whereTo(attrs.to ?? attrs.beside); let how = rel || (as === 'circle' ? 'around' : 'beside');
+    // "Off to the side" is past everything there, and "in the corner of 3" is within it, unless it would cover most of 3.
+    if (as === 'spread' && to === 'board' && way) as = /left|right/.test(way) ? 'column' : 'row'; // the board has no end to spread along
+    if (how === 'away' && way && (!to || to === 'view' || to === 'board')) { how = 'touch'; to ||= 'board'; }
+    const [it, on] = [about, [to].flat()].map((ids) => (ids.length === 1 ? board().items[ids[0]] : null)); if (how === 'touch' && (way === 'corner' || way?.includes('-')) && it?.w && on?.w && (on.type === 'frame' || it.w * it.h < (on.w * on.h) / 2)) how = 'in';
+    return { rel: how, to, side, align: pick(attrs.align, ['start', 'middle', 'end'], { center: 'middle', centre: 'middle', top: 'start', left: 'start', bottom: 'end', right: 'end' }) || null, ...(Number.isFinite(gap) && { gap: within(gap, 0, 2000) }), ...(as && { as }) };
+  }
+  /** Makes what was worked out so. Something that is so already is no mistake, and is said. */
+  function make(result, ids, how) {
+    if (result.problem) { problems.add(ended(upperFirst(result.problem))); return; }
+    if (!result.ops.length) { if (result.say) same.add(ended(upperFirst(result.say))); return; }
+    commit(result.ops); ids.forEach((id) => touch(id, how)); if (result.say) told.push({ say: ended(result.say), ids });
+    if (how === 'Moved') stood.push(result.against);
+  }
   /** "Move these next to 3": they land together, in a tidy block, on free space. */
-  function flushMoves() {
-    if (!beside) return;
-    const { target, ids } = beside; beside = null;
-    const items = ids.map((id) => board().items[id]).filter(Boolean);
+  function asBlock(target, ids) {
+    const items = there(ids).map((id) => board().items[id]);
     if (!items.length || !board().items[target]) return;
     const anchor = boxOf(board(), board().items[target]);
     const w = Math.max(...items.map((i) => i.w)); const h = Math.max(...items.map((i) => i.h));
@@ -445,27 +508,103 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     commit(items.map((item, i) => ({ op: 'update', id: item.id, patch: { x: at.x + (i % across) * (w + GAP), y: at.y + Math.floor(i / across) * (h + GAP) } })));
     items.forEach((i) => touch(i.id, 'Moved'));
   }
+  /** Things that go somewhere together may come one tag at a time, so they are kept until the next tag is about something else. */
+  function flushMoves() { if (!block) return; const { ids, run } = block; block = null; run([...new Set(ids)]); }
+  function together(key, ids, run) { if (block && block.key !== key) flushMoves(); block ||= { key, ids: [], run }; block.ids.push(...ids); }
 
+  /** From left to right, or from the top down when that is how they stand: "swap them and push both against 3" keeps them swapped. */
+  function inOrder(ids) {
+    const all = boundsOf(board(), ids); const [k, size] = all && all.w < all.h ? ['y', 'h'] : ['x', 'w']; const middle = (id) => { const b = boxOf(board(), board().items[id]); return b[k] + b[size] / 2; };
+    return [...ids].sort((a, b) => middle(a) - middle(b));
+  }
   function move(attrs) {
-    const item = onBoard(attrs.item ?? attrs.id);
-    if (!item) return;
-    if (item.type === 'arrow') return;
-    if (attrs.beside !== undefined) {
-      const target = onBoard(attrs.beside);
-      if (!target || target.id === item.id) return;
-      if (beside && beside.target !== target.id) flushMoves();
-      beside = beside || { target: target.id, ids: [] };
-      beside.ids.push(item.id);
+    const ids = several(attrs).filter((id) => board().items[id].type !== 'arrow'); if (!ids.length) return;
+    const to = attrs.to ?? attrs.beside; const plainly = attrs.to === undefined && !['rel', 'side', 'as', 'gap', 'align'].some((key) => attrs[key] !== undefined);
+    if (attrs.by !== undefined) {
+      const [dx, dy = 0] = String(attrs.by).split(/[\s,]+/).map(parseFloat); if (!Number.isFinite(dx) || !Number.isFinite(dy) || !(dx || dy)) return;
+      flushMoves(); const far = Math.abs(dx) >= Math.abs(dy) ? [dx, 'right', 'left'] : [dy, 'down', 'up']; const cap = (v) => within(v, -20000, 20000);
+      make({ ...moveBy(board(), ids, cap(dx), cap(dy)), say: `Moved ${ids.length > 1 ? `${ids.length} items` : board().items[ids[0]].n ?? 'it'} ${Math.round(Math.abs(far[0]))} ${far[0] > 0 ? far[1] : far[2]}`, against: null }, ids, 'Moved'); return;
+    }
+    if (attrs.beside !== undefined && plainly) {
+      const target = its(attrs.beside); const rest = ids.filter((id) => id !== target?.id); if (target && rest.length) together(`beside ${target.id}`, rest, (all) => asBlock(target.id, all));
       return;
     }
-    const x = numberOr(attrs.x, item.x); const y = numberOr(attrs.y, item.y);
-    if (x === item.x && y === item.y) return;
-    commit([{ op: 'update', id: item.id, patch: { x, y } }]); touch(item.id, 'Moved');
+    if (plainly) {
+      flushMoves(); const [first] = ids; const item = board().items[first]; const dx = numberOr(attrs.x, item.x) - item.x; const dy = numberOr(attrs.y, item.y) - item.y;
+      // What stands in a frame goes along with it.
+      if (dx || dy) make({ ops: shiftOps(board(), new Map(withContents(board(), ids).map((id) => [id, [dx, dy]]))), against: null }, ids, 'Moved'); return;
+    }
+    const want = wantOf(attrs); if (to !== undefined && !want.to) return; // it is not here, which has been noted
+    const go = (all) => {
+      const { as } = want; const list = as && LAID[String(attrs.as).toLowerCase()] !== 'spread' ? there(all) : inOrder(there(all));
+      if (as && !want.to && want.rel === 'beside') { const laid = list.length > 1 && (as === 'spread' ? spread(board(), list) : arrange(board(), list, as)); if (laid) make({ ...laid, say: `Put ${list.length} items in a ${as}`.replace('in a spread', 'evenly apart'), against: null }, list, 'Moved'); return; }
+      make(placeAt(board(), list, want, { viewport }), list.filter((id) => ![want.to].flat().includes(id)), 'Moved');
+    };
+    if (want.as || want.rel === 'around') { const { item, items, id, ...rest } = attrs; together(JSON.stringify(rest), ids, go); } else { flushMoves(); go(ids); }
   }
 
-  function edit(attrs, body) {
-    const item = onBoard(attrs.item ?? attrs.id);
-    if (!item) return;
+  function resize(attrs) {
+    const ids = several(attrs); if (!ids.length) return; const dim = /^h|tall|high/i.test(attrs.dim ?? '') ? 'h' : /^w/i.test(attrs.dim ?? '') ? 'w' : null;
+    for (const key of ['fill', 'fit', 'reach', 'like']) if (attrs[key] !== undefined) {
+      const to = whereTo(attrs[key]); if (!to) return; const gap = parseFloat(attrs.gap);
+      make(resizeTo(board(), ids, { [key]: to === 'board' ? 'view' : to, ...(key === 'like' && { share: ratio(attrs.share ?? attrs.times) ?? 1, dim }), side: attrs.side ?? null, ...(Number.isFinite(gap) && { gap }) }, { viewport }), ids.filter((id) => ![to].flat().includes(id)), 'Resized'); return;
+    }
+    const by = ratio(attrs.times ?? attrs.share); const [w, h] = ['w', 'h'].map((key) => parseFloat(attrs[key])); if (!by && !(w > 0) && !(h > 0)) return;
+    const items = sizable(board(), ids); const before = new Map(items.map((i) => [i.id, { w: i.w, h: i.h }]));
+    const sizes = new Map(items.map((i) => { const both = !dim || i.type === 'image' || i.type === 'video'; return [i.id, fitted(board(), i, by ? { ...((both || dim === 'w') && { w: i.w * by }), ...((both || dim === 'h') && { h: i.h * by }) } : { ...(w > 0 && { w }), ...(h > 0 && { h }) })]; }));
+    // Text is as large as its letters.
+    const LETTERS = ['s', 'm', 'l', 'xl']; const letters = by && !dim ? items.filter((i) => i.type === 'text').map((i) => ({ op: 'update', id: i.id, patch: { size: LETTERS[within(LETTERS.indexOf(i.size || 'm') + (by < 1 ? -1 : 1), 0, 3)] } })) : [];
+    const { ops } = sizeTo(board(), sizes); const name = items.length > 1 ? `${items.length} items` : `${items[0]?.n ?? 'it'}`; const grew = [...sizes].some(([id, size]) => (size.w ?? 0) > before.get(id).w || (size.h ?? 0) > before.get(id).h);
+    make({ ops: [...letters, ...ops], say: ops.length || letters.length ? `Made ${name} ${dim === 'w' ? (grew ? 'wider' : 'narrower') : dim === 'h' ? (grew ? 'taller' : 'shorter') : grew ? 'bigger' : 'smaller'}` : `${name} cannot get ${by < 1 ? 'smaller' : 'bigger'}` }, items.map((i) => i.id), 'Resized');
+  }
+
+  const plates = Object.fromEntries(Object.values(seen.items).filter((i) => i.n).map((i) => [i.id, i.n]));
+  const mayGo = (id) => { const item = board().items[id]; return allowed || (item?.type === 'text' && item.by === 'board') || (item?.type === 'frame' && /\b(?:un-?group|split up|break up|take apart)\b/i.test(prompt)); };
+  const isPlain = (op) => ['order', 'number'].includes(op.op) || (op.op === 'update' && Object.keys(op.patch).every((key) => PLAIN_KEYS.has(key))) || op.op === 'remove'
+    || (op.op === 'add' && (['arrow', 'frame', 'scene'].includes(op.item.type) || op.item.by === 'board' || (!only && ['note', 'text', 'shape'].includes(op.item.type)) || Object.values(board().items).some((i) => i.type === op.item.type && core(i) === core(op.item))));
+  /**
+   * A plain command, such as "swap 3 and 5", carried out by the board's own grammar as if somebody had said it, in the same undo step as the rest.
+   * What that grammar would hand to Claude ends here, so it never goes round in a circle, and only what is listed above is done at all.
+   */
+  function plain(text) {
+    const said = words(String(text ?? '')).replace(/\s+/g, ' ').slice(0, 300)
+      // Claude knows the colours by the board's names, and the grammar by what people call them.
+      .replace(/\bink(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )ink$/i, 'black').replace(/\bpaper(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )paper$/i, 'white'); if (!said) return;
+    const steps = parseAll(said, { board: boardAsSeen(board(), plates), selection: there(selection), recent: there(touched.length ? touched : lately), sessions: cards, viewport, by: 'claude' });
+    for (const step of steps) {
+      if (step.kind === 'view' && (step.action === 'undo' || step.action === 'redo')) takeBack(step.action, step.args?.times);
+      else if (step.kind === 'view' && VIEWS.has(step.action) && !(step.action === 'state' && !step.args?.ids?.length)) { if (shown.length < 6) shown.push({ action: step.action, args: step.args || {} }); if (step.say) told.push({ say: ended(step.say), ids: aboutOf(step) }); }
+      else if (step.kind === 'ops' && step.ops.every(isPlain)) carryOut(step);
+      else if (step.tone === 'info') same.add(ended(step.say));
+      else problems.add(`The board cannot do "${said.length > 60 ? `${said.slice(0, 59).trim()}…` : said}".`);
+    }
+  }
+  function carryOut(step) {
+    const gone = step.ops.filter((op) => op.op === 'remove').flatMap((op) => op.ids); const kept = gone.filter((id) => board().items[id] && !mayGo(id)); if (kept.length) { kept.forEach((id) => refused.add(id)); return; }
+    const was = new Map(gone.map((id) => [id, board().items[id]])); const about = new Set(aboutOf(step)); const applied = commit(step.ops);
+    for (const op of applied) {
+      if (op.op === 'add') { if (op.item.type !== 'scene') touch(op.item.id, op.item.type === 'arrow' ? 'Connected' : 'Drew'); } else if (op.op === 'remove') { for (const id of op.ids) if (was.get(id)?.by !== 'board') did.Removed.set(id, was.get(id) || null); }
+      else if (op.op === 'update' && (!about.size || about.has(op.id))) { const keys = Object.keys(op.patch); touch(op.id, keys.every((k) => k === 'x' || k === 'y') ? 'Moved' : keys.every((k) => 'xywh'.includes(k)) ? 'Resized' : 'Changed'); }
+    }
+    const ids = [...about].filter((id) => board().items[id]); if (step.ops.some((op) => op.op === 'order')) ids.forEach((id) => touch(id, 'Changed')); if (applied.length) told.push({ say: ended(step.label || step.say), ids });
+    const sessions = [...was.values()].filter((i) => i?.type === 'session').map((i) => i.sessionId); if (sessions.length && store.dismiss) store.dismiss(sessions);
+  }
+  /** "Not that one, 7" takes back what was done and does it again. Only as the first thing: later it would take back this answer's own work. */
+  function takeBack(which, times) {
+    if (!live || forward.length > began || typeof store[which] !== 'function') return;
+    for (let n = 0; n < within(Number(times) || 1, 1, 20); n += 1) { const done = store[which](); if (!done.ok) { if (!n) same.add(ended(done.say)); return; } back += which === 'undo' ? 1 : -1; told.push({ say: ended(done.say), ids: [] }); undone = true; }
+  }
+  /** "A red frame around 6 and 7", as one tag. */
+  function frameAround(attrs, body) {
+    const now = boardAsSeen(board(), plates); const ns = several({ item: attrs.around ?? attrs.item }).map((id) => now.items[id].n).filter(Boolean); if (!ns.length) return; const tint = pick(attrs.color, COLORS, COLOR_WORDS);
+    const before = new Set(board().order); plain(`put a ${tint ? `${tint} ` : ''}frame around ${list(ns)}`);
+    const fresh = board().order.find((id) => !before.has(id) && board().items[id].type === 'frame'); const title = words(attrs.title || body || ''); if (fresh && title) commit([{ op: 'update', id: fresh, patch: { title: title.slice(0, 200) } }]);
+  }
+
+  function edit(attrs, body) { for (const id of several(attrs)) editOne(board().items[id], attrs, body); }
+  function editOne(item, attrs, body) {
+    // Its colours and words are in the drawing itself, and only the full instruction knows how to change that.
+    if (quick && item.type === 'visual' && attrs.color !== undefined) { wider = true; return; }
     const text = attrs.text !== undefined ? words(attrs.text) : words(body);
     const patch = {};
     if (text) { const field = { note: 'text', text: 'text', shape: 'text', arrow: 'label', visual: 'title', frame: 'title', image: 'title' }[item.type]; if (field) patch[field] = text; }
@@ -482,7 +621,6 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   }
 
   function remove(attrs) {
-    const refs = (value) => String(value ?? '').split(/[\s,]+/).filter(Boolean);
     const wanted = refs(attrs.item ?? attrs.id ?? attrs.items); let items;
     if (/^(?:all|everything|\*)$/i.test(wanted[0])) {
       const named = refs(attrs.keep ?? attrs.except); const keep = new Set(named.map(onBoard).filter(Boolean).map((i) => i.id));
@@ -514,13 +652,14 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   /** Something new in answer to a wish that only changes the board. It is left out, and said. */
   function isUnasked(name, attrs) {
     if (!only) return false;
+    if (name === 'frame' && attrs.around !== undefined) return false;
     if (name === 'visual') { const old = attrs.replace !== undefined && numbers.get(String(attrs.replace).trim().replace(/^#/, '')); return !(old && board().items[old]?.type === 'visual'); }
     return ['drawing', 'note', 'text', 'shape', 'frame', 'video'].includes(name);
   }
 
   function take({ name, attrs, body }) {
     if (mend && name !== 'feed' && name !== 'visual') return;
-    if (name !== 'move') flushMoves();
+    if (name !== 'move') flushMoves(); if (name !== 'say') tried += 1;
     if (isUnasked(name, attrs)) { slot = null; if (name !== 'drawing') unasked.push(called({ type: name, title: attrs.title || attrs.find, text: words(name === 'visual' ? '' : body || attrs.text || '') })); return; }
     // A feed starts reading at once, so in such a wish it waits for the drawing it belongs to.
     if (only && name === 'feed' && !replacing) { held.push({ name, attrs, body }); return; }
@@ -559,10 +698,12 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       case 'note': native(attrs, { type: 'note', text: words(body || attrs.text || ''), color: pick(attrs.color, COLORS, COLOR_WORDS) || 'amber' }, DEFAULT_SIZE.note); return;
       case 'text': native(attrs, { type: 'text', text: words(body || attrs.text || ''), size: pick(attrs.size, ['s', 'm', 'l', 'xl']) || 'm', ...(pick(attrs.color, COLORS, COLOR_WORDS) ? { color: pick(attrs.color, COLORS, COLOR_WORDS) } : {}) }, DEFAULT_SIZE.text); return;
       case 'shape': native(attrs, { type: 'shape', shape: pick(attrs.kind ?? attrs.shape, SHAPES, SHAPE_WORDS) || 'rect', text: words(body || attrs.text || attrs.label || ''), color: pick(attrs.color, COLORS, COLOR_WORDS) || 'ink' }, DEFAULT_SIZE.shape); return;
-      case 'frame': native(attrs, { type: 'frame', title: attrs.title || words(body) || 'Area', ...(pick(attrs.color, COLORS, COLOR_WORDS) ? { color: pick(attrs.color, COLORS, COLOR_WORDS) } : {}) }, DEFAULT_SIZE.frame); return;
+      case 'frame': if (attrs.around !== undefined) { frameAround(attrs, body); return; } native(attrs, { type: 'frame', title: attrs.title || words(body) || 'Area', ...(pick(attrs.color, COLORS, COLOR_WORDS) ? { color: pick(attrs.color, COLORS, COLOR_WORDS) } : {}) }, DEFAULT_SIZE.frame); return;
       case 'video': video(attrs); return;
       case 'arrow': waiting.push({ ...attrs, label: words(body) || attrs.label || '' }); connect(); return;
       case 'move': move(attrs); return;
+      case 'resize': resize(attrs); return;
+      case 'do': plain(body || attrs.text); return;
       case 'edit': edit(attrs, body); return;
       case 'remove': remove(attrs); return;
       default:
@@ -585,12 +726,14 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const deeds = () => Object.entries(did).map(([how, items]) => ({ how: how.toLowerCase(), items: [...items].map(([id, item]) => ({ id, name: item || store.board.items[id] ? called(store.board.items[id] || item) : 'something' })) })).filter((d) => d.items.length);
   /** What was done, in the board's own words. */
   function facts() {
-    return Object.entries(did).filter(([how]) => how !== 'Connected' || !did.Drew.size).map(([how, items]) => {
-      const all = [...items].filter(([id, item]) => item && (how === 'Removed' ? !did.Drew.has(id) : store.board.items[id])).map(([id, item]) => (how === 'Removed' ? item : store.board.items[id]));
+    // In its own words when it has them. After a removal the numbers in them may mean something else.
+    const own = did.Removed.size ? [] : told; const covered = new Set(own.flatMap((t) => t.ids));
+    return [...new Set(own.map((t) => t.say))].slice(0, 3).concat(Object.entries(did).filter(([how]) => how !== 'Connected' || !did.Drew.size).map(([how, items]) => {
+      const all = [...items].filter(([id, item]) => item && !covered.has(id) && (how === 'Removed' ? !did.Drew.has(id) : store.board.items[id])).map(([id, item]) => (how === 'Removed' ? item : store.board.items[id]));
       if (!all.length) return '';
       if (how === 'Connected') return all.length > 1 ? `Added ${all.length} arrows.` : `Connected ${[all[0].from, all[0].to].map((e) => (store.board.items[e.id] ? called(store.board.items[e.id]) : 'a point')).join(' to ')}.`;
       return `${how} ${all.length > 3 ? `${all.length} items` : list(all.map(called))}.`;
-    }).filter(Boolean).join(' ');
+    })).filter(Boolean).join(' ');
   }
 
   return {
@@ -617,9 +760,9 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       if (lost.size) notes.push(`${upperFirst(list([...lost].map((id) => called(start[id]))))} left the board meanwhile, so that part was skipped.`);
       const stayed = [...refused].map((id) => store.board.items[id]).filter(Boolean).map((i) => (i.n ? String(i.n) : `the ${i.type}`));
       if (stayed.length) notes.push(`${stayed.length > 5 ? 'Everything' : list(stayed)} stayed on the board, because you did not ask to remove anything.`);
-      const told = [...problems].map((p) => (typeof p === 'function' ? p() : p)).filter(Boolean);
+      const trouble = [...problems].map((p) => (typeof p === 'function' ? p() : p)).filter(Boolean);
       for (const { faults } of made.values()) for (const f of faults) f.note = f.note();
-      return { items: touched.filter((id) => store.board.items[id]), changed: forward.length > began, notes: [...new Set([...notes, ...told])].slice(0, 4), made, deeds: deeds(), undo: { forward, inverse }, rev };
+      return { items: touched.filter((id) => store.board.items[id]), changed: forward.length > began || undone, notes: [...new Set([...notes, ...trouble])].slice(0, 4), made, deeds: deeds(), told: [...told], acts: [...shown], undo: { forward, inverse }, rev };
     },
     /**
      * The line Claude wrote, made true. It was written before anything changed, so a sentence with a number that means another
@@ -629,16 +772,25 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       const now = store.board.items; const parts = String(said || '').split(/(?<=[.!?]["”]?)\s+/).filter(Boolean);
       const old = [...numbers].filter(([key, id]) => /^\d+$/.test(key) && now[id]?.n !== Number(key)).map(([key]) => key);
       const wrong = [old.length && new RegExp(`(?<![\\w.,:$/-])(?:${old.join('|')})(?![\\w%:/-]|[.,]\\d|${AMOUNT})`, 'i'), unasked.length && CLAIMS.new, refused.size && CLAIMS.gone].filter(Boolean);
-      const true_ = parts.filter((part) => !wrong.some((rx) => rx.test(part)));
+      // A side that was left open is known only once the thing stands there, and Claude may have named another one.
+      const [side] = stood; const astray = (part) => { const named = Object.keys(SIDE_WORDS).filter((s) => SIDE_WORDS[s].test(part.replace(/["“][^"”]*["”]/g, ''))); return stood.length === 1 && side && side !== 'middle' && named.length > 0 && !named.some((s) => side.includes(s)); };
+      const nothing = forward.length === began && !undone && !shown.length;
+      if (nothing && same.size) return [...same].slice(0, 2).join(' ');
+      if (nothing && tried && quick) return 'Nothing was changed.';
+      const true_ = parts.filter((part) => !wrong.some((rx) => rx.test(part)) && !astray(part));
       const all = true_.length === parts.length && parts.length ? true_ : [facts(), ...true_].filter(Boolean);
-      if (forward.length === began && !all.some((part) => /\b(?:no|not|nothing|none|already|cannot|\w+n't)\b/i.test(part)) && (wish || true_.length < parts.length)) all.push('Nothing was changed.');
+      if (nothing && !all.some((part) => /\b(?:no|not|nothing|none|already|cannot|\w+n't)\b/i.test(part)) && (wish || true_.length < parts.length)) all.push('Nothing was changed.');
       if (did.Removed.size && Object.keys(start).some((id) => now[id] && start[id].n && now[id].n !== start[id].n)) all.push('The numbers closed up.');
       return all.join(' ');
     },
     get items() { return touched; },
     get drew() { return did.Drew.size > 0; },
     get firstRev() { return firstRev; },
-    get changed() { return forward.length > began; },
+    get changed() { return forward.length > began || undone; },
+    /** Whether any part of the answer was something to do, and whether it takes the full instruction after all. */
+    get tried() { return tried > 0; }, get wider() { return wider; },
+    /** Puts everything back, for an answer that is given again from the start. */
+    undo() { block = null; if (forward.length > began) { const ways = inverse.splice(0); forward.length = began; for (let i = 0; i < ways.length; i += 400) store.commit(ways.slice(i, i + 400), { label, origin: 'claude', undoable: false }); } for (; back > 0; back -= 1) store.redo(); },
   };
 }
 
@@ -648,7 +800,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
 const MAY_BE_NONE = /\b(?:any|anything|anyone|anybody|is there|are there|did|does|has|have|whether|if|new|unread|open|due|overdue|left|missing|today|tonight|errors?|whenever|tell me when|let me know|notify|alert)\b/i;
 /** Why a source gave nothing, from the sentence the board shows. Claude is told only the kind: the sentence itself may hold words of a page. */
 const TROUBLE = [
-  ['limit', /usage limit|plan is used up|Claude is not signed in/i, ''], // nothing Claude could repair
+  ['limit', /usage limit|plan is used up|under your limit|Claude is not signed in/i, ''], // nothing Claude could repair
   ['not allowed', /may not look|turn on\b|on a mac$/i, 'the board may not look at apps yet'],
   ['signed out', /\b(?:sign|log)(?:ged|ed|ing)?[ -]?(?:in|out)\b/i, 'it asks to sign in there'],
   ['not there', /not open|no window|no browser|private window|no app called|not on this|not installed|was closed|is closed|older one|never (?:reads|presses)|not a browser|not connected/i, 'that app or source cannot be read here'],
@@ -729,7 +881,7 @@ export function cleanEnv(env = process.env) {
 /** One plain sentence for any way a run can fail. */
 export function plainError(text, { resetsAt = null } = {}) {
   const t = String(text || '');
-  if (/not logged in|\/login|invalid api key|invalid (?:x-)?api|authentication|unauthori[sz]ed|oauth|token (?:has )?expired|\b401\b/i.test(t)) return 'Claude is not signed in. Run claude in a terminal and sign in, then try again.';
+  if (/not logged in|\/login|invalid api key|invalid (?:x-)?api|authentication|unauthori[sz]ed|oauth|token (?:has )?expired|\b401\b/i.test(t)) return 'Claude is not signed in. Press Sign in, then try again.';
   if (/rate.?limit|usage limit|session limit|weekly limit|limit reached|hit your|reached your|out of (?:extra )?usage|\b429\b/i.test(t)) {
     const when = resetsAt ? ` It resets ${new Date(resetsAt).toDateString() === new Date().toDateString() ? 'at' : `on ${new Intl.DateTimeFormat('en', { weekday: 'long' }).format(resetsAt)} at`} ${new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(resetsAt)}.` : '';
     return `You have reached your Claude usage limit.${when} Try again ${when ? 'after that' : 'later'}.`;
@@ -753,18 +905,22 @@ function opening(prompt, items, apps) {
 }
 const pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const ended = (text) => (/[.!?"”]$/.test(text) ? text : `${text}.`);
+const numbersOf = (board) => Object.fromEntries(board.order.map((id) => board.items[id]).filter((i) => i.n).map((i) => [i.n, i.id]));
+/** Whether the numbers in a sentence of the board still mean the things they meant then. */
+const stillSo = (say, then, board) => (say.match(/\d+/g) || []).every((n) => !then[n] || board.items[then[n]]?.n === Number(n));
+/** What only the full instruction can make. In a short answer it means that the request was more than a change. */
+const DRAWS = new Set(['draw', 'visual', 'drawing', 'feed', 'video', 'save', 'swarm', 'text', 'shape']);
 
-export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true }) {
+export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {} }) {
   const visuals = createVisuals({ dataDir, port });
   const room = join(dataDir, 'claude-runs-here'); // an empty folder, so no project instructions are read
   mkdirSync(room, { recursive: true });
   const jobs = new Map();     // id -> job
-  const line = [];            // waiting to start
   const talk = [];            // the last exchanges: { at, asked, job } or, done without Claude, { at, asked, did, items }. In memory only
   const children = new Set();
-  let running = 0; let stopped = false;
+  let stopped = false;
 
-  const view = ({ id, prompt, state, say, error, at, startedAt, endedAt, items, written, changed, rev, looking }) => ({ id, prompt, state, say, ...(error ? { error } : {}), at: looking ? null : at, startedAt, ...(endedAt ? { endedAt } : {}), items: [...items], written, ...(changed && { changed }), ...(rev && { rev }) });
+  const view = ({ id, prompt, state, say, error, at, startedAt, endedAt, items, written, changed, rev, looking, short, acts }) => ({ id, prompt, state, say, ...(error ? { error } : {}), at: looking ? null : at, startedAt, ...(endedAt ? { endedAt } : {}), items: [...items], written, ...(changed && { changed }), ...(rev && { rev }), ...(short && { quick: true }), ...(acts?.length && endedAt && { acts }) });
   function tell(job, now = false) {
     const send = () => { clearTimeout(job.timer); job.timer = null; job.sentAt = Date.now(); broadcast('job', view(job)); };
     const wait = SEND_EVERY_MS - (Date.now() - (job.sentAt || 0));
@@ -779,7 +935,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
 
   function info() {
     const available = Boolean(findClaude());
-    return { available, ...(available ? {} : { reason: 'Claude Code is not installed on this Mac. Install it, sign in, then open the board again.' }), models: MODELS, defaultModel: DEFAULT_MODEL };
+    return { available, ...(available ? {} : { reason: 'Claude is not on this Mac yet. Press Install Claude, then try again.' }), models: MODELS, defaultModel: DEFAULT_MODEL };
   }
   const apps = () => (feeds ? feeds.sources().list : []);
   const itemsOf = (ids) => ids.map((id) => store.board.items[id]).filter(Boolean);
@@ -789,18 +945,19 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     const box = request.viewport; const isBox = box && ['x', 'y', 'w', 'h'].every((key) => Number.isFinite(box[key])) && box.w > 0 && box.h > 0;
     const job = {
       id: `j_${randomBytes(8).toString('hex')}`, prompt: String(request.prompt || '').trim().slice(0, 8000), state: 'thinking', say: '', at: null, startedAt: Date.now(), items: [], written: 0,
-      targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h } : null,
+      targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h, ...(box.scale > 0 && { scale: box.scale }), ...(['x', 'y', 'w', 'h'].every((key) => Number.isFinite(box.clear?.[key])) && { clear: { x: box.clear.x, y: box.clear.y, w: box.clear.w, h: box.clear.h } }) } : null,
       model: MODELS.some((m) => m.id === request.model) ? request.model : DEFAULT_MODEL,
       numbers: Object.fromEntries(Object.values(store.board.items).filter((i) => i.n).map((i) => [i.id, i.n])),
       made: new Map(), mends: 0, line: '', notes: [], deeds: [],
     };
+    const last = talk.at(-1); job.short = aboutBoard(job.prompt, { board: store.board, targets: job.targets, unclear: request.unclear === true, quickly: Boolean(last && (!last.job || (over(last.job) && !last.job.made.size))) });
     jobs.set(job.id, job);
     if (!job.prompt) end(job, 'failed', { error: 'Say what to draw.' });
-    else if (!findClaude()) end(job, 'failed', { error: info().reason });
+    else if (!findClaude()) { needs('claude'); end(job, 'failed', { error: info().reason }); }
     else {
       const named = [...new Set([...job.targets, ...mentioned(job.prompt, store.board)])]; handOver(job.prompt, [...new Set([...named, ...job.selection])]);
       // Something may be selected only because it was the last one touched.
-      job.opening = opening(job.prompt, itemsOf(named.length || !pointsBack(job.prompt) ? named : job.selection), apps()); job.say = running >= AT_ONCE ? 'Waiting for another drawing to finish.' : job.opening;
+      job.opening = job.short ? '' : opening(job.prompt, itemsOf(named.length || !pointsBack(job.prompt) ? named : job.selection), apps()); job.say = lanes[laneOf(job)].running >= AT_ONCE ? 'Waiting for another drawing to finish.' : job.opening;
       remember({ asked: job.prompt, job }); tell(job, true); work(job).catch((error) => { console.error('Drawing failed:', error); end(job, 'failed', { error: 'Something went wrong on the board while drawing. Try again.' }); });
     }
     prune();
@@ -822,8 +979,9 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   function heard({ said, did = '', ops = [] } = {}) {
     const asked = String(said || '').trim().slice(0, 400); if (!asked) return; const last = talk.at(-1);
     // What only made room for it is not what they were talking about.
-    const meant = ops.filter((o) => o.op !== 'update' || Object.keys(o.patch).some((key) => key !== 'x' && key !== 'y')); const ids = (meant.length ? meant : ops).flatMap((o) => o.id || o.item?.id || []);
-    if (last && !last.job && last.asked === asked && Date.now() - last.at < 5000) last.items = [...new Set([...last.items, ...ids])]; else remember({ asked, did: String(did).slice(0, 120), items: ids });
+    const meant = ops.filter((o) => o.op !== 'update' || Object.keys(o.patch).some((key) => key !== 'x' && key !== 'y')); const all = (meant.length ? meant : ops).flatMap((o) => o.id || o.item?.id || []);
+    const now = String(did).slice(0, 120).trim(); const said_ = new Set(now.match(/\d+/g)?.map(Number)); const by = all.filter((id) => said_.has(store.board.items[id]?.n)); const ids = meant.length || !by.length ? all : by;
+    if (last && !last.job && last.asked === asked && Date.now() - last.at < 5000) { last.items = [...new Set([...last.items, ...ids])]; if (now) last.told.push(now); } else remember({ asked, did: now, items: ids, told: now ? [now] : [] }); talk.at(-1).then = numbersOf(store.board);
   }
   /** The last exchanges as Claude is told them: the person's own words, and what the board did by name and number. */
   function before(job, board) {
@@ -831,8 +989,10 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     const at = talk.findIndex((e) => e.job === job);
     return talk.slice(0, at < 0 ? talk.length : at).slice(-TALK).map((e) => {
       const deeds = e.job ? e.job.deeds : [{ how: 'done at once, with', items: e.items.filter((id) => board.items[id]).map((id) => ({ id, name: called(board.items[id]) })) }].filter((d) => d.items.length);
-      const did = deeds.map(({ how, items }) => `${how} ${items.length > 4 ? `${items.length} items` : list(items.map(one))}`).join(', ');
-      const how = !e.job ? (did ? '' : e.did) : !over(e.job) ? (did ? '' : 'still being drawn') : e.job.state === 'cancelled' ? 'they stopped it' : e.job.state === 'failed' ? 'it did not work out' : '';
+      // In the board's own words it is known how as well: "at the right edge of 3".
+      const { told = [], then = {} } = e.job || e; const own = told.map((t) => (typeof t === 'string' ? t : t.say).replace(/\.$/, '')).filter((say) => stillSo(say, then, board)).slice(0, 4).join('. ');
+      const did = [deeds.map(({ how, items }) => `${how} ${items.length > 4 ? `${items.length} items` : list(items.map(one))}`).join(', '), own].filter(Boolean).join(': ');
+      const how = !e.job ? (did ? '' : own) : !over(e.job) ? (did ? '' : 'still being drawn') : e.job.state === 'cancelled' ? 'they stopped it' : e.job.state === 'failed' ? 'it did not work out' : '';
       return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || 'nothing on the board changed', items: deeds.flatMap((d) => d.items.map((i) => i.id)) };
     });
   }
@@ -842,46 +1002,51 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     for (const job of jobs.values()) if (job === back || job.items.some((id) => about.includes(id))) { job.theirs = true; if (job.mending) { job.stopping = 'theirs'; kill(job.child); } }
   }
 
-  /* ---- One claude started ahead. It has read nothing, so it costs nothing until a request is written to it. ---- */
-  let ahead = null; let awake = false; let model = DEFAULT_MODEL;
+  /* ---- One claude started ahead for each of the two instructions. It has read nothing, so it costs nothing until a request is written to it. ---- */
+  const ahead = new Map(); let awake = false; let model = DEFAULT_MODEL; const LANES = ['act', 'draw'];
   const alive = (child) => Boolean(child) && child.exitCode === null && child.signalCode === null;
   function kill(child) {
     if (!alive(child)) return;
     child.kill('SIGTERM');
     setTimeout(() => { if (alive(child)) child.kill('SIGKILL'); }, 1500).unref();
   }
-  function begin(which, early) {
-    const child = spawn(findClaude(), ['-p', ...(early ? ['--input-format', 'stream-json'] : []), '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', SYSTEM, '--model', which], { cwd: room, env: { ...cleanEnv(), ...THINKING[which] }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const laneOf = (job) => (job.short ? 'act' : 'draw'); const modelIn = (lane, own = model) => (lane === 'act' ? QUICK : own);
+  function begin(lane, which, early) {
+    const child = spawn(findClaude(), ['-p', ...(early ? ['--input-format', 'stream-json'] : []), '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', lane === 'act' ? ACT : SYSTEM, '--model', which], { cwd: room, env: { ...cleanEnv(), ...THINKING[which] }, stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child); child.on('close', () => children.delete(child)); child.stdin.on('error', () => {}); // it may already be gone; its exit says why
     return child;
   }
-  const letGo = () => { const was = ahead; ahead = null; if (was) was.child.kill('SIGKILL'); };
+  const letGo = (lane) => { const was = ahead.get(lane); ahead.delete(lane); if (was) was.child.kill('SIGKILL'); };
   function standBy() {
-    if (ahead && (ahead.model !== model || Date.now() - ahead.at > AHEAD_MOST_MS || !watched())) letGo();
-    if (ahead || stopped || !awake || !watched() || !findClaude()) return;
-    const mine = { child: begin(model, true), model, at: Date.now(), hush() {} }; ahead = mine;
-    for (const out of [mine.child.stdout, mine.child.stderr]) out.on('data', mine.hush);
-    mine.gone = () => { if (ahead === mine) ahead = null; }; mine.child.on('error', mine.gone).on('close', mine.gone);
-    mine.child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'ready', request: { subtype: 'initialize' } })}\n`); // so that it loads everything now
+    for (const lane of LANES) {
+      const was = ahead.get(lane); if (was && (was.model !== modelIn(lane) || Date.now() - was.at > AHEAD_MOST_MS || !watched())) letGo(lane);
+      if (ahead.has(lane) || stopped || !awake || !watched() || !findClaude()) continue;
+      const mine = { child: begin(lane, modelIn(lane), true), model: modelIn(lane), at: Date.now(), hush() {} }; ahead.set(lane, mine);
+      for (const out of [mine.child.stdout, mine.child.stderr]) out.on('data', mine.hush);
+      mine.gone = () => { if (ahead.get(lane) === mine) ahead.delete(lane); }; mine.child.on('error', mine.gone).on('close', mine.gone);
+      mine.child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'ready', request: { subtype: 'initialize' } })}\n`); // so that it loads everything now
+    }
   }
-  const tick = setInterval(() => { if (ahead) standBy(); }, 60_000); tick.unref?.();
+  const tick = setInterval(() => { if (ahead.size) standBy(); }, 60_000); tick.unref?.();
   /** Somebody opened the board, so a request may come. */
   function wake() { awake = true; standBy(); }
   function hire(job) {
-    const mine = ahead?.model === job.model && alive(ahead.child) && Date.now() - ahead.at < AHEAD_MOST_MS ? ahead : null;
-    if (!mine) return { child: begin(job.model, false), early: false };
-    ahead = null; for (const out of [mine.child.stdout, mine.child.stderr]) out.off('data', mine.hush); mine.child.off('error', mine.gone).off('close', mine.gone);
+    const lane = laneOf(job); const which = modelIn(lane, job.model); const waits = ahead.get(lane); const mine = waits?.model === which && alive(waits.child) && Date.now() - waits.at < AHEAD_MOST_MS ? waits : null;
+    if (!mine) return { child: begin(lane, which, false), early: false };
+    ahead.delete(lane); for (const out of [mine.child.stdout, mine.child.stderr]) out.off('data', mine.hush); mine.child.off('error', mine.gone).off('close', mine.gone);
     return { child: mine.child, early: true };
   }
 
   /* ---- One turn of Claude ---- */
-  const slot = () => new Promise((ok) => { const go = () => { running += 1; ok(); }; if (running < AT_ONCE) go(); else line.push(go); });
-  const free = () => { running -= 1; line.shift()?.(); };
+  // A change of what is there never waits for drawings, which take ten times as long.
+  const lanes = { act: { running: 0, line: [] }, draw: { running: 0, line: [] } };
+  const slot = (lane) => new Promise((ok) => { const go = () => { lane.running += 1; ok(); }; if (lane.running < AT_ONCE) go(); else lane.line.push(go); });
+  const free = (lane) => { lane.running -= 1; lane.line.shift()?.(); };
 
   /** Writes a request to a claude and reads its answer to the end. Never throws: what went wrong is in the result. */
   function listen(job, { child, early }, message, onText) {
     return new Promise((resolve) => {
-      job.child = child;
+      job.child = child; job.leave = () => { finish(null); kill(child); };
       let streamed = false; let whole = ''; let failure = ''; let resetsAt = null; let stderr = ''; let settled = false; let result = false;
       job.deadline = setTimeout(() => { job.stopping = 'timeout'; kill(child); }, timeoutMs);
 
@@ -923,46 +1088,57 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     });
   }
 
-  /** What to draw or, with `faults`, what to repair in what was drawn. Resolves to null when nobody waits for it any more. */
+  /**
+   * What to draw or, with `faults`, what to repair in what was drawn. Resolves to null when nobody waits for it any more.
+   * A request about what is there gets the short instruction. { wider: true }: it takes a drawing after all, and nothing was changed.
+   */
   async function turn(job, faults = null) {
-    await slot();
+    const lane = lanes[laneOf(job)]; await slot(lane);
     try {
       if (over(job) || stopped) return null;
       if (!faults) says(job, job.opening); job.said = '';
-      const short = job.prompt.replace(/\s+/g, ' ').slice(0, 80); const seen = faults ? store.board : boardAsSeen(store.board, job.numbers);
+      const name = job.prompt.replace(/\s+/g, ' ').slice(0, 80); const seen = faults ? store.board : boardAsSeen(store.board, job.numbers); const quick = job.short && !faults; const said = before(job, seen);
       const of = faults && new Map(faults.map((f) => [f.id, job.made.get(f.id).visualId]));
       const drawing = createDrawing({
-        feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport, mend: of && { of, undo: job.undo },
+        feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${name}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport, mend: of && { of, undo: job.undo },
+        quick, selection: job.selection, lately: said.at(-1)?.items || [], cards: sessions.list(),
         reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && !other.looking && other.at).map((other) => other.at),
         onPlace: ({ x, y, w, h }) => { if (!faults) job.at = { x, y, w, h }; },
       });
       job.since = () => (faults ? null : drawing.firstRev);
-      let tags = 0; let whole = false;
+      let tags = 0; let whole = false; let wider = false;
+      const widen = () => { wider = true; job.leave?.(); };
       const parser = createTagParser((event) => {
-        if (event.name === 'say') { if (event.type === 'tag') { const said = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 300); if (said) job.say = job.said = said; } } else {
-          job.state = 'drawing';
+        if (wider) return;
+        if (quick && DRAWS.has(event.name)) { widen(); return; }
+        if (event.name === 'say') { if (event.type === 'tag') { const line = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 300); if (line) job.said = line; if (line && !quick) job.say = line; } } else {
+          if (!quick) job.state = 'drawing';
           if (event.type === 'open') drawing.open(event.attrs);
           // A part cut off by a failure or a stop is not drawn; one that only lacks its end tag is.
           else if ((event.complete || whole) && (tags += 1) <= MAX_TAGS) drawing.tag(event);
+          if (quick && drawing.wider) { widen(); return; }
           if (!faults) job.items = [...drawing.items];
         }
         tell(job);
       });
-      const message = buildMessage({ prompt: job.prompt, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), stats: sessions.stats(), apps: apps(), readVisual: visuals.read, before: before(job, seen), ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
-      const onText = (text) => { job.written += text.length; parser.push(text); tell(job); };
-      model = job.model; const first = hire(job);
+      const common = { prompt: job.prompt, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said };
+      const message = quick ? buildAct(common) : buildMessage({ ...common, stats: sessions.stats(), apps: apps(), readVisual: visuals.read, ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
+      const onText = (text) => { job.written += text.length; parser.push(text); if (!wider) tell(job); };
+      if (!quick) model = job.model; const first = hire(job);
       let run = await listen(job, first, message, onText);
       // It waited, and something changed meanwhile: the sign-in, the network. A new one starts from what is true now.
-      if (run.bad && first.early && !run.streamed && !job.stopping) run = await listen(job, { child: begin(job.model, false), early: false }, message, onText);
-      whole = !run.bad; parser.end();
+      if (run.bad && first.early && !run.streamed && !job.stopping && !wider) run = await listen(job, { child: begin(laneOf(job), modelIn(laneOf(job), job.model), false), early: false }, message, onText);
+      whole = !run.bad; if (!wider) parser.end();
+      // Nothing came of it, or this account has no such model: then the full instruction and their own model.
+      if (quick && !job.stopping && (wider || (run.bad ? /cannot use that model/.test(plainError(run.failure)) : !drawing.tried && !job.said && !parser.prose))) { drawing.undo(); Object.assign(job, { since: null, items: [], at: null, state: 'thinking' }); return { wider: true }; }
       job.since = null; return { ...run, ...drawing.finish(), said: job.said || (drawing.changed ? '' : parser.prose.replace(/\s+/g, ' ').slice(0, 300)), line: drawing.line, drew: drawing.drew };
-    } finally { free(); standBy(); }
+    } finally { free(lane); standBy(); }
   }
 
   /** A request from beginning to end: Claude draws, the board looks at what came of it, and Claude repairs what it can. */
   async function work(job) {
-    const done = await turn(job); if (!done) return;
-    Object.assign(job, { items: done.items, changed: done.changed, rev: done.rev, undo: done.undo, deeds: done.deeds }); know(job, done.made);
+    let done = await turn(job); if (done?.wider) { job.short = false; done = await turn(job); } if (!done) return;
+    Object.assign(job, { items: done.items, changed: done.changed, rev: done.rev, undo: done.undo, deeds: done.deeds, told: done.told, then: numbersOf(store.board), acts: done.acts }); know(job, done.made);
     if (!stoppedWell(job, done)) return;
     job.line = done.said || done.changed || done.notes.length ? done.line(done.said) : ''; job.notes = done.notes;
     await follow(job);
@@ -973,7 +1149,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     if (job.stopping === 'cancel') end(job, 'cancelled', { say: `Stopped.${kept}` });
     else if (job.stopping === 'undo') end(job, 'cancelled', { say: 'Stopped, and what was drawn so far is off the board again.' });
     else if (job.stopping === 'timeout') end(job, 'failed', { error: `That took longer than ${Math.round(timeoutMs / 60_000) || 1} minutes, so it was stopped. Ask for something smaller, then try again.${kept}` });
-    else if (bad) { console.error(`Claude stopped (exit ${code}): ${failure.slice(0, 500)}`); end(job, 'failed', { error: plainError(failure, { resetsAt }) + kept }); } else return true;
+    else if (bad) { console.error(`Claude stopped (exit ${code}): ${failure.slice(0, 500)}`); const error = plainError(failure, { resetsAt }); if (/^Claude is not signed in/.test(error)) needs('claude'); end(job, 'failed', { error: error + kept }); } else return true;
     return false;
   }
 
@@ -1065,6 +1241,6 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     start, cancel, halt, info, heard, report, wake,
     jobs: () => { prune(); return [...jobs.values()].map(view); },
     serveVisual: visuals.serve, saveVisual: visuals.save,
-    stop() { stopped = true; clearInterval(tick); letGo(); for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) job.stopping = 'cancel'; } for (const child of children) if (alive(child)) child.kill('SIGTERM'); },
+    stop() { stopped = true; clearInterval(tick); LANES.forEach(letGo); for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) job.stopping = 'cancel'; } for (const child of children) if (alive(child)) child.kill('SIGTERM'); },
   };
 }

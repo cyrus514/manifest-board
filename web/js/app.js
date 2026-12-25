@@ -8,6 +8,9 @@ import { createSessionViews } from './sessions/index.js';
 import { createCommand } from './command/index.js';
 import { renderSkydive } from './command/skydive.js';
 import { renderApps } from './apps.js';
+import { renderSettings } from './settings.js';
+import { createPopup } from './popup.js';
+import { startSetup } from './setup.js';
 import { createScenes } from './scenes.js';
 import { createVoice } from './voice.js';
 import { quiet } from './board/video.js';
@@ -20,6 +23,7 @@ let open = null; // { name, args } of the panel on screen
 let closePanelContent = null;
 let command = null;
 const status = (text, tone, change) => command && command.status(text, tone, change);
+const popup = createPopup();
 
 /* ---- Theme ---- */
 const systemNight = matchMedia('(prefers-color-scheme: dark)');
@@ -43,6 +47,7 @@ const PANELS = {
   session: (args) => views.renderDetail(panel, args.sessionId),
   apps: () => renderApps(panel, { client, run: (text) => command.run(text) }),
   skydive: () => renderSkydive(panel, { client, run: (text) => command.run(text) }),
+  settings: () => renderSettings(panel, { client, ask: popup.ask, open: openPanel, talks: Boolean(voice) }),
 };
 function openPanel(name, args = {}) {
   closePanelContent?.();
@@ -80,7 +85,7 @@ function closePanel() {
 }
 const togglePanel = (name) => (open && open.name === name ? closePanel() : openPanel(name));
 function markPanelButtons() {
-  for (const name of ['sessions', 'apps', 'skydive']) $(`open-${name}`).setAttribute('aria-expanded', String(open?.name === name));
+  for (const name of ['sessions', 'apps', 'skydive', 'settings']) $(`open-${name}`).setAttribute('aria-expanded', String(open?.name === name));
 }
 panel.addEventListener('panel-close', closePanel);
 
@@ -189,6 +194,9 @@ $('open-apps').innerHTML = `${icon('blocks')}<span>Apps</span>`;
 $('open-apps').setAttribute('aria-label', 'Apps the board can read');
 $('open-skydive').innerHTML = `${icon(voice ? 'laptop' : 'mic')}<span>Skydive</span>`;
 $('open-skydive').setAttribute('aria-label', 'Talk to the board with Skydive');
+$('open-settings').innerHTML = `${icon('settings')}<span>Settings</span>`;
+$('open-settings').setAttribute('aria-label', 'Settings');
+$('open-settings').addEventListener('click', () => togglePanel('settings'));
 $('open-sessions').addEventListener('click', () => togglePanel('sessions'));
 $('open-apps').addEventListener('click', () => togglePanel('apps'));
 $('open-skydive').addEventListener('click', () => togglePanel('skydive'));
@@ -218,6 +226,10 @@ addEventListener('keydown', (event) => {
   if (tool) { event.preventDefault(); board.setTool(tool[0]); }
 });
 
+/* ---- What this Mac still needs, and a newer version: pop-ups instead of commands. The Mac app's own menu opens the panel ---- */
+startSetup({ client, popup, openPanel });
+addEventListener('manifest-open', ({ detail }) => { openPanel('settings'); if (detail === 'updates') client.updating('check').catch((error) => status(`Could not look for a newer version: ${error.message}`, 'problem')); });
+
 /* ---- Glass ---- */
 for (const pane of document.querySelectorAll('.glass')) liquify(pane);
 
@@ -227,7 +239,7 @@ client.on('online', (online) => {
   clearTimeout(offlineTimer);
   if (online) { $('offline').hidden = true; return; }
   // A blink while the board restarts is not worth a warning.
-  offlineTimer = setTimeout(() => { $('offline').hidden = false; $('offline').textContent = 'The board stopped. Open "Start Manifest" again and this page picks up where it was.'; }, 2500);
+  offlineTimer = setTimeout(() => { $('offline').hidden = false; $('offline').textContent = client.update.state === 'working' ? 'Manifest is opening again. This takes a moment.' : 'The board stopped. Open Manifest again and this page picks up where it was.'; }, 2500);
 });
 client.on('problem', (message) => status(message, 'problem'));
 client.connect();

@@ -168,7 +168,7 @@ const noteOf = (problem, app) => NOTES[problem]?.(app) || `${app} cannot be foll
 const CLOSED = (app) => Object.assign(say(`${app} was closed while the board was looking in it. Leave it open this time`), { problem: 'closed' });
 export const MOVED = (app) => Object.assign(say(`${app} went to another page while the board was looking, so it was left there. Wait until the board is done this time`), { problem: 'moved' });
 /** The first Manifest Reader could only read: it takes no notice of a step, and knows no apps that are closed. */
-export const OLD_READER = (app) => `The Manifest Reader on this Mac is an older one. It can read what ${app} shows, but not go to another page in it. Open that page yourself first, or install Manifest again`;
+export const OLD_READER = (app) => `The Manifest Reader on this Mac is an older one. It can read what ${app} shows, but not go to another page in it. Open that page yourself first, or press Update in Settings`;
 
 /* ---------------- Asking the small app ---------------- */
 

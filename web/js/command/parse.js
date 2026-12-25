@@ -1,42 +1,60 @@
 // What a sentence means. Simple board commands come back as changes to make at once; anything else goes to Claude. Pure, no DOM.
-import { applyOps, byNumber } from '../shared/ops.js';
+import { applyOps, boundsOf, boxOf, byNumber, numbered } from '../shared/ops.js';
+import { corrected, correctionIn } from '../voice.js';
 import { adding } from './add.js';
 import { reading } from './apps.js';
 import { changing } from './change.js';
+import { clearing, removing } from './clear.js';
 import { looking, plainZoom } from './look.js';
+import { choosing } from './settings.js';
+import { withContents } from '../shared/place.js';
 import { videos } from './video.js';
 import { mend, working } from './work.js';
-import { COLOR, elsewhere, BOARD_COLOR, named, NUMBER, noSuch, Problem, straighten, stripLead, stripTail, wordToNumber } from './words.js';
+import { COLOR, elsewhere, BOARD_COLOR, listed, named, NUMBER, noSuch, numbersFor, Problem, refs, straighten, stripLead, stripTail, wordToNumber } from './words.js';
 
 const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], sources: [], viewport: null, ...ctx, board: ctx.board || { items: {}, order: [] } });
 
 /**
- * parse(text, { board, selection, sessions, viewport, sources?, recent?, scene?, by? }) returns one of
- *   {kind:'ops', ops, label, say, reveal?, fit?, scene?} · {kind:'view', action, args, say} · {kind:'ai', prompt, targets} · {kind:'problem', say, tone?:'info'}
- * `recent` is what the last command touched, for "it" when nothing is selected. `scene` is the id of the scene last shown.
+ * parse(text, { board, selection, sessions, viewport, sources?, recent?, scene?, by?, last?, places? }) returns one of
+ *   {kind:'ops', ops, label, say, reveal?, fit?, scene?} · {kind:'view', action, args, say} · {kind:'ai', prompt, targets, otherwise?} · {kind:'problem', say, tone?:'info'}
+ * `recent` is what the last command touched, for "it" when nothing is selected. `scene` is the id of the scene last shown. `last` is what `remember` made of the
+ * last command, for "a bit further", and `places` where things were before they were moved: { id: box }.
+ * A 'problem' is certain: there is nothing to do. What was only not understood goes to Claude, and `otherwise` is what to say when Claude cannot be asked.
  */
 export function parse(text, options) {
   const ctx = context(options); const raw = straighten(text);
-  const free = (stripLead(raw) || raw).replace(FIRST, ''); const cmd = plainZoom(stripTail(free)).replace(/\bclaude(?:'s)?(?: code)? (?=sessions?\b)/gi, '');
+  const free = (stripLead(raw) || raw).replace(FIRST, ''); const cmd = plainZoom(stripTail(free)).replace(/\bclaude(?:'s)?(?: code)? (?=sessions?\b)/gi, '').replace(/^(?:(?:no|nope|nah|wait|ok|okay|sorry|actually)[\s,]+)*(?:take|get|pull|bring|move) (.+?) (?:back )?out(?: again)?$/i, (all, what) => outOfFrame(what, ctx) || all);
   if (!cmd) return { kind: 'problem', say: 'Type or say what the board should do, for example "connect 3 to 5".' };
-  try {
-    const found = follow(free, cmd, ctx); if (found) return found;
-    const other = plainly(cmd, ctx); const again = other !== cmd && follow(other, other, ctx); if (again) return again;
-    return { kind: 'ai', prompt: raw, targets: targetsIn(cmd, ctx) };
-  } catch (error) {
-    return asProblem(error);
-  }
+  let doubt = null; const read = (one, two) => { try { return follow(one, two, ctx); } catch (error) { if (error instanceof Problem && !error.sure) { doubt ||= error; return null; } return asProblem(error); } };
+  // "Line up the ones on the left": which ones comes before where to.
+  const those = /\bthe ones? (?:on|at|in|to) the\b/i.test(cmd) && !SAID.test(cmd) ? numbersFor(cmd, ctx, { safe: true }) : null; const named_ = those?.ids.length ? those.text : null;
+  let found = named_ ? read(named_, named_) : read(free, cmd); if (found) return found;
+  // What would take something off is never read a second way.
+  const other = doubt?.last ? cmd : plainly(cmd, ctx); if (other !== cmd && (found = read(other, other))) return found;
+  const at = other.search(SAID); const head = at < 0 ? other : other.slice(0, at); const there = numbersFor(head, ctx, { safe: Boolean(doubt?.last) }); const exact = there.text + other.slice(head.length);
+  if (there.ids.length && !doubt?.last && exact !== other && (found = read(exact, exact))) return found;
+  try { return { kind: 'ai', prompt: raw, targets: [...new Set([...targetsIn(there.ids.length ? exact : cmd, ctx), ...there.ids])], ...(doubt && { otherwise: doubt.message }) }; } catch (error) { return asProblem(error); }
+}
+/** "Take 6 out" of the frame it is in, and only off the board when it is in none. */
+function outOfFrame(what, ctx) {
+  let ids = null; try { ids = refs(what, ctx, { names: true, loose: true, sounds: false })?.ids; } catch (error) { if (error instanceof Problem) return null; throw error; }
+  const frame = ids?.length && numbered(ctx.board).find((f) => { const held = f.type === 'frame' && withContents(ctx.board, [f.id]); return held && ids.every((id) => id !== f.id && held.includes(id)); });
+  return frame && ids.every((id) => ctx.board.items[id].n) ? `take ${listed(ids.map((id) => ctx.board.items[id].n))} out of ${frame.n}` : null;
 }
 function asProblem(error) {
   if (!(error instanceof Problem)) throw error;
   return { kind: 'problem', say: error.message, ...(error.tone === 'info' && { tone: 'info' }), ...(error.about && { about: error.about }) };
 }
 
+/** The first rule that understands the sentence wins. One that only thinks it does leaves the word to the next, except where something would be taken off. */
 function follow(free, cmd, ctx) {
-  for (const [rules, words] of [[videos, free], [looking.free, free], [looking.first, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
-    for (const rule of rules) { const found = rule(words, ctx); if (found) return found; }
+  let doubt = null;
+  for (const [rules, words] of [[videos, free], [looking.free, free], [looking.first, cmd], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
+    for (const rule of rules) {
+      try { const found = rule(words, ctx); if (found) return found; } catch (error) { if (!(error instanceof Problem) || error.sure) throw error; if (rule === clearing || rule === removing) throw Object.assign(error, { last: true }); doubt ||= error; }
+    }
   }
-  return null;
+  if (doubt) throw doubt; return null;
 }
 
 /* ---- The same command in fewer words ---- */
@@ -62,7 +80,7 @@ const ROUND = [
   [/^(?:take|grab|get|pick up|pick|select|find) (.+?),? and (?:then )?(move|put|place|make|connect|link|bring|send|set|drag|slide|stick|push|pull|turn|resize|shrink|enlarge|duplicate|copy|swap|drop|throw) (?:it|them|that|this|those|these)\b/i, '$2 $1'],
   [rx(`^(${AT.replace('.+', '(?:#|number |card |the )?\\S+(?: one)?')}),? (?:i want |i need |please )?(?:put|place|move|add|stick) (?!an? |another )(.+)$`), 'put $2 $1'],
   [/^(?:make|have) (.+?) (?:point|go|lead|connect) to (.+)$/i, 'connect $1 to $2'], [/^stack (.+?) ((?:right )?(?:on top of|on|under|underneath|below|above)) (.+)$/i, 'put $1 $2 $3'], [/^(put .+?) on (?=(?:the )?\S+(?: one)?$)(?!(?:the )?(?:left|right|top|bottom|board|screen)\b)/i, '$1 on top of '],
-  [/^(?:move|shift|nudge|scoot|slide)(?: over)?(?: to the| to)? (left|right|up|down)( .+)?$/i, 'move it $1$2'], [rx(`^(?:in |to )?(${COLOR})$`), 'make it $1'], [/^(?:to the )?(left|right|up|down)( a (?:little )?(?:bit|little|lot))?$/i, 'move it $1$2'], [/^line (.+?) up (?:with|to) (.+)$/i, 'line up $1 and $2'], [rx(`^(?:make |even |a bit |a little |much |way )*(${BIG})$`), 'make it $1'],
+  [/^(?:move|shift|nudge|scoot|slide)(?: over)?(?: to the| to)? (left|right|up|down)( .+)?$/i, 'move it $1$2'], [rx(`^(?:in |to )?(${COLOR})$`), 'make it $1'], [/^(?:(a (?:little )?(?:bit|little|lot)|slightly) )?(?:more |further |over )*(?:to the )?(left|right|up|down)( a (?:little )?(?:bit|little|lot))?$/i, (all, bit, way, late) => `move it ${way}${late || (bit ? ` ${bit}` : '')}`], [/^line (.+?) up (?:with|to) (.+)$/i, 'line up $1 and $2'], [rx(`^(?:make |even |a bit |a little |much |way )*(${BIG})$`), 'make it $1'],
   [/^(?:show|see|view|let me see|i want to see|open|look at)(?: me)? (.+?) (?:bigger|closer|larger|up close|close up|in (?:more )?detail|full size|on its own)$/i, 'zoom to $1'],
 ];
 /** Wishes and statements: "1 should be next to 4", "it's too small". The first that fits is what they want. */
@@ -91,7 +109,7 @@ function plainly(cmd, ctx) {
 /* ---- What a request for Claude points at ---- */
 const KIND = '(?:cards?|items?|notes?|sessions?|agents?|box(?:es)?|charts?|graphs?|visuals?|diagrams?|drawings?|shapes?|frames?|images?|pictures?|circles?|plates?|numbers?)';
 const SURE_VERB = '(?:turn|change|update|edit|redo|redraw|fix|explain|summari[sz]e|compare|improve|rewrite|simplify|extend|expand|describe|convert|animate|annotate|rebuild|replace|translate|finish|connect|colou?r|move|rename|remove|delete)';
-const SOFT_WORD = '(?:make|draw|give|show|use|take|split|label|highlight|about|on|in|of|with|beside|near|next to|under|above|below|between|around|to|from|for|into|inside|like|and|what)';
+const SOFT_WORD = '(?:make|draw|give|show|use|take|put|place|bring|push|pull|resize|swap|shift|slide|drag|group|split|label|highlight|about|on|in|of|with|beside|near|next to|under|above|below|between|around|to|from|for|into|inside|like|and|what)';
 const COUNTED = /^\s*(?:%|°|[.:/-]\d|k\b|m\b|x\b|px\b|st\b|nd\b|rd\b|th\b|am\b|pm\b|(?:more|other|most|biggest|largest|longest|latest|recent|best|top|different|new|separate|main|key|random|busiest|big|small|by|or|percent|day|week|hour|minute|month|year|second|step|column|row|part|point|line|page|word|people|person|out of)\b|(?!(?:is|has|was|as|this|its|does|plus|across|vs|versus|looks|says|shows|less)\b)[a-z]+s\b)/i;
 const GOES_ON = rx(`^\\s*(?:$|[,.;:!?]|(?:to|into|and|so|as|a|an|the|with|in|on|by|from|look|more|less|like|that|which|is|has|for|using|again|instead|but|show|did|does|needs|${BOARD_COLOR}|\\w+er)\\b)`);
 function rx(source) { return new RegExp(source, 'i'); }
@@ -172,14 +190,14 @@ const clone = (board) => ({ ...board, items: Object.fromEntries(Object.entries(b
 export const touched = (result) => (result.kind === 'ops' ? result.reveal : result.about || result.args?.ids || (result.args?.id && !result.args.box ? [result.args.id] : null)) || [];
 
 /**
- * The commands in a sentence, in order. More than one only when every part is a simple command by itself; otherwise the whole
- * sentence is one request. Each part is read against the board as the parts before it leave it, so "it" and new numbers work.
+ * The commands in a sentence, in order. More than one only when every part is a simple command by itself, or when the last part is for Claude and has nothing to
+ * do with those before it; otherwise the whole sentence is one request. Each part is read against the board as the parts before it leave it, so "it" and new
+ * numbers work.
  */
 export function parseAll(text, options) {
+  const ctx = context(options); const next = onward(text, ctx); if (next) return [next];
   const steps = heardOut(text, options); if (steps.length > 1 || steps[0].kind !== 'ai') return steps;
-  const ctx = context(options); const cmd = stripTail(stripLead(straighten(mend(text))));
-  try { for (const rule of changing.late) { const found = rule(cmd, ctx); if (found) return [found]; } } catch (error) { return [asProblem(error)]; }
-  return steps;
+  return misheard(text, ctx) || steps;
 }
 function heardOut(text, options) {
   const steps = readOrMend(text, options); if (steps.length > 1 || steps[0].kind !== 'ai') return steps;
@@ -195,7 +213,8 @@ function readOrMend(text, options) {
   const again = readAll(better, options);
   if (sure(again)) return again;
   // Claude gets the words as they came, and reads through a lost letter by itself. What they point at is worked out here.
-  if (heard[0].kind === 'ai') return again[0].kind === 'ai' ? [{ ...heard[0], targets: again[0].targets.length ? again[0].targets : heard[0].targets }] : again;
+  const otherwise = heard[0].otherwise || again[0].otherwise;
+  if (heard[0].kind === 'ai') return again[0].kind === 'ai' ? [{ ...heard[0], targets: again[0].targets.length ? again[0].targets : heard[0].targets, ...(otherwise && { otherwise }) }] : again;
   return heard;
 }
 const done = (step) => step.kind === 'ops' || step.kind === 'view' || step.tone === 'info';
@@ -231,9 +250,12 @@ function readParts(text, parts, options) {
   const change = (ops) => { applyOps(real, ops); now.real = real; now.board = clone(real); for (const item of Object.values(ctx.board.items)) if (item.n && now.board.items[item.id]) now.board.items[item.id].n = item.n; };
   const queue = [...parts]; const all = new Set(); let verb = '';
   while (queue.length) {
-    const part = queue.shift(); const step = parse(part, now); const several = !done(step) && steps.length < 12 && shared(part, verb, now); if (several && several[0] !== part) { queue.unshift(...several); continue; }
+    const part = queue.shift(); const step = (!steps.length && onward(part, now)) || parse(part, now); const several = !done(step) && steps.length < 12 && shared(part, verb, now); if (several && several[0] !== part) { queue.unshift(...several); continue; }
     verb = stripLead(part).match(CARRIED)?.[0] || '';
-    if (step.kind === 'ai') return [parse(text, ctx)];
+    if (step.kind === 'ai') {
+      const at = steps.length ? straighten(text).lastIndexOf(part) : -1; const rest = at > 0 && restFor(steps, straighten(text).slice(at), now); if (rest) return [...steps, rest];
+      const whole = parse(text, ctx); return [whole.kind === 'ai' && step.otherwise && !whole.otherwise ? { ...whole, otherwise: step.otherwise } : whole];
+    }
     if (step.kind === 'problem' && step.tone !== 'info') {
       const whole = parse(text, ctx);
       return [whole.kind === 'ops' || whole.kind === 'view' || (whole.kind === 'ai' && elsewhere(text, ctx.sources)) ? whole : { kind: 'problem', say: `${step.say.replace(/\.?$/, '.')} Nothing was changed.` }];
@@ -242,7 +264,149 @@ function readParts(text, parts, options) {
     if (step.args?.box) now.scene = step.args.id;
     const about = touched(step).filter((id) => now.board.items[id]);
     if (about.length) { now.selection = about; now.recent = about; for (const id of about) all.add(id); now.both = about.length > 1 ? about : step.both || (all.size > 1 ? [...all] : null); }
-    steps.push(step);
+    SAID_AS.set(step, part); steps.push(step);
   }
+  if (steps.length > 1) for (const step of steps) ONE_OF_SEVERAL.add(step);
   return steps;
+}
+/** What is left for Claude after some certain steps, or null when those could change what it means: then Claude gets all of it. */
+const APART = ['theme', 'model', 'panel', 'close', 'zoomIn', 'zoomOut', 'zoomScale', 'fit', 'pan', 'limit', 'update'];
+const POINTS = rx(`\\b(?:it|its|this|that|them|these|those|they|their|there|here|ones?|everything|all|rest|others?|same|next|first|last|${NUMBER})\\b`);
+const NEW_THING = /^(?:draw|make|create|show|chart|plot|build|add|open|find|get|give)(?: me)? (?:an?|my|some|the) (?!(?:\S+ )?(?:summary|comparison|overview|legend|title|label|heading|note|copy|list)$)\S/i;
+function restFor(steps, text, ctx) {
+  const words = stripLead(text); if (!steps.every((s) => (s.kind === 'view' && APART.includes(s.action)) || (!POINTS.test(words) && NEW_THING.test(words) && (s.kind === 'ops' || s.action === 'undo')))) return null;
+  const step = parse(text, { ...ctx, selection: [], recent: [] }); return step.kind === 'ai' ? step : null;
+}
+
+/* ---- What is said about the last command: "a bit further", "too far", "no, the other side", "not that one, 7", "the same for 5" ---- */
+const ONE_OF_SEVERAL = new WeakSet(); const SAID_AS = new WeakMap(); // the words behind a step, where a sentence had more than one or the board found them
+export const boxesOf = (ids, board) => Object.fromEntries((ids || []).filter((id) => board.items[id] && board.items[id].type !== 'arrow').map((id) => { const { x, y, w, h } = boxOf(board, board.items[id]); return [id, { x, y, w, h }]; }));
+/** What to keep of a command for `ctx.last`. `was` is `boxesOf` what it touches, from before it was carried out. */
+export function remember(step, text, was, board) {
+  const ids = touched(step).filter((id) => board.items[id]); const now = boxesOf(ids, board); const both = ids.filter((id) => was[id] && now[id]); const by = both.map((id) => [now[id].x - was[id].x, now[id].y - was[id].y]);
+  const lead = both.find((id, i) => Math.hypot(...by[i]) > 2 || was[id].w !== now[id].w || was[id].h !== now[id].h) || both[0]; const [a, b] = [was[lead], now[lead]];
+  return { text: SAID_AS.get(step) || text, several: ONE_OF_SEVERAL.has(step), kind: step.kind, action: step.action || null, ids, both: step.both || null, gone: step.kind === 'ops' && step.ops.some((o) => o.op === 'remove'), was, args: step.args || null, laid: by.length > 1 && by.some(([x, y]) => Math.hypot(x - by[0][0], y - by[0][1]) > 2), moved: lead ? [b.x + b.w / 2 - a.x - a.w / 2, b.y + b.h / 2 - a.y - a.h / 2] : [0, 0], grew: lead ? [b.w / a.w, b.h / a.h] : [1, 1], size: b ? [b.w, b.h] : null };
+}
+const OTHER_WAY = { left: 'right', right: 'left', top: 'bottom', bottom: 'top', up: 'down', down: 'up', above: 'below', below: 'above', under: 'above', bigger: 'smaller', smaller: 'bigger', larger: 'smaller', wider: 'narrower', narrower: 'wider', taller: 'shorter', shorter: 'taller' };
+const LESS_OF = { big: 'smaller', large: 'smaller', small: 'bigger', tiny: 'bigger', wide: 'narrower', narrow: 'wider', tall: 'shorter', high: 'shorter', short: 'taller' }; const MORE_OF = { big: 'bigger', large: 'bigger', small: 'smaller', tiny: 'smaller', wide: 'wider', narrow: 'narrower', tall: 'taller', high: 'taller', short: 'shorter' };
+const WAYS = new RegExp(`\\b(?:${Object.keys(OTHER_WAY).join('|')})\\b`, 'gi');
+const turnedRound = (text) => { const joined = text.match(/^((?:connect|link|join) )(.+) (to|with) (.+)$/i); if (joined) return `${joined[1]}${joined[4]} ${joined[3]} ${joined[2]}`; const out = text.replace(/\bzoom (in|out)\b/i, (_, w) => `zoom ${/in/i.test(w) ? 'out' : 'in'}`).replace(WAYS, (w) => OTHER_WAY[w.toLowerCase()]); return out === text ? null : out; };
+const BIT = '(?:(?:just )?(?:a )?(?:(?:little|tiny|wee) )?(?:bit|touch|tad|little)|slightly|some)'; const LOT = '(?:much|a lot|lots|way|far|a whole lot)';
+const SIZES = '(?:big|large|small|tiny|wide|narrow|tall|high|short)';
+const FIT = {
+  again: /^(?:(?:do|try) (?:(?:it|that|this)|(?:exactly )?the same(?: thing)?) )?(?:again|once more|one more time|another time)$|^(?:do )?(?:exactly )?the same(?: thing)? again$|^repeat(?: (?:it|that))?$/i,
+  more: rx(`^(?:(?:and|even|still|go|keep|move it|make it|${BIT}|${LOT}) )*(?:more|further|farther)(?: (?:of (?:that|it)|(?:in )?that (?:way|direction)|over|away|off|apart))?(?: (?:${BIT}|${LOT}))?$|^(?:keep going|go on|continue|a little bit|a bit)$`),
+  less: rx(`^(?:(?:(?:that|it|this|they|now it|which)(?:'?s| is| was|'re| are)|still|way|much|${BIT}|just|far|now|not) )*(?:too (?:far|much|(${SIZES}))|(?:so|that|quite so|as) (?:far|much|(${SIZES}))|less(?: far| much)?|(?:go |come |move (?:it )?)?back (?:${BIT}|half ?way)|half(?: of)? (?:that|as (?:much|far)))$`),
+  way: rx(`^(?:(?:go|move it|${BIT}|${LOT}|even|still|and) )*(?:more|further|farther)(?: over)?(?: to(?:wards?)?)?(?: the)? (left|right|top|bottom|up|down)$`), close: rx(`^(?:(?:(?:that|it|this|they)(?:'?s| is|'re| are)|still|way|much|${BIT}|not|quite) )*(?:(?:too|so|that) (?:close|near|tight))(?: together)?$`),
+  short: rx(`^(?:(?:(?:that|it|this|they)(?:'?s| is|'re| are)|still) )*not (?:nearly |quite )?(?:far|(${SIZES})) enough$`), view: /^(?:(?:go|zoom|take me|bring me|move|and) )*back(?: again)?(?: (?:to )?where (?:i|we) (?:was|were)(?: before)?)?$/i,
+  side: /^(?:on |to |at )?(?:the |its |to )*(?:(?:other|opposite|wrong) (?:side|way|direction|end)(?: round| around)?|opposite|reverse)(?: of (?:it|that))?$/i,
+  near: rx(`^(?:(?:${BIT}|${LOT}|even|still|not|move it|bring it) )*(?:closer|nearer|close enough|near enough)(?: together)?(?: ${BIT})?$`),
+  at: /^(?:on |to |at |in )?(?:the )?(left|right|top|bottom|above|below|under|underneath|middle|cent(?:er|re))(?: hand)?(?: side| edge| corner)?(?: of (?:it|that))?$/i,
+  same: /^(?:(?:do |and |now )*(?:exactly )?(?:the )?same(?: thing)?(?: again)? (?:for|with|to|on) (.+)|(.+?) (?:too|as well|also)|(?:and|also|now|then|next) ((?:number |card )?#?\d+(?:(?:,| and|, and) #?\d+)*))$/i,
+  back: /^(?:put|move|bring|get|take|set) (.+?) back(?: (?:to )?(?:where|how|the way|as) (?:it|they)(?:'d| had)?(?: (?:was|were|been|used to be))?(?: before)?| (?:in|to) (?:its|their|the) (?:(?:old|original|last|previous) )?(?:places?|spots?|positions?))$/i,
+};
+/** What a sentence asks for that only makes sense after the last command, or null. A correction comes back as {kind:'view', action:'instead', args:{text}}: the last command is taken back and `text` is done in its place. */
+function onward(text, ctx) {
+  const { last, places = {} } = ctx; const raw = straighten(text).replace(/[\s,.!?]+$/, '');
+  const alive = (ids) => (ids || []).filter((id) => ctx.board.items[id]); const plates = (ids) => listed(ids.map((id) => ctx.board.items[id].n).filter(Boolean));
+  const plain = stripTail(raw.replace(/^(?:(?:ok(?:ay)?|oh|ah|h+m+|u+h+|u+m+|well|so|please|yeah|yes)(?=[\s,.])[\s,.]+)+/i, '')); let m = plain.replace(/^(?:no|wait)[\s,.]+/i, '').match(FIT.back);
+  if (m) {
+    let ids = null; try { ids = refs(m[1], ctx, { names: true, loose: true, sounds: false })?.ids; } catch (error) { if (!(error instanceof Problem)) throw error; if (error.sure) return asProblem(error); }
+    if (last?.kind === 'ops' && (!ids || last.gone || (ids.length === last.ids.length && ids.every((id) => last.ids.includes(id))))) return { kind: 'view', action: 'undo', args: { times: 1 }, say: '' };
+    const known = (ids || []).filter((id) => places[id]); if (!known.length) return null; const say = `Put ${plates(known)} back where ${known.length > 1 ? 'they were' : 'it was'}`;
+    return { kind: 'ops', ops: known.map((id) => ({ op: 'update', id, patch: { x: places[id].x, y: places[id].y } })), label: say, say, reveal: known };
+  }
+  const never = /^(?:no+|nope|nah|wrong)$/i.test(plain); if (!last || last.kind === 'ai') return never && last?.changes?.length ? { kind: 'view', action: 'undo', args: { times: 1 }, say: '' } : null;
+  const like = plain.match(/^(?:(?:do )?(?:the )?same(?: thing)?|like (?:before|that|last time))(?: again| as before)?,? (?:but|only|just|except)(?: now| this time)? (.+)$/i); const no = like || /^(?:no|nope|nah|wait|sorry|wrong|not (?:that|this|there|like that)|i mean|i meant|i said|rather|actually)\b/i.test(plain) || /\binstead$/i.test(raw);
+  const words = like ? like[1] : plain.replace(/^(?:(?:no|nope|nah|wait|sorry|wrong|actually|not (?:that|this|there|like that)(?! one)|i mean|i meant|i said|rather|but|and)(?=[\s,.])[\s,.]+)+/i, '').replace(/^(?:put|move|place|make) (?:it|them) (?=(?:on |to |at )?(?:the )?(?:other|opposite)\b)/i, '');
+  const mine = alive(last.ids); const picked = alive(ctx.selection); const here = picked.length ? picked : mine; const it = here.length > 1 ? 'them' : 'it';
+  const [dx, dy] = last.moved; const [gw, gh] = last.grew; const grew = Math.abs(gw - 1) > 0.02 || Math.abs(gh - 1) > 0.02; const moved = !grew && Math.hypot(dx, dy) > 2; const across = Math.abs(dx) >= Math.abs(dy);
+  const others = alive(last.both).filter((id) => !last.ids.includes(id)); const target = others.length ? others : ctx.board.order.filter((id) => !last.ids.includes(id) && ctx.board.items[id].n && last.ids.length && (last.text.match(/\d+/g) || []).map(Number).includes(ctx.board.items[id].n)); const beside = moved && target.length > 0;
+  const run = (said, ids = here) => { const step = parse(said, { ...ctx, last: null, selection: ids, recent: ids }); if (!done(step)) return null; SAID_AS.set(step, said); return step; };
+  const instead = (said) => (said && readAll(said, { ...ctx, last: null, selection: last.gone ? ctx.selection : mine }).every(done) ? { kind: 'view', action: 'instead', args: { text: said }, say: '' } : null);
+  // What stood right against it does so on the other side as well.
+  const across_ = () => { const [a, b] = [boundsOf(ctx.board, here), boundsOf(ctx.board, target)]; const at = (v) => Math.abs(v) < 1; return at(b.y - a.y - a.h) ? 'bottom' : at(a.y - b.y - b.h) ? 'top' : at(b.x - a.x - a.w) ? 'right' : at(a.x - b.x - b.w) ? 'left' : null; };
+  const opposite = () => { const edge = across_(); return (edge && run(`move ${it} to the ${edge} edge of ${plates(target)}`)) || run(`move ${it} to the other side of ${plates(target)}`); }; const zoomed = ['zoomIn', 'zoomOut', 'pan', 'undo', 'redo'].includes(last.action);
+  if (never && !last.view) return last.kind === 'ops' ? { kind: 'view', action: 'undo', args: { times: 1 }, say: '' } : null;
+
+  if (last.view && (never || FIT.view.test(words))) return { kind: 'view', action: 'lookAt', args: { box: last.view }, say: 'Back to where you were' };
+  if (/^zoom(?:In|Out)$/.test(last.action) && !picked.length && /^(?:bigger|larger|closer|smaller)$/i.test(words)) return run(/smaller/i.test(words) ? 'zoom out' : 'zoom in');
+  // The same, or more of it. After something was taken off, nobody can tell what "again" would take.
+  if (FIT.again.test(words)) return last.gone ? null : run(last.text);
+  m = words.match(FIT.way); if (m && (moved || last.action === 'pan')) return run(last.action === 'pan' ? `scroll ${{ top: 'up', bottom: 'down' }[m[1].toLowerCase()] || m[1]}` : `move ${it} ${{ top: 'up', bottom: 'down' }[m[1].toLowerCase()] || m[1]}${rx(`\\b${BIT}\\b`).test(words) ? ' a bit' : ''}`);
+  m = words.match(FIT.short); if (m) return m[1] ? run(`make ${it} ${MORE_OF[m[1].toLowerCase()]}`) : onward('further', ctx);
+  // Beside another one, "further" and "closer" are about the space between the two.
+  const apart = (by) => { const [a, b] = [boundsOf(ctx.board, here), boundsOf(ctx.board, target)]; const way = a.x >= b.x + b.w ? 'right' : a.x + a.w <= b.x ? 'left' : a.y >= b.y + b.h ? 'down' : 'up'; const step = run(`move ${it} ${way} ${by} pixels`); return step && Object.assign(step, { both: [...here, ...target] }); };
+  if (beside && FIT.close.test(words)) return apart(80);
+  if (FIT.more.test(words) && !last.gone) {
+    const much = rx(`\\b${LOT}\\b`).test(words) ? 'a lot ' : rx(`\\b${BIT}\\b`).test(words) ? 'a bit ' : '';
+    if (zoomed) return run(last.text); if (grew) return run(`make ${it} ${much}${Math.abs(gw - gh) < 0.05 ? (gw > 1 ? 'bigger' : 'smaller') : Math.abs(gw - 1) > Math.abs(gh - 1) ? (gw > 1 ? 'wider' : 'narrower') : gh > 1 ? 'taller' : 'shorter'}`);
+    if (beside) return /further|farther|away|apart/i.test(words) ? (/lot/.test(much) ? run(`move ${it} away from ${plates(target)}`) : apart(much ? 80 : 160)) : null; if (!moved || last.laid) return null;
+    const ways = [Math.abs(dx) > Math.abs(dy) * 0.4 && (dx < 0 ? 'left' : 'right'), Math.abs(dy) > Math.abs(dx) * 0.4 && (dy < 0 ? 'up' : 'down')].filter(Boolean); return run(`move ${it} ${ways.join(' and ')}${much ? ` ${much.trim()}` : ''}`);
+  }
+  if (FIT.near.test(words) && target.length && moved) return run(`move ${it} closer to ${plates(target)}`);
+  m = words.match(FIT.less);
+  if (m && !last.gone) {
+    if (last.action === 'zoomIn' || last.action === 'zoomOut') return run(last.action === 'zoomIn' ? 'zoom out' : 'zoom in');
+    if (last.action === 'pan') return { kind: 'view', action: 'pan', args: { x: -last.args.x / 2, y: -last.args.y / 2 }, say: 'Moved the view back a bit' }; const size = (m[1] || m[2] || '').toLowerCase();
+    if (grew || size) {
+      const much = /big|large|wide|tall|high/.test(size); const same = !size || (/wide|narrow/.test(size) ? gw : /tall|high|short/.test(size) ? gh : gw * gh) > 1 === much; if (!grew || !same) return size && last.kind === 'ops' ? run(`make ${it} ${LESS_OF[size]}`) : null;
+      if (Math.abs(gw - gh) < 0.05) return run(`scale ${it} to ${(100 / Math.sqrt(gw)).toFixed(1)}%`); const flat = Math.abs(gw - 1) > Math.abs(gh - 1); const less = run(`make ${it} ${Math.round(flat ? last.size[0] / Math.sqrt(gw) : last.size[1] / Math.sqrt(gh))} ${flat ? 'wide' : 'tall'}`); return less && Object.assign(less, { say: `Made ${plates(here)} ${flat ? (gw > 1 ? 'narrower' : 'wider') : gh > 1 ? 'shorter' : 'taller'}` });
+    }
+    if (moved && !beside) return run(`move ${it} ${across ? (dx < 0 ? 'right' : 'left') : dy < 0 ? 'down' : 'up'} ${Math.max(10, Math.round(Math.max(Math.abs(dx), Math.abs(dy)) / 2))} pixels`); return null;
+  }
+  // The other side of the same thing, or the other way.
+  if (last.several && /round|reverse|opposite$/i.test(words)) return null; // "6 bigger and 7 smaller": all of it, and only the last step is known here
+  if (FIT.side.test(words)) return (beside && /side|end/i.test(words) && opposite()) || instead(turnedRound(last.text)) || (beside ? opposite() : null);
+  m = words.match(FIT.at);
+  if (m && (no || /^(?:on|at) /i.test(words))) {
+    const side = m[1].toLowerCase(); const at = { left: 'to the left of', right: 'to the right of', top: 'above', above: 'above', bottom: 'below', below: 'below', under: 'below', underneath: 'below' }[side];
+    if (beside && at) { const found = run(`move ${it} ${at} ${plates(target)}`); if (found) return found; } const said = last.text.replace(WAYS, side === 'underneath' || side === 'under' ? 'below' : side); return said !== last.text ? instead(said) : null;
+  }
+  m = words.match(FIT.same) || plain.match(FIT.same) || raw.match(FIT.same);
+  if (m) {
+    const what = (m[1] || m[2] || m[3]).replace(/^(?:number|card) /i, ''); let ids = null; try { ids = refs(what, ctx, { names: true, sounds: false, everything: false })?.ids; } catch (error) { if (!(error instanceof Problem)) throw error; if (error.sure) return asProblem(error); }
+    const said = ids && plates(ids) && last.text.replace(rx(`\\b(?:it|this|that|them|these|those)\\b|(?:\\b(?:number|card) )?#?\\b\\d+(?:(?:, and|,| and) #?\\d+)*\\b`), plates(ids)); return said && (said !== last.text || alive(last.ids).join() === ids.join()) ? run(said, ids) : null;
+  }
+  // Another place or order for the same things: "no, in a column", "no, next to 5".
+  if (no && (moved || last.laid) && mine.length && mine.every((id) => last.was[id]) && /^(?:in|into|on|onto|at|to|next|beside|under|below|above|over|between|near|around|by|against|inside) /i.test(words)) { const found = instead(`put ${plates(mine)} ${words}`); if (found) return found; }
+  // "No, only 3": in the place of whatever words stood for all of them.
+  const only = words.match(/^(?:just|only) (.+)$/i);
+  if (only && !last.gone && mine.length > 1) {
+    const found = numbersFor(only[1], { ...ctx, selection: mine }); const ids = found.ids.length ? found.ids : (() => { try { return refs(only[1], ctx, { names: true })?.ids || []; } catch (error) { if (error instanceof Problem) return []; throw error; } })();
+    const all = last.text.split(' '); const plated = (ids) => ids.map((id) => ctx.board.items[id].n).filter(Boolean).sort().join(); const key = plated(mine); const them = (said) => { try { return plated(refs(said, { ...ctx, selection: mine }, { names: true, loose: true })?.ids || []); } catch (error) { if (error instanceof Problem) return ''; throw error; } };
+    if (ids.length) for (let n = Math.min(6, all.length - 1); n; n -= 1) for (let i = 1; i + n <= all.length; i += 1) if (them(all.slice(i, i + n).join(' ')) === key) { const done_ = instead([...all.slice(0, i), plates(ids), ...all.slice(i + n)].join(' ')); if (done_) return done_; }
+    return { kind: 'ai', prompt: raw, targets: ids };
+  }
+  // "Not that one, 7", "no, the red one", "I meant 5", "no, move it up".
+  const fix = no && (like ? { words, not: '', sure: true } : correctionIn(raw)); if (!fix || !fix.words) return null;
+  const first = (said) => stripLead(said).split(' ')[0].toLowerCase(); if (first(words) === first(last.text) && words.split(' ').length > 1) return instead(words);
+  const meant = numbersFor(/^(?:the|that|those|my) /i.test(fix.words) ? fix.words : `the ${fix.words}`, { ...ctx, selection: mine }); const read = (said) => readAll(said, { ...ctx, last: null, selection: last.gone ? ctx.selection : mine });
+  // "Scale it to 90%" is what "too big" came to: a number after that is another one of them, not another size.
+  // "Not that one, 7" is about what was just moved or changed, "no, 7" about the last number that was said.
+  const wrong = /\b(?:not (?:that|this)|wrong) one\b/i.test(raw) && mine.length === 1 && ctx.board.items[mine[0]].n; const right = meant.ids.length ? plates(meant.ids) : fix.words.match(/^#?(\d+)$/)?.[1];
+  if (wrong && right) { const other = last.text.replace(rx(`(?<![\\w.])${wrong}(?![\\w%])`), right); const found = other !== last.text && instead(other); if (found) return found; }
+  if (meant.ids.length || /^#?\d+$/.test(fix.words)) { const other = last.text.replace(/\b(?:it|them)\b/i, meant.ids.length ? plates(meant.ids) : fix.words); if (other !== last.text && /\d/.test(last.text) && /%|\b(?:pixels|wide|tall)$/.test(last.text)) return instead(other); }
+  return instead(corrected(last.text, { ...fix, words: meant.ids.length ? plates(meant.ids) : fix.words }, read));
+}
+
+/* ---- Words heard as other words ---- */
+const HEARD = {
+  won: '1', wan: '1', to: '2', too: '2', tree: '3', free: '3', for: '4', fore: '4', fife: '5', sicks: '6', sics: '6', ate: '8', nein: '9', nigh: '9', tent: '10', tin: '10', boarder: 'border', bored: 'border', broader: 'border', conner: 'corner', coroner: 'corner', hedge: 'edge', etch: 'edge', ledge: 'edge', bellow: 'below', blow: 'below',
+  rite: 'right', write: 'right', wright: 'right', sight: 'side', site: 'side', sighed: 'side', besides: 'beside', mood: 'move', moved: 'move', swab: 'swap', swamp: 'swap', collect: 'connect', roe: 'row', raw: 'row', greed: 'grid', nodes: 'notes', knots: 'notes', node: 'note', digger: 'bigger', wilder: 'wider', tailor: 'taller', blew: 'blue', read: 'red',
+};
+const SETS = /^(?:move|put|place|bring|send|push|pull|shift|slide|drag|connect|link|join|swap|switch|make|resize|align|line|stack|group|zoom|colou?r|paint|turn|duplicate|copy)$/;
+/** "Move ate to the boarder of tree": the fewest words read as what they sound like, so that it becomes a command completely. Only when nothing else fits, never for a word that is a name here, and never to take something off. */
+function misheard(text, ctx) {
+  const cmd = stripTail(stripLead(straighten(text))); const words = cmd.split(' '); const bare = words.map((w) => w.toLowerCase().replace(/[,.]$/, '')); if (words.length < 2 || words.length > 16 || !SETS.test(HEARD[bare[0]] || bare[0]) || FREE_TEXT.test(cmd) || elsewhere(cmd, ctx.sources)) return null;
+  // "To the" and "for my" are what they seem, and more than four doubtful words are no slip.
+  const at = bare.flatMap((w, i) => (HEARD[w] && (i || SETS.test(HEARD[w])) && !(/^(?:to|too|for)$/.test(w) && /^(?:the|a|an|my|its|this|that|left|right|top|bottom|be|me)$/.test(bare[i + 1] || '')) && !named(w, ctx).length ? [i] : [])); if (!at.length || at.length > 4) return null;
+  const several = split(cmd).length > 1; const heard = (said) => (several ? readAll(said, { ...ctx, last: null }) : [parse(said, { ...ctx, last: null })]); const sets = Array.from({ length: 2 ** at.length - 1 }, (_, k) => at.filter((_i, b) => (k + 1) & (1 << b))).sort((a, b) => a.length - b.length);
+  let best = null; let size = 0;
+  for (const set of sets) {
+    if (best && set.length > size) break; const said = words.map((w, i) => (set.includes(i) ? HEARD[bare[i]] : w)).join(' '); const steps = heard(said);
+    if (!steps.every((s) => done(s) && s.kind !== 'problem' && !s.ops?.some((o) => o.op === 'remove'))) continue; const key = JSON.stringify(steps.map((s) => (s.ops ? s.ops.map((o) => (o.op === 'add' ? { ...o.item, id: 0 } : o)) : s.args)));
+    if (best && best.key !== key) return null; best ||= { steps, key }; size = set.length; if (steps.length === 1) SAID_AS.set(steps[0], said);
+  }
+  return best && best.steps;
 }

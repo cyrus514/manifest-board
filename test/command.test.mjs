@@ -67,7 +67,7 @@ test('a note next to 3 lands beside it and overlaps nothing', () => {
   const r = ops('add a note next to 3 saying hello'); const it = r.board.items[r.reveal[0]];
   for (const other of Object.values(r.board.items)) { if (other === it || ['arrow', 'scene'].includes(other.type)) continue; assert.ok(!hit(it, other), other.id); }
   assert.equal(r.say, 'Added note 10 next to 3');
-  assert.match(run('add a note saying').say, /what the note should say/);
+  assert.equal(ops('add a note saying').say, 'Added an empty note 10');
 });
 table('shape and text', [
   ['add a box called Database', 'shape', 'rect', 'Database'], ['add a red circle called Hot path', 'shape', 'ellipse', 'Hot path'], ['add a diamond labelled Is it live?', 'shape', 'diamond', 'Is it live?'], ['draw a box called API', 'shape', 'rect', 'API'],
@@ -120,11 +120,11 @@ test('group', () => {
 });
 test('sessions come back by title', () => {
   for (const text of ['add session release notes back', 'bring back the release session', 'add the release notes session', 'put the release notes session back on the board']) { const r = ops(text); assert.equal(r.board.items[r.reveal[0]].sessionId, 's4', text); }
-  assert.match(run('add session unicorn back').say, /No session title matches/); assert.match(view('add the parser session back').say, /already on the board as 1/);
+  assert.match(run('add session unicorn back').otherwise, /No session title matches/); assert.match(view('add the parser session back').say, /already on the board as 1/);
 });
 
 table('view', [
-  ['undo', 'undo', { times: 1 }], ['undo that', 'undo', { times: 1 }], ['undo the last 1', null], ['undo three times', 'undo', { times: 3 }], ['Redo.', 'redo', { times: 1 }], ['zoom in', 'zoomIn', { times: 1 }], ['zoom out a lot', 'zoomOut', { times: 3 }],
+  ['scroll down', 'pan', { x: 0, y: 0.6 }], ['undo', 'undo', { times: 1 }], ['undo that', 'undo', { times: 1 }], ['undo the last 1', null], ['undo three times', 'undo', { times: 3 }], ['Redo.', 'redo', { times: 1 }], ['zoom in', 'zoomIn', { times: 1 }], ['zoom out a lot', 'zoomOut', { times: 3 }],
   ['zoom to 3', 'zoomTo', { ids: ['c'] }], ['show three', 'zoomTo', { ids: ['c'] }], ['go to number 7', 'zoomTo', { ids: ['g'] }], ['zoom to for', 'zoomTo', { ids: ['d'] }], ['show me 3 and 4', 'zoomTo', { ids: ['c', 'd'] }], ['find billing', 'zoomTo', { ids: ['b', 'c'] }], ['where is the roadmap', 'zoomTo', { ids: ['h'] }],
   ['show everything', 'fit', {}], ['fit', 'fit', {}], ['zoom to 50 percent', 'zoomScale', { scale: 0.5 }], ['show working sessions', 'state', { state: 'working', ids: ['a'] }], ["what's waiting for me", 'state', { state: 'waiting', ids: ['b'] }], ['show idle sessions', 'state', { state: 'idle', ids: [] }],
   ['open 1', 'openSession', { sessionId: 's1', id: 'a' }], ['show me the details of two', 'openSession', { sessionId: 's2', id: 'b' }], ['what is 1 doing', 'openSession', { sessionId: 's1', id: 'a' }], ['show the swarm of 1', 'swarm', { id: 'a', sessionId: 's1' }], ['show the swarm', 'swarm', { id: 'a', sessionId: 's1' }],
@@ -150,12 +150,12 @@ table('for Claude', [
 ], (text, targets) => { const r = parse(text, ctx()); assert.equal(r.kind, 'ai', `${r.kind} ${r.say}`); assert.equal(r.prompt, text); assert.equal(r.targets.map((id) => id).sort().join(' '), targets); });
 test('"this" and "it" point at the selection, then at the last thing made', () => {
   assert.deepEqual(parse('turn this into a table', ctx({ selection: ['g'] })).targets, ['g']); assert.deepEqual(parse('make it a pie chart', ctx({ recent: ['g'] })).targets, ['g']);
-  assert.equal(ops('make it red', { recent: ['c'] }).board.items.c.color, 'red'); assert.match(run('make it red').say, /Nothing is selected/);
+  assert.equal(ops('make it red', { recent: ['c'] }).board.items.c.color, 'red'); assert.match(run('make it red').otherwise, /Nothing is selected/); assert.equal(run('make it red').kind, 'ai');
 });
 
 table('problem', [
   ['zoom to 14', 'There is no 14 on the board. The highest number is 9.'], ['connect 3 to fourteen', 'There is no 14 on the board. The highest number is 9.'], ['turn 14 into a bar chart', 'There is no 14 on the board. The highest number is 9.'], ['remove 3 and 12', 'There is no 12 on the board. The highest number is 9.'],
-  ['colour 3 purple', 'The board has no purple. It has red, green, blue, amber, black and white.'], ['', /what the board should do/], ['stop session 1', /only watches sessions/], ['tell 1 to run the tests', /only watches sessions/], ['scroll down', /show everything/], ['find unicorns', /Nothing on the board mentions "unicorns"/], ['colour 1 red', /keeps its colours/],
+  ['colour 3 purple', 'The board has no purple. It has red, green, blue, amber, black and white.'], ['', /what the board should do/], ['stop session 1', /only watches sessions/], ['tell 1 to run the tests', /only watches sessions/], ['colour 1 red', /keeps its colours/],
 ], (text, say) => { const r = parse(text, ctx()); assert.equal(r.kind, 'problem', JSON.stringify(r)); if (typeof say === 'string') assert.equal(r.say, say); else assert.match(r.say, say); });
 test('an empty board says so', () => assert.equal(parse('zoom to 2', { board: emptyBoard() }).say, 'There is no 2 on the board. The board is empty.'));
 

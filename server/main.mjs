@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { delimiter, extname, join, normalize, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,10 @@ import { createSessions } from './sessions.mjs';
 import { cleanEnv, createAI } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
 import { READY } from './ready.mjs';
+import { createSettings } from './settings.mjs';
+import { createSetup } from './setup.mjs';
+import { createShare } from './share.mjs';
+import { createUpdate } from './update.mjs';
 import { createVideos } from './video.mjs';
 import { VISUAL_HEAD } from './visuals.mjs';
 import { boxOf, findSpace, DEFAULT_SIZE } from '../web/js/shared/ops.js';
@@ -25,6 +29,9 @@ const DATA = resolve(process.env.DATA_DIR || HOME_DATA);
 if (!process.env.DATA_DIR && !existsSync(join(DATA, 'board.json')) && existsSync(join(ROOT, 'data', 'board.json')) && DATA !== join(ROOT, 'data')) cpSync(join(ROOT, 'data'), DATA, { recursive: true });
 const CLAUDE = resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
 const ASSETS = join(DATA, 'assets');
+// Tools the board fetched itself, beside its data and not in it: a copy of the board should not carry them along.
+const TOOLS = `${DATA} tools`;
+process.env.PATH = [process.env.PATH, join(TOOLS, 'bin'), join(TOOLS, 'node', 'bin')].filter(Boolean).join(delimiter);
 mkdirSync(ASSETS, { recursive: true });
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.txt': 'text/plain; charset=utf-8' };
@@ -37,9 +44,17 @@ const sessions = createSessions({ claudeDir: CLAUDE, cacheDir: join(DATA, 'cache
 const streams = new Set();
 const MOST_WAITING = 32 * 1048576; // for a page that stopped listening, such as one that sleeps. It loads the board anew when it wakes up
 const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) if (res.writableLength > MOST_WAITING) res.destroy(); else res.write(text); };
-const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0 });
+const settings = createSettings({ dataDir: DATA });
+const setup = createSetup({ tools: TOOLS, cleanEnv, onChange: () => broadcast('setup', setup.state()), onReady: (id) => { if (id === 'claude') { broadcast('ai', ai.info()); feeds.look(); ai.wake(); } } });
+const share = createShare({ root: ROOT, tools: TOOLS });
+const update = createUpdate({ root: ROOT, tools: TOOLS, onChange: () => broadcast('update', update.state()) });
+/** Something the person asked for needs a thing this Mac does not have yet: a pop-up offers to get it. */
+const needs = (id) => setup.needs(id);
+const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0, asksPerHour: () => settings.all().asksPerHour, onAsking: () => broadcast('settings', chosen()), needs });
+/** What the Settings panel shows: the choices, and what the board did with them. */
+const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there });
 const videos = createVideos({ store, feeds });
-const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0 });
+const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs });
 
 store.on('board', (change) => broadcast('board', change));
 store.on('unsaved', (say) => broadcast('unsaved', { say }));
@@ -149,7 +164,7 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
@@ -182,6 +197,22 @@ async function route(req, res) {
     // What a mini-app keeps goes with its item, so it is copied and removed with it. Typing in it is not an undo step.
     const { id, saved, origin } = await readJson(req); if (store.board.items[id]?.type !== 'visual') throw new HttpError(404, 'That item is no longer on the board');
     try { return json(res, 200, { rev: store.commit([{ op: 'update', id, patch: { saved } }], { label: 'Saved', origin: String(origin || 'cli').slice(0, 40), undoable: false }).rev }); } catch (error) { throw new HttpError(400, error.message); }
+  }
+  if (key === 'GET /api/settings') return json(res, 200, chosen());
+  if (key === 'POST /api/settings') {
+    const patch = await readJson(req); try { settings.set(patch); } catch (error) { if (!error.plain) throw error; throw new HttpError(400, error.message); }
+    feeds.limitChanged(); broadcast('settings', chosen()); return json(res, 200, chosen());
+  }
+  // Getting what is missing, and a newer version. The page only names what to do: every command, address and place comes from the board's own code.
+  if (key === 'POST /api/share') { await readJson(req); try { return json(res, 200, { say: (await share.make()).say }); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); } }
+  if (key === 'POST /api/setup' || key === 'POST /api/update' || key === 'POST /api/sessions/open') {
+    const body = await readJson(req);
+    try {
+      if (key === 'POST /api/setup') return json(res, 202, await setup.act(String(body.id || ''), String(body.do || ''), { text: typeof body.text === 'string' ? body.text.slice(0, 2000) : '' }));
+      if (key === 'POST /api/update') return json(res, 202, await update.act(String(body.do || '')));
+      const session = body.id ? sessions.list().find((s) => s.id === body.id) : null; if (body.id && !session) throw new HttpError(404, 'That session is no longer on disk');
+      await setup.openSession(session && { id: session.id, cwd: (await sessions.detail(session.id))?.cwd || session.cwd || null }); return json(res, 202, {});
+    } catch (error) { if (!error.plain) throw error; throw new HttpError(400, error.message); }
   }
   if (key === 'POST /api/sources/look') { await readJson(req); feeds.look(); return json(res, 202, feeds.sources()); }
   // Looking at other apps' windows. Turning it on makes macOS ask the person; nothing here can say yes for them.
@@ -255,7 +286,7 @@ if (process.env.MANIFEST_APP) { process.stdin.on('end', () => close()).on('error
 let closing = false;
 function close() {
   if (closing) return; closing = true;
-  ai.stop(); feeds.stop(); sessions.stop(); store.saveNow();
+  ai.stop(); feeds.stop(); sessions.stop(); setup.stop(); update.stop(); store.saveNow();
   for (const res of streams) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

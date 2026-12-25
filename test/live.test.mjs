@@ -269,7 +269,7 @@ test('what goes wrong is said, and the last data stays', async () => {
   t.f.stop('Switched off'); await t.watch(CHATS.text, 3); assert.deepEqual(t.live(), { state: 'off', every: 1, note: 'Switched off' }); assert.equal(t.calls.answer, 1);
 });
 test('a page Claude could not read for want of plan is read once there is some again, also when nothing on it changed', async () => {
-  let there = true; const page = chat(PEOPLE.slice(1)); const t = follow({ said: 'no', answers: [Object.assign(new Error('You have reached your Claude usage limit'), { plain: true }), page.answer], may: () => there }); await t.see(CHATS.text, { answer: CHATS.answer });
+  let there = true; const page = chat(PEOPLE.slice(1)); const t = follow({ said: 'no', answers: [Object.assign(new Error('You have reached your Claude usage limit'), { plain: true }), page.answer], held: () => (there ? null : L.USED_UP) }); await t.see(CHATS.text, { answer: CHATS.answer });
   t.wait(2 * MIN); await t.see(page.text); assert.equal(t.calls.answer, 1); there = false; for (let i = 0; i < 60; i += 1) { t.wait(MIN); await t.see(page.text); } assert.equal(t.calls.answer, 1); assert.match(t.live().note, /used up for now/);
   there = true; await t.see(page.text); assert.equal(t.calls.answer, 2); assert.deepEqual(t.f.state().data, page.answer); for (let i = 0; i < 60; i += 1) { t.wait(MIN); await t.see(page.text); } assert.equal(t.calls.answer, 2, 'and then the same page is left alone');
 });

@@ -1,0 +1,142 @@
+// The Settings panel: how often the board may ask Claude, what this Mac still needs, and a newer version. Everything here is a button, so nobody types a command.
+import { icon } from './shared/icons.js';
+import { renderNeed } from './setup.js';
+
+export const MOST_AN_HOUR = 1000;
+const START = 30; const KEPT = 'manifest-limit';
+const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
+
+function make(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) { if (key.startsWith('on')) el.addEventListener(key.slice(2), value); else if (key in el && key !== 'role') el[key] = value; else el.setAttribute(key, value); }
+  if (tag === 'button') el.type = 'button';
+  el.append(...children.filter(Boolean));
+  return el;
+}
+const button = (text, glyph, onclick, className = 'btn') => { const el = make('button', { className, onclick }); el.innerHTML = icon(glyph, 16); el.append(make('span', {}, text)); return el; };
+
+/** The next number for − and +: small steps for small numbers, and always a round one. */
+export function stepped(n, up) {
+  const size = (v) => (v < 10 ? 1 : v < 50 ? 5 : v < 200 ? 10 : 50);
+  const by = up ? size(n) : size(n - 1); const next = up ? (Math.floor(n / by) + 1) * by : (Math.ceil(n / by) - 1) * by;
+  return Math.min(MOST_AN_HOUR, Math.max(1, next));
+}
+/** What was typed as a number that is allowed, or null when it is none. */
+export function typedNumber(text) { const n = /^\s*\d{1,9}\s*$/.test(text) ? Number(text) : NaN; return Number.isFinite(n) ? Math.min(MOST_AN_HOUR, Math.max(1, n)) : null; }
+/** How much was asked in the last hour, in words. */
+export function askedWords({ asksPerHour: most, asked = 0, usedUpUntil = null }) {
+  if (usedUpUntil) return `Your Claude plan is used up for now. The board goes on at ${clock.format(usedUpUntil)}.`;
+  const so = asked ? `The board asked Claude ${asked === 1 ? 'once' : `${asked} times`} by itself in the last hour.` : 'The board did not ask Claude anything by itself in the last hour.';
+  if (most === null) return so;
+  return asked >= most ? `${so} That is the limit, so your drawings wait for their turn.` : `${so} The limit is ${most}.`;
+}
+
+/** Fills the panel. `ask` shows a question with two answers and gives back whether it was yes. Returns a clean-up function. */
+export function renderSettings(panel, { client, ask = async () => true, open = () => {}, talks = false }) {
+  let gone = false;
+
+  /* ---- Questions to Claude ---- */
+  const kept = () => { try { return typedNumber(localStorage.getItem(KEPT) || '') || START; } catch { return START; } };
+  let most = client.settings.asksPerHour ?? kept(); let sending = null; let mine = null; // what was chosen here and is not confirmed yet
+  const choice = (value, title, words, ...more) => {
+    const radio = make('input', { type: 'radio', name: 'claude-limit', value, onchange: () => choose(value === 'none' ? null : most) });
+    return { radio, el: make('div', { className: 'choice' }, make('label', {}, radio, make('span', {}, make('b', {}, title), make('span', {}, words))), ...more) };
+  };
+  const number = make('input', { type: 'text', inputMode: 'numeric', className: 'stepper-number', maxLength: 4, autocomplete: 'off', 'aria-label': 'Questions an hour',
+    onchange: () => { const n = typedNumber(number.value); if (n === null) number.value = most; else choose(n); }, onfocus: () => number.select(),
+    onkeydown: (event) => { const up = { ArrowUp: true, ArrowDown: false }[event.key]; if (up !== undefined) { event.preventDefault(); choose(stepped(typedNumber(number.value) ?? most, up)); } if (event.key === 'Enter') number.blur(); } });
+  const less = make('button', { className: 'btn stepper-step', 'aria-label': 'Fewer', onclick: () => choose(stepped(most, false)) }); less.innerHTML = icon('minus', 16);
+  const plus = make('button', { className: 'btn stepper-step', 'aria-label': 'More', onclick: () => choose(stepped(most, true)) }); plus.innerHTML = icon('plus', 16);
+  const none = choice('none', 'No limit', 'It asks whenever a drawing needs it.');
+  const some = choice('some', 'A limit for every hour', 'When it is reached, drawings wait for their turn.', make('div', { className: 'stepper' }, less, number, plus, make('span', {}, 'an hour')));
+  const asked = make('p', { className: 'apps-checked', role: 'status' }); const trouble = make('p', { role: 'alert' }); trouble.hidden = true;
+
+  function choose(next) {
+    if (next !== null) { most = next; try { localStorage.setItem(KEPT, String(next)); } catch { /* lasts for this visit */ } }
+    mine = { asksPerHour: next }; trouble.hidden = true; drawLimit(); clearTimeout(sending);
+    // Pressing + five times is one choice.
+    sending = setTimeout(send, 350);
+  }
+  async function send() {
+    sending = null; const wish = mine; if (!wish) return;
+    try { await client.choose(wish); } catch (error) { if (mine === wish) { trouble.textContent = `That was not saved: ${error.message}`; trouble.hidden = false; } }
+    if (mine === wish) { mine = null; if (!gone) drawLimit(); }
+  }
+  function drawLimit() {
+    const now = { ...client.settings, ...mine }; if (now.asksPerHour !== null) most = now.asksPerHour;
+    none.radio.checked = now.asksPerHour === null; some.radio.checked = !none.radio.checked;
+    if (document.activeElement !== number || mine) number.value = most;
+    less.disabled = most <= 1; plus.disabled = most >= MOST_AN_HOUR; some.el.classList.toggle('is-off', none.radio.checked);
+    const words = askedWords(now); if (asked.textContent !== words) asked.textContent = words;
+  }
+
+  /* ---- What it uses ---- */
+  const needs = make('div', { className: 'needs' }); const rows = new Map();
+  const act = async (id, action, text) => {
+    const [what, sure] = typeof action === 'string' ? [action, null] : [action.do, action.ask && { title: `${action.name}?`, words: action.ask, yes: action.name, no: 'Cancel' }];
+    if (sure && !(await ask(sure))) return null; return client.getReady(id, what, text);
+  };
+  function drawNeeds() {
+    const { list } = client.setup; const ids = new Set(list.map((item) => item.id));
+    for (const [id, row] of rows) if (!ids.has(id)) { row.el.remove(); rows.delete(id); }
+    for (const item of list) { const row = rows.get(item.id); if (row) row.update(item); else { const fresh = renderNeed(item, { act }); rows.set(item.id, fresh); needs.append(fresh.el); } }
+    needs.hidden = !list.length;
+  }
+  const more = make('ul', { className: 'apps-list' });
+  function drawMore() {
+    const { screen } = client.sources; const on = screen?.on && screen.allowed;
+    const line = (name, words, text, label, go) => make('li', { className: 'app-row' }, make('div', { className: 'app-words' }, make('h4', {}, name), make('p', {}, words)), make('button', { className: 'btn', 'aria-label': label, onclick: go }, text));
+    const held = more.contains(document.activeElement) ? [...more.querySelectorAll('button')].indexOf(document.activeElement) : -1;
+    more.replaceChildren(
+      line('Your apps', !screen?.there ? 'Connected to Claude. Reading other windows works in the Manifest app.' : on ? 'On. The board can go into your apps and find things.' : screen.on ? 'Waiting for you to allow it on this Mac.' : 'Off. The board cannot go into your apps yet.', on || !screen?.there ? 'Look' : 'Turn on', on ? 'Look at your apps' : 'Turn on reading your apps', () => open('apps')),
+      line('Talking', talks ? 'Press Talk next to the bar, or hold the right Option key.' : 'Works in the Manifest app. In a browser, use Skydive.', 'Look', 'What you can say', () => open('skydive')));
+    if (held >= 0) more.querySelectorAll('button')[held]?.focus({ preventScroll: true });
+  }
+
+  /* ---- A newer version ---- */
+  const news = make('section', { className: 'settings-update' }); let told = '';
+  const version = (what) => () => client.updating(what).catch((error) => { told = ''; drawUpdate(error.message); });
+  function drawUpdate(problem = '') {
+    const { update } = client; news.hidden = !update || (update.state === 'off' && !update.say); if (news.hidden) return;
+    const key = JSON.stringify([update, problem]); if (key === told) return; told = key; const held = news.contains(document.activeElement);
+    const working = update.state === 'working'; const busy = working || update.state === 'checking';
+    const buttons = working ? [] : [
+      ['ready', 'failed'].includes(update.state) && button(update.state === 'failed' ? 'Try again' : 'Update now', 'refresh-cw', version('start'), 'btn btn--primary'),
+      update.state !== 'off' && button('Check for updates', 'refresh-cw', version('check'), 'btn'),
+      update.state === 'failed' && update.details && button('Copy what went wrong', 'copy', async (event) => { const el = event.currentTarget.lastChild; try { await navigator.clipboard.writeText(update.details); el.textContent = 'Copied'; } catch { el.textContent = 'Copying did not work'; } })].filter(Boolean);
+    if (update.state === 'checking') buttons[0].disabled = true;
+    news.replaceChildren(...[make('h3', {}, 'Updates'), make('p', { role: 'status', className: busy ? 'is-busy' : '' }, update.say || 'Manifest looks for a newer version by itself.'),
+      working && update.steps && make('progress', { max: update.steps, value: update.step || 0, 'aria-label': 'How far the update is' }),
+      update.state === 'ready' && update.news?.length && make('ul', { className: 'skydive-facts' }, ...update.news.map((line) => make('li', {}, line))),
+      update.version && make('p', { className: 'apps-checked' }, `This version is from ${update.version}.`),
+      problem && make('p', { role: 'alert' }, problem), buttons.length && make('div', { className: 'apps-buttons' }, ...buttons)].filter(Boolean));
+    if (held) news.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  /* ---- For somebody else ---- */
+  const copied = make('p', { role: 'status' }); copied.hidden = true;
+  const give = button('Make a copy to send', 'send', async () => {
+    give.disabled = true; copied.hidden = false; copied.textContent = 'Making the copy';
+    try { copied.textContent = (await client.share()).say; } catch (error) { copied.textContent = error.message; } give.disabled = false;
+  });
+  const giving = make('section', {}, make('h3', {}, 'Give Manifest to somebody'),
+    make('p', {}, 'You get one file to send. It holds the app only, nothing from your board. It works on Macs like yours, with macOS 14 or newer.'), make('div', { className: 'apps-buttons' }, give), copied,
+    make('p', { className: 'apps-checked' }, 'What they do: open the file, drag Manifest into their Applications folder, and open it there. The first time, their Mac says that it does not know Manifest. In System Settings, under Privacy & Security, they press Open Anyway. Manifest gets everything else by itself.'));
+  giving.hidden = !client.settings.canShare;
+
+  const close = button('Close', 'x', () => close.dispatchEvent(new CustomEvent('panel-close', { bubbles: true })));
+  panel.replaceChildren(
+    make('div', { className: 'panel-head' }, make('h2', { tabIndex: -1 }, 'Settings'), close),
+    make('div', { className: 'apps settings' },
+      make('section', {}, make('h3', { id: 'limit-name' }, 'Questions to Claude'),
+        make('p', {}, 'Live and timed drawings ask Claude by themselves, which uses your Claude plan. Choose how often they may. What you ask for yourself always works and does not count.'),
+        make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'limit-name' }, none.el, some.el), asked, trouble),
+      make('section', {}, make('h3', {}, 'What the board uses'), needs, more),
+      news, giving),
+  );
+  drawLimit(); drawNeeds(); drawMore(); drawUpdate();
+  // What was asked an hour ago drops out of the count without any news from the server.
+  const tick = setInterval(() => { if (!document.hidden) client.lookAtSettings().catch(() => {}); }, 60_000);
+  const off = [client.on('settings', () => { drawLimit(); giving.hidden = !client.settings.canShare; }), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate())];
+  return () => { gone = true; clearInterval(tick); for (const stop of off) stop(); if (sending) { clearTimeout(sending); send(); } };
+}

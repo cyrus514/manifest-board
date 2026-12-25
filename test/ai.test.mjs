@@ -286,7 +286,7 @@ test('the child starts clean but keeps what signing in needs', () => {
 
 test('says every failure in one plain sentence', () => {
   const cases = [
-    ['authentication_failed Not logged in · Please run /login', /not signed in\. Run claude in a terminal/], ["You've hit your session limit · resets 3pm", /usage limit\. Try again later/], ['429 rate_limit_error', /usage limit/],
+    ['authentication_failed Not logged in · Please run /login', /not signed in\. Press Sign in, then try again/], ["You've hit your session limit · resets 3pm", /usage limit\. Try again later/], ['429 rate_limit_error', /usage limit/],
     ['529 {"type":"error","error":{"type":"overloaded_error"}}', /busy right now/], ['server_error API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)', /internet connection/],
     ["There's an issue with the selected model (claude-x). It may not exist", /cannot use that model/], ['Prompt is too long', /too much to read/], ['500 Internal server error', /problem on its side/], ['???', /stopped before it finished/],
   ];

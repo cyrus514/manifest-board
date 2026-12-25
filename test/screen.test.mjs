@@ -234,9 +234,9 @@ test('pinned streamers are read from the browser', () => {
   for (const text of ['show my pinned streamers on twitch', 'Make it so you take all the ones that are pinned on my browser called Helium. Go on Twitch and you will be able to see all the ones that are pinned and check whether they are live.', 'who do I follow on twitch']) assert.equal(read(text)[0].action, 'pins', text);
   assert.equal(read('show my pinned streamers on twitch', [])[0].action, 'ready', 'a board without the Mac app opens the list'); assert.equal(read('track ada and bob on twitch')[0].action, 'ready');
 });
-test('a question about another app goes to Claude, and one about the board does not', () => {
+test('a question about another app goes to Claude, and one about the board only when it is not known here', () => {
   for (const text of ['find my grades in Helium', 'go to canvas and show my grades', 'look at my discord and list the newest messages', 'find the newest message in discord', 'go to amazon.com and list my orders']) assert.equal(read(text)[0].kind, 'ai', text);
-  assert.equal(read('find the parser card')[0].kind, 'problem'); assert.equal(read('find milk')[0].action, 'zoomTo'); assert.match(read('let manifest look at my apps')[0].say, /already/); assert.match(read('let manifest look at my apps', [{ ...SOURCES[0], state: 'off' }])[0].say, /Turn on/);
+  const lost = read('find the parser card')[0]; assert.equal(lost.kind, 'ai'); assert.ok(lost.otherwise, 'and there are words for when Claude cannot be asked'); assert.equal(read('find milk')[0].action, 'zoomTo'); assert.match(read('let manifest look at my apps')[0].say, /already/); assert.match(read('let manifest look at my apps', [{ ...SOURCES[0], state: 'off' }])[0].say, /Turn on/);
 });
 test('Claude is told which apps are open, and that asking is fine while it is off', () => {
   const text = buildMessage({ prompt: 'x', board, apps: [{ id: 'screen', name: 'Your open apps', about: 'what any open app shows', state: 'off', open: ['Helium (their browser)', 'Notes'] }] }); assert.match(text, /screen: .*Open now: Helium \(their browser\), Notes \(off\)/);
@@ -558,7 +558,7 @@ test('an app the person closed is not opened again, and a window that is gone is
 });
 test('a reader that cannot follow is named, and never called live', async () => {
   const f = await following({}, { begin: async () => {} , unread: true }); const { app, s } = f;
-  try { await s.feeds.read(f.feed); for (let i = 0; i < 4 && f.state() !== 'off'; i += 1) await f.later(3); assert.deepEqual([f.state(), f.note(), f.value().state], ['off', 'Install Manifest again to keep checking', 'ready']); await wait(() => app.at === 'chat'); s.feeds.tend(); await f.later(100); assert.deepEqual([f.state(), s.asks()], ['off', 3]); } finally { s.stop(); }
+  try { await s.feeds.read(f.feed); for (let i = 0; i < 4 && f.state() !== 'off'; i += 1) await f.later(3); assert.deepEqual([f.state(), f.note(), f.value().state], ['off', 'Press Update in Settings to keep checking', 'ready']); await wait(() => app.at === 'chat'); s.feeds.tend(); await f.later(100); assert.deepEqual([f.state(), s.asks()], ['off', 3]); } finally { s.stop(); }
 });
 test('two live drawings on two pages of one app take turns, and say so', async () => {
   const f = await following(); const { app, s, now } = f;
@@ -617,7 +617,7 @@ test('a page that was open already keeps the view it had', async () => {
 test('an older Manifest Reader, which takes no notice of a step, is named', async () => {
   const bare = (n) => ({ ...Object.fromEntries(Object.entries(n).filter(([k]) => !['p', 'n', 'a', 'g', 'c'].includes(k))), ...(n.k && { k: n.k.map(bare) }) }); const app = t3();
   const s = setUp({ reader: (args) => { const got = app.reader(args.slice(0, 3)); return { ...got, windows: got.windows.map((w) => ({ ...w, tree: bare(w.tree) })) }; }, apps: () => Object.assign(app.apps().filter((a) => !a.closed), { old: true }), answer: { error: 'The Usage page is not open.' } });
-  try { const feed = asking(s); await s.feeds.read(feed); assert.match(s.feeds.values()[feed.key].error, /Manifest Reader on this Mac is an older one[^]*Open that page yourself first, or install Manifest again$/); assert.match(s.seen().input, /Nothing in this window can be pressed/);
+  try { const feed = asking(s); await s.feeds.read(feed); assert.match(s.feeds.values()[feed.key].error, /Manifest Reader on this Mac is an older one[^]*Open that page yourself first, or press Update in Settings$/); assert.match(s.seen().input, /Nothing in this window can be pressed/);
     // It does not know which apps are closed, so it cannot say that one is not on this Mac.
     const closed = s.feeds.clean({ name: 'p', from: 'screen', app: 'Spotify', ask: 'x', shape: '{"a":[]}' }); s.store.commit([{ op: 'add', item: { id: 'c', type: 'visual', visualId: 'v2', x: 900, y: 0, feeds: [closed] } }], { label: 'x' }); await s.feeds.read(closed); assert.equal(s.feeds.values()[closed.key].error, 'Spotify is not open. Open it first');
   } finally { s.stop(); }

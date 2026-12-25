@@ -2,7 +2,7 @@
 import { icon } from '../shared/icons.js';
 import { boundsOf, numbered, sayMoved } from '../shared/ops.js';
 import { nameOf } from './words.js';
-import { parseAll, touched } from './parse.js';
+import { boxesOf, parseAll, remember, touched } from './parse.js';
 import { suggest } from './suggest.js';
 import { showVideos } from './video.js';
 
@@ -32,6 +32,7 @@ const elapsed = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s
 
 export function createCommand({ root, client, board, openSession, openPanel, closePanel, onSwarm, setTheme }) {
   let recent = []; let scene = null; let changedAt = 0;
+  let last = null; const places = {}; // the last command, for "a bit further" and "no, the other side", and where things were before they were moved
   let wanted = null; try { wanted = localStorage.getItem(MODEL_KEY); } catch { /* the choice lasts for this visit */ }
 
   /* ---- Parts ---- */
@@ -104,7 +105,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, viewport: board.viewport(), video: board.video, busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -115,7 +116,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   async function takeBack(changes) {
     const taken = [];
     try { for (const change of [...changes].reverse()) taken.push(await client.undo(change)); } catch (error) { show(`That did not work: ${error.message}`, { tone: 'problem' }); return; }
-    recent = []; const good = taken.filter((r) => r.ok);
+    recent = []; last = null; const good = taken.filter((r) => r.ok);
     show(good.length > 1 ? `Undid ${good.length} changes` : (good[0] || taken[0]).say, { of: good.map((r) => ({ rev: r.of })), buttons: good.length ? [UNDO(), REDO()] : [] });
     return good.map((r) => r.rev);
   }
@@ -125,10 +126,12 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     for (let i = 0; i < 40 && back.some((rev) => !seen.has(rev)); i += 1) await new Promise((ok) => setTimeout(ok, 25)); // the numbers are right again once the news of it is there
     off(); recent = about.filter((id) => client.board.items[id]); return run(text, options);
   }
+  const LOOKS = ['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'pan', 'zoomTo', 'scene']; // after these, "back" is the view from before
   const VIEW = {
-    undo: ({ times }) => step('undo', times), redo: ({ times }) => step('redo', times),
+    /** `more`: they asked for everything back. How much that is only they know, so it goes one at a time. */
+    async undo({ times, more }) { const done = await step('undo', times); return more && done.buttons.length ? { ...done, say: `${ended(done.say)} Undo takes back the one before it` } : done; }, redo: ({ times }) => step('redo', times),
     zoomIn({ times }) { for (let i = 0; i < times; i += 1) board.zoomIn(); }, zoomOut({ times }) { for (let i = 0; i < times; i += 1) board.zoomOut(); },
-    zoomScale: ({ scale }) => board.zoomTo(scale), fit: () => board.fit(), zoomTo: ({ ids }) => board.fit(ids),
+    zoomScale: ({ scale }) => board.zoomTo(scale), fit: () => board.fit(), pan({ x, y }) { const v = board.viewport(); board.showBox({ x: v.x + v.w * x, y: v.y + v.h * y, w: v.w, h: v.h }); }, zoomTo: ({ ids }) => board.fit(ids), lookAt: ({ box }) => board.showBox(box),
     scene({ id, box }) { scene = id; board.showBox(box); },
     state({ state, ids }) { if (ids.length) board.fit(ids); else openPanel('sessions', { filter: state }); },
     openSession({ sessionId }) { openSession(sessionId); },
@@ -185,7 +188,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
         return { say: `${added ? `Added your Twitch list as number ${n}` : `Your Twitch list is number ${n}`}, with ${names.length} ${pinned ? 'pinned' : 'followed'} ${names.length === 1 ? 'channel' : 'channels'} from ${app}.${!pinned && /\bpin/i.test(said) ? ' The page did not say which ones are pinned.' : ''}`, buttons: [UNDO({ rev })] };
       } catch (error) { if (/^Manifest may not look/.test(error.message)) openPanel('apps'); return { say: sentence(error.message), tone: 'problem' }; }
     },
-    say: () => null,
+    /** An answer in words. What it is about is shown, without changing how close they are. */
+    say({ ids } = {}) { if (ids?.length && ids.length < 9) board.reveal(ids); return null; },
+    /** "No, the other side": the last command is taken back and this is done in its place. */
+    async instead({ text }) { const done = await instead(last?.changes || [], text, { keep: true }); return { say: done.say, tone: done.ok ? 'info' : 'problem', buttons: shown.buttons }; },
+    /** How often the board may ask Claude by itself: a number an hour, or null for no limit. */
+    async limit({ most }) { await client.choose({ asksPerHour: most }); return null; },
+    async update({ now }) { openPanel('settings'); const ready = now && client.update.state === 'ready'; await client.updating(ready ? 'start' : 'check'); return ready ? { say: 'Updating Manifest. It closes and opens again by itself.' } : null; },
+    async getReady({ id, what }) { await client.getReady(id, 'offer'); await client.getReady(id, what); return null; },
     video: showVideos({ client, board, show, UNDO, panel: openPanel, about: (id) => { recent = [id]; } }),
   };
   let goOn = null; // stops waiting for the person to allow something
@@ -203,15 +213,19 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const said = []; const changes = []; const of = []; let tone = 'info'; let buttons = []; let focus = true;
     for (const part of steps) {
       let done = null;
+      if (part.kind === 'ai') { if (fromBar) refocus(); const job = await ask(part, null, { changes, said: said.filter(Boolean).map(ended).join(' ') }); return { ...job, changes: [...changes] }; }
       try {
         if (part.kind === 'problem') { said.push(part.say); if (part.tone !== 'info') { tone = 'problem'; if (words) buttons = [['Edit', 'pencil', () => prefill(words)]]; } continue; }
+        const was = boxesOf(touched(part), client.board); const count = changes.length; const view = board.viewport();
         if (part.kind === 'ops') {
-          if (client.dispatch(part.ops, part.label, words).length) changes.push(client.last);
+          const moved = boxesOf(part.ops.filter((o) => o.op === 'update' && (o.patch.x !== undefined || o.patch.y !== undefined)).map((o) => o.id), client.board);
+          if (client.dispatch(part.ops, part.label, words).length) { changes.push(client.last); Object.assign(places, moved); }
           buttons = changes.length ? [UNDO(...changes)] : [];
           if (part.scene) scene = part.scene;
           if (part.fit) board.fit(); else if (part.reveal?.length) board.reveal(part.reveal);
         } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
+        if (!['say', 'instead'].includes(part.action)) last = { ...remember(part, words, was, client.board), changes: changes.slice(count), ...(LOOKS.includes(part.action) && { view }) };
         if (done?.tone) tone = done.tone; if (done?.of) of.push(...done.of);
         if (done?.focus === false) focus = false;
         said.push(done?.say || part.say);
@@ -227,23 +241,31 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   /* ---- Asking Claude ---- */
   const asked = new Map(); // job id to { request, camera } for what this page asked for
   const watching = new Set();
-  async function ask(part, again) {
-    if (client.ai && client.ai.available === false) { const text = `Drawing is off: ${ended(client.ai.reason || 'Claude Code was not found')} Commands such as "tidy up" still work.`; show(text, { tone: 'problem' }); return { ok: false, say: text }; }
-    const { x, y, w, h } = board.viewport();
+  /** Why Claude cannot be asked at all, or nothing. */
+  function away() {
+    if (client.ai?.available === false) return client.ai.reason || 'Claude Code was not found'; const claude = client.setup.list.find((s) => s.id === 'claude'); if (claude && ['missing', 'signed-out'].includes(claude.state)) return claude.say;
+    return client.settings.usedUpUntil > Date.now() ? `Your Claude plan is used up until ${new Date(client.settings.usedUpUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+  }
+  /** `first`: what was done already for the same sentence. It is said along with the rest, and one Undo takes all of it back. */
+  async function ask(part, again, first = { changes: [], said: '' }) {
+    // Only not understood: then what would be, and why Claude did not work it out, in that order.
+    const off = part?.otherwise && away(); if (off) { const text = `${first.said ? `${first.said} ` : ''}${ended(part.otherwise)} Claude could not be asked: ${ended(off)}`; if (!(client.settings.usedUpUntil > Date.now())) client.getReady('claude', 'offer').catch(() => {}); show(text, { tone: 'problem', buttons: [...(first.changes.length ? [UNDO(...first.changes)] : []), ['Edit', 'pencil', () => prefill(part.prompt)]] }); return { ok: false, say: text }; }
+    if (client.ai && client.ai.available === false) { const text = `Drawing is off: ${ended(client.ai.reason || 'Claude Code was not found')} Commands such as "tidy up" still work.`; client.getReady('claude', 'offer').catch(() => {}); show(text, { tone: 'problem' }); return { ok: false, say: text }; }
+    const { x, y, w, h, scale, clear } = board.viewport();
     // Trying again later: what was 4 then may be 3 now.
     if (again) for (const [id, n] of again.plates) { const now = client.board.items[id]?.n; if (now && now !== n) again = { ...again, prompt: again.prompt.replace(new RegExp(`(?<![\\w.])${n}(?![\\w%])`), `\u0000${now}`) }; }
-    const { plates, ...request } = again ? { ...again, prompt: again.prompt.replaceAll('\u0000', '') } : { plates: part.targets.map((id) => [id, client.board.items[id].n]).filter(([, n]) => n), prompt: part.prompt, targets: part.targets, selection: board.selection, viewport: { x, y, w, h }, ...(chosen()?.id && { model: chosen().id }) };
+    const { plates, ...request } = again ? { ...again, prompt: again.prompt.replaceAll('\u0000', '') } : { plates: part.targets.map((id) => [id, client.board.items[id].n]).filter(([, n]) => n), prompt: part.prompt, targets: part.targets, selection: board.selection, viewport: { x, y, w, h, scale, clear }, ...(part.otherwise && { unclear: true }), ...(chosen()?.id && { model: chosen().id }) };
     show('Asking Claude');
     try {
       const job = await client.draw(request);
       if (!client.jobs.some((j) => j.id === job.id)) client.jobs.push(job);
-      asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera() });
+      asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera(), first, otherwise: part?.otherwise }); last = { kind: 'ai', job: job.id, text: request.prompt, ids: [], changes: [] };
       const latest = client.jobs.find((j) => j.id === job.id); watching.add(job.id);
       if (running(latest)) show('', { job: job.id }); else finish(latest);
       return { ok: true, say: line.textContent, job: job.id };
     } catch (error) {
       const text = client.online ? `Claude could not start: ${error.message}` : 'The board is offline, so nothing was drawn.';
-      show(text, { tone: 'problem', buttons: [['Try again', 'refresh-cw', () => ask(null, { ...request, plates })]] }); return { ok: false, say: text };
+      show(text, { tone: 'problem', buttons: [['Try again', 'refresh-cw', () => ask(null, { ...request, plates }, first)]] }); return { ok: false, say: text };
     }
   }
   function finish(job) { tellEnd(job); shown.last = job.id; }
@@ -252,8 +274,10 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const mine = asked.get(job.id); asked.delete(job.id);
     const made = (job.items || []).filter((id) => client.board.items[id]); const plates = made.map((id) => client.board.items[id]).filter((i) => i.n);
     // Also when it only took things off, or stopped half way: whatever it changed can be taken back.
-    const buttons = job.items?.length || job.changed ? [UNDO(...(job.rev ? [{ rev: job.rev }] : []))] : [];
-    if (job.state === 'failed') { show(job.error || 'Claude could not draw that', { tone: 'problem', buttons: [...buttons, ...(mine ? [['Try again', 'refresh-cw', () => ask(null, mine.request)]] : [])] }); return; }
+    const own = job.items?.length || job.changed; const { changes: before = [], said = '' } = mine?.first || {}; const own_ = own && job.rev ? [{ rev: job.rev }] : []; const buttons = own || before.length ? [UNDO(...before, ...own_)] : [];
+    if (last?.job === job.id) last = { ...last, ids: made, changes: own_ };
+    const helps = mine?.otherwise && /usage limit|used up|sign(?:ed)? in/i.test(job.error || '') ? `${ended(mine.otherwise)} ` : '';
+    if (job.state === 'failed') { show(`${helps}${job.error || 'Claude could not draw that'}`, { tone: 'problem', buttons: [...buttons, ...(mine ? [['Try again', 'refresh-cw', () => ask(null, mine.request, mine.first)]] : [])] }); return; }
     if (job.state === 'cancelled') { show(job.say || 'Stopped', { buttons }); return; }
     if (made.length) recent = made;
     const film = made.map((id) => client.board.items[id]).filter((i) => i.type === 'video'); if (mine && film.length === 1 && film[0].video.ask?.play) board.video.play(film[0].id);
@@ -263,7 +287,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const news = made.length ? words.replace(/^[A-Z]\w+ing\b.*?(?:[.!?](?=\s|$)|$)\s*/s, '') : words; const about = /^done$/i.test(news) ? '' : news && ended(news);
     if (mine && made.length) { if (still(mine.camera) || inView(made)) board.reveal(made); else buttons.push(['Show it', 'eye', () => board.fit(made)]); }
     // An answer with nothing drawn is said as it is: "Done" would be wrong.
-    show(made.length || !about ? ['Done.', where, about].filter(Boolean).join(' ') : job.say, { buttons });
+    show([said, ...(made.length || !about ? [said ? '' : 'Done.', where, about] : [job.say])].filter(Boolean).join(' ') || 'Done.', { buttons });
   }
   client.on('jobs', (job) => {
     if (job && running(job)) { watching.add(job.id); if (!shown.job && (shown.last === job.id || (!asked.has(job.id) && !shown.text))) show('', { job: job.id }); } // the board repairs what it had called done

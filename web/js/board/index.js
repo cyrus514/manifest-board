@@ -330,7 +330,7 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     zoomIn() { settled = true; camera.step(1); }, zoomOut() { settled = true; camera.step(-1); }, zoomTo(scale) { settled = true; camera.zoomTo(scale); },
     fit: (ids) => fit(ids), reveal: (ids) => reveal(ids), showBox,
     select: (ids) => select(ids || []), get selection() { return [...ctx.selection]; },
-    viewport: camera.viewport,
+    viewport: () => ({ ...camera.viewport(), clear: camera.clear() }),
     on(name, fn) { if (!listeners[name]) throw new Error(`The board has no event called ${name}`); listeners[name].add(fn); return () => listeners[name].delete(fn); },
     refresh(type) { for (const view of items.views.values()) if (!type || view.type === type) items.paint(view.id); catchUp([]); },
     duplicate, removeSelected: () => removeSelected(), editText, video: ctx.videos,

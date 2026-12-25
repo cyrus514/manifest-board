@@ -1,0 +1,15 @@
+/* The Settings panel. Its rows and buttons are those of the Apps panel (command.css). */
+.choices { padding: 0 var(--space-md); border-radius: var(--radius-control); background: var(--color-paper-2); }
+.choice { padding-block: var(--space-sm); }
+.choice + .choice { border-top: 1px solid var(--edge); }
+.choice label { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--space-sm); align-items: start; cursor: pointer; }
+.choice label > span { display: grid; } .choice b { font-weight: 600; line-height: 1.4; } .choice b + span { color: var(--color-ink-2); font-size: var(--text-sm); line-height: 1.45; }
+.choice input[type="radio"] { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--color-accent); cursor: pointer; }
+.stepper { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); margin: var(--space-xs) 0 var(--space-2xs) calc(20px + var(--space-sm)); }
+.choice.is-off .stepper { color: var(--color-ink-2); }
+.stepper-step { width: 40px; padding: 0; }
+.stepper-number { width: 64px; height: 40px; padding: 0 var(--space-xs); border: 1px solid var(--edge-strong); border-radius: var(--radius-control); background: var(--color-paper-3); color: var(--color-ink); font: inherit; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.settings .needs:empty { display: none; }
+.settings progress { width: 100%; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--color-paper-2); accent-color: var(--color-accent); }
+.settings progress::-webkit-progress-bar { background: var(--color-paper-2); } .settings progress::-webkit-progress-value { background: var(--color-accent); }
+.settings [role="alert"] { font-weight: 500; }

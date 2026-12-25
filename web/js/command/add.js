@@ -1,7 +1,7 @@
 // Rules that put something new on the board: notes, words, shapes, frames, session cards. Pure, no DOM.
 import { boundsOf, DEFAULT_SIZE, isNumbered, newId } from '../shared/ops.js';
 import { arrange, beside, frameBox, lookingAt, roomFor, spaceNear, strangers } from './layout.js';
-import { BOARD_COLOR, COLOR, colorOf, counted, fold, keywords, listed, mentions, nameOf, NUMBER, numbersIn, idsOfNumbers, Problem, refs, said, seen, STATE_WORD, STATES, wordToNumber } from './words.js';
+import { BOARD_COLOR, COLOR, colorOf, counted, fold, keywords, mentions, nameOf, NUMBER, numbersIn, idsOfNumbers, Problem, refs, said, seen, STATE_WORD, STATES, wordToNumber } from './words.js';
 
 const rx = (source, flags = 'i') => new RegExp(source, flags);
 export const SIDES = [
@@ -136,7 +136,7 @@ export function note(free, ctx) {
   }
   if (!found) return null;
   const [text, options] = found;
-  if (!text) throw new Problem('Say what the note should say, for example "add a note saying ship on Friday".');
+  if (!text) return addOne(ctx, { type: 'note', text: '', ...DEFAULT_SIZE.note }, { ...options, ...(color && { color: colorOf(color) }) }, options.color || color ? 'empty note' : 'an empty note');
   if (color) options.color = colorOf(color);
   return addOne(ctx, { type: 'note', text, ...noteSize(text) }, options, 'note');
 }
@@ -238,10 +238,11 @@ export function frame(free, ctx) {
 }
 
 /* ---- Session cards, by title ---- */
+const UNDONE = { kind: 'view', action: 'undo', args: { times: 1 }, say: '' };
 export function bringBack(cmd, ctx) {
   // "Bring 3 back": numbers close up, so what was 3 is only found by taking the last change back.
   const one = cmd.match(/^(?:bring|put|get|restore) (?:back )?((?:number |card |#)?\d+|(?:the |my )?.+? (?:one|card|chart|drawing|note))(?: back)?$/i) || cmd.match(/^(?:bring|put|get|give me|restore) (?:back )?(.+?)(?: back)?$/i); let here = null;
-  if (one && /\bback\b|^restore/i.test(cmd) && !/session/i.test(cmd)) try { here = refs(one[1], ctx, { names: 'all' }); } catch (error) { if (!(error instanceof Problem)) throw error; throw new Problem('To bring back what was just removed, say "undo".'); }
+  if (one && /\bback\b|^restore/i.test(cmd) && !/session/i.test(cmd)) try { here = refs(one[1], ctx, { names: 'all' }); } catch (error) { if (!(error instanceof Problem)) throw error; if (ctx.last?.gone) return UNDONE; throw new Problem('To bring back what was just removed, say "undo".'); }
   if (here) return { kind: 'view', action: 'zoomTo', args: { ids: here.ids }, say: `${nameOf(here.ids, ctx.board)} ${here.ids.length > 1 ? 'are' : 'is'} on the board. To bring back what was just removed, say "undo"` };
   let m = cmd.match(rx(`^(?:add|put|bring|restore)(?: back)? (?:all )?(?:of )?(?:the |my )?(?:(${STATE_WORD}) )?sessions(?: back)?(?: (?:on|to|onto) (?:the )?board)?$`));
   const seated = new Set(seen(ctx.board).filter((i) => i.type === 'session').map((i) => i.sessionId));
@@ -261,13 +262,15 @@ export function bringBack(cmd, ctx) {
   const any = ctx.sessions.filter((s) => mentions([s.title, s.project, s.branch].filter(Boolean).join(' '), terms));
   const hits = [exact, byTitle, any].find((l) => l.length) || [];
   const away = hits.filter((s) => !seated.has(s.id));
+  if (!hits.length && ctx.last?.gone && /\bback\b|^restore/i.test(cmd)) return UNDONE;
   if (!hits.length) throw new Problem(`No session title matches "${query}". Say "show sessions" to see them all${/\bback\b|^restore/i.test(cmd) ? ', or "undo" to bring back what was just removed' : ''}.`);
   if (!away.length) {
     const item = seen(ctx.board).find((i) => i.type === 'session' && i.sessionId === hits[0].id);
     return { kind: 'view', action: 'zoomTo', args: { ids: [item.id] }, say: `That session is already on the board as ${item.n}` };
   }
-  if (away.length > 1) throw new Problem(`${away.length} sessions match that: ${listed(away.slice(0, 4).map((s) => `"${s.title}"`))}${away.length > 4 ? ' and more' : ''}. Say more of the title.`);
-  return seat(away, ctx);
+  // Of several with that name, the one last worked on, and which one is said.
+  const [latest] = [...away].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)); const result = seat([latest], ctx);
+  return away.length > 1 ? { ...result, say: `${result.say}, the latest of ${away.length} that fit` } : result;
 }
 function seat(list, ctx, say) {
   const add = adder(ctx); const ops = []; const extra = [];

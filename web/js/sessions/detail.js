@@ -1,17 +1,18 @@
 // One session in full, in the right-hand panel. Built once, then updated in place so scroll and focus stay put.
 import { attr, button, h, keyed, put, show } from './dom.js';
 import { NOT_RECORDED, ago, clockTime, count, dayName, duration, entrypoint, eventWords, filePath, homePath, model, number, plain, title, tool } from './format.js';
+import { opener } from './open.js';
 import { cells, longList, occupant, occupy, panelHead, skeleton } from './panel.js';
 import { activityStrip, figures, nowLine, prLinks, stateStrip, whenText } from './parts.js';
 
 const FILTERS = [['all', 'All'], ['prompt', 'Prompts'], ['tool', 'Tools'], ['error', 'Errors']];
 const NONE = { all: 'Nothing has happened yet.', prompt: 'No prompts in the latest events.', tool: 'No tools in the latest events.', error: 'No errors in the latest events.' };
 
-export function createDetailPanel({ client, clock, details, onStatus, onSteps }) {
+export function createDetailPanel({ client, clock, details, onSteps }) {
   const views = new Set();
 
   function build(panel, sessionId) {
-    const view = { panel, sessionId, filter: 'all', copied: null };
+    const view = { panel, sessionId, filter: 'all' };
     const head = panelHead('Session');
     view.num = h('span', { class: 'num-plate' });
     head.node.prepend(view.num);
@@ -24,10 +25,8 @@ export function createDetailPanel({ client, clock, details, onStatus, onSteps })
       h('section', { class: 'detail-plate', 'aria-label': 'Now' }, view.now.node, view.figures.node, view.strip.node));
 
     view.steps = button('Show what it did, step by step', { iconName: 'list', className: 'btn detail-copy', onClick: () => onSteps?.(sessionId) });
-    view.copy = button('Copy resume command', { iconName: 'copy', className: 'btn detail-copy', onClick: () => copy(view) });
-    view.command = h('code', { class: 'detail-command' });
-    view.copyNote = h('p', { class: 'quiet', role: 'status' });
-    view.resume = h('section', { class: 'detail-part' }, onSteps ? view.steps : null, view.copy, view.command, view.copyNote);
+    view.goOn = opener({ client, name: 'Go on with this session', sessionId, done: 'It is in the Terminal window that just opened. Type there to go on.' });
+    view.resume = h('section', { class: 'detail-part' }, onSteps ? view.steps : null, view.goOn.node);
 
     view.facts = Object.fromEntries(['Project', 'Branch', 'Pull requests', 'Model', 'Started', 'Last active', 'Opened from', 'Lines changed', 'Compacted'].map((name) => { const value = h('dd'); return [name, { value, node: h('div', {}, h('dt', { text: name }), value) }]; }));
     view.prs = prLinks(); view.facts['Pull requests'].value.append(view.prs.node);
@@ -56,25 +55,13 @@ export function createDetailPanel({ client, clock, details, onStatus, onSteps })
     view.rest = h('div', {}, view.resume, facts, tools, view.long, view.loading, view.problem);
     view.root = h('div', { class: 'detail' }, head.node, view.summary, view.rest, view.gone);
     view.tick = (now) => view.now.tick(now);
-    view.stop = () => { unwatch(view); clock.seconds(view.tick, false); clearTimeout(view.copied); views.delete(view); };
+    view.stop = () => { unwatch(view); clock.seconds(view.tick, false); views.delete(view); };
     return view;
   }
 
   /** Follows the session only while the panel can be seen. */
   function watch(view) { if (!view.unwatch) view.unwatch = details.watch(view.sessionId, () => render(view)); }
   function unwatch(view) { view.unwatch?.(); view.unwatch = null; }
-
-  async function copy(view) {
-    const command = view.command.textContent;
-    let done = true;
-    try { await navigator.clipboard.writeText(command); } catch { done = false; }
-    if (!done) { const range = document.createRange(); range.selectNodeContents(view.command); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); done = document.execCommand('copy'); }
-    put(view.copy.words, done ? 'Copied' : 'Copy resume command');
-    put(view.copyNote, done ? 'Paste it in a terminal to pick this session up again.' : 'The browser blocked copying. The command is selected: press Command and C.');
-    if (done) onStatus?.('Resume command copied');
-    clearTimeout(view.copied);
-    view.copied = setTimeout(() => { put(view.copy.words, 'Copy resume command'); put(view.copyNote, ''); }, 8000);
-  }
 
   function agentRow() { return h('li', { class: 'row' }, h('span', { class: 'state-mark' }), h('p', { class: 'row-title' }), h('span', { class: 'row-value' }), h('p', { class: 'row-meta' })); }
   function updateAgentRow(node, agent) {
@@ -129,9 +116,7 @@ export function createDetailPanel({ client, clock, details, onStatus, onSteps })
     view.figures.set(session);
     clock.seconds(view.tick, view.now.set(session));
     const { data, error } = entry || {};
-    const command = data?.resumeCommand || `claude --resume ${session.id}`;
-    // Flags keep to one line, so none breaks after its hyphens. The text stays exactly the command.
-    if (view.command.textContent !== command) view.command.replaceChildren(...command.split(/( --?\w+)/).map((part) => (/^ -/.test(part) ? h('span', { text: part }) : part)));
+    view.goOn.set({ command: data?.resumeCommand || `claude --resume ${session.id}`, hint: session.live ? 'It is open already, in the window where it runs. This opens it a second time.' : 'A Terminal window opens with it, and you can type right away.' });
     renderTimes(view, session);
     fact(view, 'Project', homePath(session.cwd)); fact(view, 'Branch', session.branch);
     fact(view, 'Model', model(session.model)); fact(view, 'Opened from', entrypoint(session.entrypoint));

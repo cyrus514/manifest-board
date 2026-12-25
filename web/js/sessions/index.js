@@ -16,7 +16,7 @@ export function createSessionViews({ client, onOpen, onSwarm, onStatus, onSteps,
   const details = createDetails(client);
   const cards = createSessionCards({ client, clock, onOpen, onSwarm, onStatus });
   const agents = createAgentCards({ client, clock, details, onOpen });
-  const detail = createDetailPanel({ client, clock, details, onStatus, onSteps });
+  const detail = createDetailPanel({ client, clock, details, onSteps });
   const list = createSessionList({ client, clock, near, onStatus });
   const tally = createTally({ client });
 

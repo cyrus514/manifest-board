@@ -1,161 +1,15 @@
-// Where things go: beside one another, in rows and grids, and the whole board tidied. Pure, no DOM.
-import { boundsOf, boxOf, DEFAULT_SIZE, findSpace, isDrawn } from '../shared/ops.js';
+// Rows, grids and the whole board tidied, and the moves that name no other thing. What stands where, making room and every place beside, against or in something is in shared/place.js. Pure, no DOM.
+import { boundsOf, boxOf, DEFAULT_SIZE } from '../shared/ops.js';
+import { asOne, boxAt, centre, commonHolder, framed, GAP, inside, lay, lookingAt, movable, overlaps, put, roomFor, shiftOps, sizeTo, spaceNear, standing, union, withContents, within, without } from '../shared/place.js';
 import { counted, listed, seen, stateOf } from './words.js';
 
-export const GAP = 40;
+export { GAP, lookingAt, roomFor, sizeTo, spaceNear, withContents };
 const CELL_GAP = 60; // Between cards that do not belong together. Wider than NEAR, so tidying twice changes nothing.
 const NEAR = 48; // A loose note this close to a card belongs to it.
+const WAY = { right: 'right', left: 'left', below: 'down', above: 'up' };
 const snap = (v) => Math.round(v / 20) * 20;
 
-const overlaps = (a, b, gap = 0) => a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
-const centre = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
-const inside = (p, b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
-const within = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
-const union = (boxes) => {
-  const x = Math.min(...boxes.map((b) => b.x)); const y = Math.min(...boxes.map((b) => b.y));
-  return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
-};
-/** What a frame needs around a box: room for its title at the top. */
-const framed = (b) => ({ x: Math.round(b.x - GAP), y: Math.round(b.y - GAP - 24), w: Math.round(b.w + 2 * GAP), h: Math.round(b.h + 2 * GAP + 24) });
-const without = (board, ids) => { const skip = new Set(ids); return { items: board.items, order: board.order.filter((id) => !skip.has(id)) }; };
-const boxAt = (board, id) => boxOf(board, board.items[id]);
-
-/** The middle of what the person can see, or of the board when nothing says where they are looking. */
-export function lookingAt({ board, viewport }) {
-  if (viewport && Number.isFinite(viewport.x) && viewport.w > 0) return centre(viewport);
-  const all = boundsOf(board);
-  return all ? centre(all) : { x: 0, y: 0 };
-}
-
-/* ---- What stands where ---- */
-/** The smallest frame a thing sits in, or null. */
-function holder(board, box, item) {
-  const frames = board.order.map((id) => board.items[id]).filter((f) => f.type === 'frame' && f.id !== item?.id && inside(centre(box), f) && !(item?.type === 'frame' && box.w * box.h >= f.w * f.h));
-  return frames.sort((a, b) => a.w * a.h - b.w * b.h)[0]?.id || null;
-}
-/** The frame that holds all of these, or null. */
-const commonHolder = (board, ids) => { const all = new Set(ids.map((id) => holder(board, boxAt(board, id), board.items[id]))); return all.size === 1 ? [...all][0] : null; };
-/** What is in one frame, or on the open board, as [id, box]. A frame with all that is in it counts as one thing. */
-function standing(board, scope, ignore) {
-  return board.order.map((id) => board.items[id]).filter((i) => !ignore.has(i.id) && i.type !== 'arrow' && i.type !== 'ink' && isDrawn(i.type)).map((i) => [i.id, boxOf(board, i)]).filter(([id, box]) => holder(board, box, board.items[id]) === scope);
-}
-/** A free place near a point. Half in a frame is neither in nor out, and with `open` no frame will do. */
-export function spaceNear(board, w, h, point, ignore = [], open = false) {
-  const rest = without(board, ignore); const frames = rest.order.map((id) => board.items[id]).filter((i) => i.type === 'frame'); const shut = frames.filter((f) => open || !inside(point, f));
-  const at = findSpace(rest, w, h, point, shut); const cut = frames.filter((f) => !shut.includes(f) && overlaps({ ...at, w, h }, f) && !within({ ...at, w, h }, f));
-  return cut.length ? findSpace(rest, w, h, point, [...shut, ...cut]) : at;
-}
-
-/** The ids that travel together: a frame takes what is inside it. */
-export function withContents(board, ids) {
-  const out = new Set(ids);
-  for (const id of ids) {
-    const frame = board.items[id];
-    if (frame.type !== 'frame') continue;
-    for (const other of board.order) {
-      const item = board.items[other];
-      if (item.type !== 'arrow' && isDrawn(item.type) && other !== id && inside(centre(boxOf(board, item)), frame) && !(item.type === 'frame' && item.w * item.h >= frame.w * frame.h)) out.add(other);
-    }
-  }
-  return [...out];
-}
-
-const shiftEnd = (end, dx, dy) => (end.id ? undefined : { x: end.x + dx, y: end.y + dy });
-/** Moves items by a distance. An arrow's loose end moves with the thing its other end is tied to. */
-export function shiftOps(board, moves) {
-  const ops = [];
-  for (const [id, [dx, dy]] of moves) {
-    const item = board.items[id];
-    if (!item || (!dx && !dy) || item.type === 'arrow') continue;
-    ops.push({ op: 'update', id, patch: { x: item.x + dx, y: item.y + dy } });
-  }
-  for (const id of board.order) {
-    const arrow = board.items[id];
-    if (arrow.type !== 'arrow') continue;
-    const by = moves.get(id) || moves.get(arrow.from.id) || moves.get(arrow.to.id);
-    if (!by || (!by[0] && !by[1])) continue;
-    const from = shiftEnd(arrow.from, ...by); const to = shiftEnd(arrow.to, ...by);
-    if (from || to) ops.push({ op: 'update', id, patch: { ...(from && { from }), ...(to && { to }) } });
-  }
-  return ops;
-}
-
-/** Drops arrows, and anything that already sits in a frame being arranged. */
-function movable(board, ids) {
-  const held = new Set(ids.filter((id) => board.items[id].type === 'frame').flatMap((id) => withContents(board, [id]).filter((x) => x !== id)));
-  return ids.filter((id) => board.items[id].type !== 'arrow' && !held.has(id));
-}
-
-/* ---- Making room ---- */
-const WAY = { right: 'right', left: 'left', below: 'down', above: 'up' };
-const pushed = (b, by, way, gap) => ({ right: { x: by.x + by.w + gap }, left: { x: by.x - gap - b.w }, down: { y: by.y + by.h + gap }, up: { y: by.y - gap - b.h } })[way];
-/** Where `b` lies as seen from `a`, and how far. */
-function lies(a, b) {
-  const far = { right: b.x - a.x - a.w, down: b.y - a.y - a.h, left: a.x - b.x - b.w, up: a.y - b.y - b.h };
-  const way = ['right', 'down', 'left', 'up'].find((w) => far[w] >= 0); if (way) return { way, far: far[way], all: far };
-  const [p, q] = [centre(a), centre(b)]; const [dx, dy] = [(q.x - p.x) / (a.w + b.w || 1), (q.y - p.y) / (a.h + b.h || 1)];
-  return { way: Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down', far: -1, all: far };
-}
-/**
- * Things that were put somewhere or have grown stay there, and what they would cover gives way: along `way`, or away from them.
- * A frame that holds them grows with them, and `into` says which frame one belongs to, where its place alone does not. `placed` maps an id to its new box; an id the board does not know yet is something new.
- * Returns { ops, ids }: `ids` are the things that gave way.
- */
-export function roomFor(board, placed, way = null, into = null) {
-  const at = new Map(placed); const own = new Set(withContents(board, [...placed.keys()].filter((id) => board.items[id]))); const moves = new Map(); const grown = []; const ids = [];
-  const frames = board.order.filter((id) => board.items[id].type === 'frame' && !own.has(id)).sort((a, b) => board.items[a].w * board.items[a].h - board.items[b].w * board.items[b].h);
-  const sits = (id, box) => (into && placed.has(id) ? into(id) : holder(board, box, board.items[id]));
-  for (const scope of [...frames, null]) {
-    const fixed = [...at].filter(([id, box]) => sits(id, box) === scope); if (!fixed.length) continue;
-    const others = new Map(standing(board, scope, new Set([...own, ...at.keys()]))); const ways = new Map(); const line = [...fixed];
-    for (let i = 0; i < line.length && i < 600; i += 1) {
-      const [id, box] = line[i]; const was = board.items[id] ? boxAt(board, id) : null; const grew = was && box.x === was.x && box.y === was.y;
-      for (const [other, b] of others) {
-        const from = boxAt(board, other); if (other === id || !overlaps(box, b) || (was && overlaps(was, from))) continue; // Two that covered each other before may go on doing so.
-        const side = way || ways.get(other) || (!grew && ways.get(id)) || lies(grew ? was : box, from).way; const far = was ? lies(was, from).all[side] : 0; ways.set(other, side);
-        Object.assign(b, pushed(b, box, side, far > 0 ? Math.min(GAP, Math.max(GAP / 2, far)) : GAP));
-        for (let k = 0; k < fixed.length; k += 1) { const [f, stays] = fixed[k]; if (overlaps(b, stays) && !(board.items[f] && overlaps(boxAt(board, f), from))) Object.assign(b, pushed(b, stays, side, GAP)); }
-        line.push([other, b]);
-      }
-    }
-    const gave = [...others].map(([id, b]) => [id, b, boxAt(board, id)]).filter(([, b, from]) => b.x !== from.x || b.y !== from.y);
-    for (const [id, b, from] of gave) { ids.push(id); for (const part of withContents(board, [id])) moves.set(part, [Math.round(b.x - from.x), Math.round(b.y - from.y)]); }
-    if (!scope) continue;
-    const frame = boxAt(board, scope); const out = [...fixed.map(([, b]) => b), ...gave.map(([, b]) => b)].filter((b) => !within(b, frame)); const box = out.length ? union([frame, ...out.map(framed)]) : frame;
-    at.set(scope, box); if (out.length) grown.push({ op: 'update', id: scope, patch: box });
-  }
-  return { ops: [...shiftOps(board, moves), ...grown], ids };
-}
-
-/** New sizes, as Map id -> { w, h }. Things that grow into each other move on, to the right or down, and the rest makes room. */
-export function sizeTo(board, sizes) {
-  const list = [...sizes].map(([id, size]) => { const was = boxAt(board, id); return { id, was, now: { ...was, ...size } }; }).sort((a, b) => a.was.x + a.was.y - b.was.x - b.was.y);
-  for (let pass = 0, again = true; again && pass < 20; pass += 1) {
-    again = false;
-    list.forEach((b, i) => { for (const a of list.slice(0, i)) if (overlaps(a.now, b.now) && !overlaps(a.was, b.was)) { const { way, far } = lies(a.was, b.was); Object.assign(b.now, pushed(b.now, a.now, way, Math.min(GAP, Math.max(GAP / 2, far)))); again = true; } });
-  }
-  const moves = new Map(); for (const { id, was, now } of list) if (now.x !== was.x || now.y !== was.y) for (const part of withContents(board, [id])) moves.set(part, [now.x - was.x, now.y - was.y]);
-  const room = roomFor(board, new Map(list.map(({ id, now }) => [id, now])), null, (id) => holder(board, boxAt(board, id), board.items[id])); // Growing over the edge of a frame does not put a thing in it.
-  return { ops: [...list.filter(({ was, now }) => now.w !== was.w || now.h !== was.h).map(({ id, now }) => ({ op: 'update', id, patch: { w: now.w, h: now.h } })), ...shiftOps(board, moves), ...room.ops], ids: room.ids };
-}
-
 /* ---- Moving ---- */
-/** Several things that move as one keep their shape, unless they are far apart or something stands between them. Gives { list, w, h, at: offsets }. */
-function asOne(board, ids) {
-  const list = movable(board, ids); const boxes = list.map((id) => boxAt(board, id)); const all = union(boxes); const own = new Set(withContents(board, list));
-  const apart = list.length > 1 && (boxes.reduce((sum, b) => sum + b.w * b.h, 0) * 2.5 < all.w * all.h || standing(board, commonHolder(board, list), own).some(([, b]) => overlaps(b, all)));
-  return { list, ...(apart ? lay(boxes, list.length > 3 ? 'grid' : 'row') : { w: all.w, h: all.h, at: boxes.map((b) => [b.x - all.x, b.y - all.y]) }) };
-}
-/** Puts a group with its corner at a point. What is in the way gives way. */
-function place(board, group, point, way = null, into = null) {
-  const moves = new Map(); const placed = new Map();
-  group.list.forEach((id, i) => {
-    const was = boxAt(board, id); const to = { ...was, x: Math.round(point.x + group.at[i][0]), y: Math.round(point.y + group.at[i][1]) };
-    if (board.items[id].type !== 'ink') placed.set(id, to);
-    for (const part of withContents(board, [id])) moves.set(part, [to.x - was.x, to.y - was.y]);
-  });
-  const room = roomFor(board, placed, way, into); return { ops: [...shiftOps(board, moves), ...room.ops], ids: room.ids };
-}
 /** A place for a box right beside some things: left, right, above, below, or for 'next' the first side that is free. What stands there has to give way along `way`, and `into` is the frame both are in then. */
 export function beside(board, { w, h }, targets, side, ignore = []) {
   const target = boundsOf(board, targets); const own = new Set(withContents(board, [...ignore, ...targets]));
@@ -169,20 +23,19 @@ export function beside(board, { w, h }, targets, side, ignore = []) {
   return { ...at[on], way: WAY[on], into };
 }
 /** Every way to move things gives { ops, ids }: the changes, and what gave way. */
-export function putBeside(board, ids, targets, side) { const group = asOne(board, ids); const at = beside(board, group, targets, side, ids); return place(board, group, at, at.way, () => at.into); }
-export function putNear(board, ids, point) { const group = asOne(board, ids); const at = spaceNear(board, group.w, group.h, point, withContents(board, ids)); return { ...place(board, group, at), box: { ...at, w: group.w, h: group.h } }; }
+export function putNear(board, ids, point) { const group = asOne(board, ids); const at = spaceNear(board, group.w, group.h, point, withContents(board, ids)); return { ...put(board, group, at), box: { ...at, w: group.w, h: group.h } }; }
 /** With its middle on a point, whatever is there now. */
-export function putAt(board, ids, point) { const group = asOne(board, ids); return place(board, group, { x: point.x - group.w / 2, y: point.y - group.h / 2 }); }
+export function putAt(board, ids, point) { const group = asOne(board, ids); return put(board, group, { x: point.x - group.w / 2, y: point.y - group.h / 2 }); }
 export function moveBy(board, ids, dx, dy) {
   const list = movable(board, ids); const boxes = list.map((id) => boxAt(board, id)); const way = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : 'down';
-  return place(board, { list, at: boxes.map((b) => [b.x, b.y]) }, { x: dx, y: dy }, way);
+  return put(board, { list, at: boxes.map((b) => [b.x, b.y]) }, { x: dx, y: dy }, way);
 }
 /** Past everything else on one side, or at one of the corners. Null when nothing else is there. */
 export function toEdge(board, ids, side, up) {
   const all = boundsOf(without(board, withContents(board, ids))); if (!all) return null; const group = asOne(board, ids); const b = boundsOf(board, group.list);
   const y = up === 'top' ? Math.min(b.y, all.y - GAP - group.h) : up === 'bottom' ? Math.max(b.y, all.y + all.h + GAP) : b.y;
   const x = up ? (side === 'left' ? all.x : side === 'right' ? all.x + all.w - group.w : b.x) : side === 'left' ? Math.min(b.x, all.x - GAP - group.w) : Math.max(b.x, all.x + all.w + GAP);
-  return place(board, group, { x, y });
+  return put(board, group, { x, y });
 }
 /** Two things trade places. Neighbours keep the gap between them, whatever their sizes. */
 export function swapPlaces(board, one, two) {
@@ -192,44 +45,16 @@ export function swapPlaces(board, one, two) {
     const ends = [hi[k] + hi[size] - lo[size], lo[k]]; return lo === a ? ends : ends.reverse();
   };
   const [[ax, bx], [ay, by]] = [along('x', 'w'), along('y', 'h')];
-  return place(board, { list: [one, two], at: [[ax, ay], [bx, by]] }, { x: 0, y: 0 });
-}
-/** In the middle of the gap between two things. Too narrow, and the second one moves on. */
-export function putBetween(board, ids, one, two) {
-  const group = asOne(board, ids); const [a, b] = [boxAt(board, one), boxAt(board, two)]; const [p, q] = [centre(a), centre(b)];
-  const across = Math.abs(p.x - q.x) >= Math.abs(p.y - q.y); const [k, size] = across ? ['x', 'w'] : ['y', 'h']; const [first, last] = a[k] <= b[k] ? [a, b] : [b, a];
-  const mid = (first[k] + first[size] + last[k] - group[size]) / 2; const middle = across ? { x: mid, y: (p.y + q.y - group.h) / 2 } : { x: (p.x + q.x - group.w) / 2, y: mid };
-  const own = new Set([...withContents(board, ids), one, two]); const wide = last[k] - first[k] - first[size] >= group[size] + GAP;
-  const free = wide && !standing(board, commonHolder(board, [one, two]), own).some(([, s]) => overlaps({ ...middle, w: group.w, h: group.h }, s, GAP / 2));
-  return place(board, group, free ? middle : { x: first.x, y: first.y, [k]: first[k] + first[size] + GAP }, across ? 'right' : 'down');
-}
-/** Into a frame: in the first free spot there, and when there is none the frame grows. */
-export function putInto(board, ids, id) {
-  const frame = board.items[id]; const group = asOne(board, ids); const there = standing(board, id, new Set(withContents(board, ids))).map(([, b]) => b); const [x0, y0] = [frame.x + GAP, frame.y + GAP + 24];
-  let at = null;
-  for (let y = y0; !at && y + group.h <= frame.y + frame.h - GAP / 2; y += 20) for (let x = x0; !at && x + group.w <= frame.x + frame.w - GAP / 2; x += 20) if (!there.some((b) => overlaps({ x, y, w: group.w, h: group.h }, b, GAP / 2))) at = { x, y };
-  const all = there.length && union(there); at ||= !all ? { x: x0, y: y0 } : all.w > all.h * 1.4 ? { x: all.x, y: all.y + all.h + GAP } : { x: all.x + all.w + GAP, y: all.y };
-  return place(board, group, at, null, () => id);
+  return put(board, { list: [one, two], at: [[ax, ay], [bx, by]] }, { x: 0, y: 0 });
 }
 /** More room between things in the layout they have. Null when some cover each other: then they have to be laid out anew. */
 export function spread(board, ids) {
   const list = movable(board, ids).filter((id) => board.items[id].type !== 'ink'); const boxes = list.map((id) => boxAt(board, id)); if (list.length < 2 || boxes.some((a, i) => boxes.some((b, j) => j > i && overlaps(a, b)))) return null;
   const by = 1 + (2 * GAP) / (boxes.reduce((sum, b) => sum + (b.w + b.h) / 2, 0) / boxes.length); const all = union(boxes); const at = boxes.map((b) => { const c = centre(b); return [(c.x - all.x) * by - b.w / 2, (c.y - all.y) * by - b.h / 2]; });
-  const [x, y] = [0, 1].map((k) => Math.min(...at.map((p) => p[k]))); return place(board, { list, at }, { x: all.x - x, y: all.y - y });
+  const [x, y] = [0, 1].map((k) => Math.min(...at.map((p) => p[k]))); return put(board, { list, at }, { x: all.x - x, y: all.y - y });
 }
 
 /* ---- Rows, columns and grids ---- */
-/** Where boxes go in a row, a column or a grid. `lean` is where a smaller one sits in its place: 0 is top or left, 1 is bottom or right. */
-function lay(boxes, mode, columns = 0, lean = 0) {
-  const cols = mode === 'row' ? boxes.length : mode === 'column' ? 1 : Math.min(boxes.length, columns || Math.ceil(Math.sqrt(boxes.length)));
-  const widths = []; const heights = [];
-  boxes.forEach((b, i) => { const c = i % cols; const r = Math.floor(i / cols); widths[c] = Math.max(widths[c] || 0, b.w); heights[r] = Math.max(heights[r] || 0, b.h); });
-  const starts = (sizes) => sizes.map((_, i) => sizes.slice(0, i).reduce((sum, v) => sum + v + GAP, 0)); const [xs, ys] = [starts(widths), starts(heights)];
-  return {
-    w: xs.at(-1) + widths.at(-1), h: ys.at(-1) + heights.at(-1),
-    at: boxes.map((b, i) => { const c = i % cols; const r = Math.floor(i / cols); return [xs[c] + (mode === 'column' ? (widths[c] - b.w) * lean : 0), ys[r] + (mode === 'row' ? (heights[r] - b.h) * lean : 0)]; }),
-  };
-}
 /** Puts items in a row, a column or a grid, in the order given and clear of everything else, where as many as possible can stay. `pad` leaves room for a frame around them. */
 export function arrange(board, ids, mode, { columns = 0, lean = 0, pad = false } = {}) {
   const list = movable(board, ids); const boxes = list.map((id) => boxAt(board, id)); const own = withContents(board, list); const scope = commonHolder(board, list); const all = union(boxes);
@@ -241,7 +66,7 @@ export function arrange(board, ids, mode, { columns = 0, lean = 0, pad = false }
   const clear = ([g, p]) => (pad ? [framed({ ...p, w: g.w, h: g.h })] : g.list.map((id, i) => ({ ...boxAt(board, id), x: p.x + g.at[i][0], y: p.y + g.at[i][1] }))).every((box) => !taken.some((b) => overlaps(box, b, pad ? 0 : GAP / 2)));
   const grow = pad ? framed({ x: 0, y: 0, w: group.w, h: group.h }) : { x: 0, y: 0, w: group.w, h: group.h };
   const [best, at] = tries.find(clear) || [group, scope ? corner : (() => { const p = spaceNear(board, grow.w, grow.h, centre(all), own, true); return { x: p.x - grow.x, y: p.y - grow.y }; })()];
-  return { ...place(board, best, at, scope ? 'down' : null), box: { ...at, w: best.w, h: best.h } };
+  return { ...put(board, best, at, scope ? 'down' : null), box: { ...at, w: best.w, h: best.h } };
 }
 
 /** The box a frame needs around some items. */

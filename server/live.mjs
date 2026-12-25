@@ -879,9 +879,9 @@ const still = (text) => hash(bareText(text).replace(/\b\d+:\d\d(?::\d\d)?\b(?: ?
 
 /** One followed question. It gets the text after every look and says what the drawing shows: { data, at, changedAt, live: { state, every, note } }.
     'on': read by its recipe. 'away': the page is not there now, and the last data stays. 'slow': Claude reads it now and then. 'off': stopped.
-    `may`: whether Claude can be asked at all, for the plan may be used up.
+    `held`: why Claude may not be asked now, in words for the drawing, or null when it may: the plan is used up, or the limit the person set is reached.
     Everything that takes time comes from outside, and so does the clock. */
-export function createFollower({ feed, name = 'The app', every = 1, kept = null, askRecipe, askAnswer, onChange = () => {}, now = Date.now, may = () => true }) {
+export function createFollower({ feed, name = 'The app', every = 1, kept = null, askRecipe, askAnswer, onChange = () => {}, now = Date.now, held = () => null }) {
   const was = isThing(kept) && kept.v === 1 ? kept : {}; const list = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === 'number') : []);
   let recipe = isThing(was.recipe) && isThing(was.recipe.data) ? was.recipe : null; let data = was.data ?? null; let changedAt = was.changedAt || null; let seenAt = was.at || null; let spot = was.spot || null;
   let asks = list(was.asks); let tries = Number(was.tries) || 0; let learns = Number(was.learns) || 0; let triedAt = Number(was.triedAt) || 0; let fitAt = Number(was.fitAt) || 0; let asked = was.asked || null;
@@ -894,7 +894,7 @@ export function createFollower({ feed, name = 'The app', every = 1, kept = null,
 
   /** After an answer: does the old recipe still hold, or is there a new one to be had? */
   async function study(text, answer, t, { most = 2, old = recipe } = {}) {
-    const room = may() && (learns < LEARNS || t - triedAt > HOUR) ? most : 0; const got = await learn({ ask: feed.ask, shape: feed.shape, text, answer, now: t, old, most: room, askRecipe: (system, input) => { count(); return askRecipe(system, input); } });
+    const room = !held() && (learns < LEARNS || t - triedAt > HOUR) ? most : 0; const got = await learn({ ask: feed.ask, shape: feed.shape, text, answer, now: t, old, most: room, askRecipe: (system, input) => { count(); return askRecipe(system, input); } });
     if (over) return null; if (got.recipe) { recipe = got.recipe; learns = 0; crawls = 0; fitAt = now(); last = null; since = 0; state = 'on'; note = null; } else { if (got.asked) { learns += 1; triedAt = t; } recipe = null; }
     return got.last || null;
   }
@@ -909,11 +909,11 @@ export function createFollower({ feed, name = 'The app', every = 1, kept = null,
   function again(text, t) {
     if (busy) return value(); if (recipe && fitAt && t - Math.max(fitAt, triedAt) > STEADY) tries = 0;
     const mark = still(text); if (!recipe && mark === asked) { seenAt = t; return be('slow', failed || slowly()); }
-    const wait = recipe ? RESTS[Math.min(tries, RESTS.length - 1)] : rest(); if (!may()) return be('slow', USED_UP); if (asks.length && t - asks.at(-1) < wait) return be('slow', failed || (recipe ? 'The page looks different now. Claude reads it again in a moment' : slowly()));
+    const wait = recipe ? RESTS[Math.min(tries, RESTS.length - 1)] : rest(); const why = held(); if (why) return be('slow', why); if (asks.length && t - asks.at(-1) < wait) return be('slow', failed || (recipe ? 'The page looks different now. Claude reads it again in a moment' : slowly()));
     // The answer the drawing began with came a moment ago, often from this very page and well thought out. A recipe for exactly that saves a question, and loses nothing.
     const begins = !recipe && !(asks.length && t - asks.at(-1) < HOUR) && !tries && !learns && !nothing(data) && Math.abs(t - seenAt) < 5 * MINUTE;
     work(async () => {
-      tries += 1; asked = mark; let old = recipe; if (begins) { old = await study(text, data, t); if (over || recipe || !may()) return; }
+      tries += 1; asked = mark; let old = recipe; if (begins) { old = await study(text, data, t); if (over || recipe || held()) return; }
       count(); const answer = await askAnswer(text); if (over) return; const same1 = JSON.stringify(answer) === JSON.stringify(data);
       if (!same1 && !recipe) tries = Math.min(tries, 1); if (!(lastFit && ranAt > t)) take(answer, t); await study(text, answer, t, begins ? { most: 1, old } : {});
     }, begins ? 'Learning to read this by itself' : recipe ? 'The page looks different now, so Claude is reading it again' : 'Claude is reading it');

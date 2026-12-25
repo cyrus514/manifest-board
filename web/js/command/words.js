@@ -1,5 +1,6 @@
 // Reads the words people say: numbers, lists of numbers, names, colours and filler. Pure, no DOM.
-import { boxOf, byNumber, isDrawn, isNumbered } from '../shared/ops.js';
+import { boxOf, byNumber, isDrawn, isLive, isNumbered } from '../shared/ops.js';
+import { withContents } from '../shared/place.js';
 
 /** Whether a sentence names a place outside the board: their browser, an app that is open or connected, or a website. */
 export function elsewhere(text, sources = []) {
@@ -20,10 +21,15 @@ function insideApp(text, sources) {
   const low = spaced(text); return elsewhere(text) || appsIn(text, sources).some((n) => new RegExp(`\\S (?:in|on|from|inside|at|via) (?:the |my )?${n.replace(/\./g, '\\.')} `).test(low));
 }
 
-/** Thrown by the grammar when a command is clear but cannot be done. `parse` turns it into {kind:'problem'}. `about` holds the ids it is about, for the "them" that may follow. */
+/**
+ * Thrown by the grammar instead of a command. `sure` says which of two things it is: there really is nothing to do ("There is no 12 on the board"), or the
+ * quick grammar did not understand. The first is said, the second goes to Claude, with these words only for when Claude cannot be asked. Words that ask for
+ * other words ("Say which one") are of the second kind by themselves. `about` holds the ids it is about, for the "them" that may follow.
+ */
 export class Problem extends Error {
-  constructor(say, tone = 'problem', about = null) { super(say); this.tone = tone; this.about = about; }
+  constructor(say, tone = 'problem', about = null, sure = tone === 'info' || !/\b(?:Say|Pick|Did you mean)\b/.test(say)) { super(say); Object.assign(this, { tone, about, sure }); }
 }
+export const unsure = (say, about = null) => new Problem(say, 'problem', about, false);
 
 /* ---- Filler ---- */
 const LEAD = /^(?:(?:ok(?:ay)?|so|like|pl[sz]|no(?=,|,? (?:undo|go|put|move|bring|make|not|i|that)\b)|u+h*m+|u+h+|er+m?|hm+|hey|hi|yo|well|now|please|just(?! (?:keep|leave)\b)|alright|all right|and|then|also|manifest|claude|actually|basically|yeah|yep|yes|great|cool|nice|perfect|maybe|go ahead and|go and|(?:can|could|would|will) (?:you|u|ya)|(?:can|could|may) i|(?:can|could) we|you (?:can|could|should)|we (?:should|need to|have to)|i(?: would|'?d)? (?:like|love) (?:(?:you|u) )?to|i (?:want|need|have) (?:(?:you|u) )?to|i (?:wanna|gotta)|i'?m trying to|(?:is|would) it (?:be )?possible (?:for you )?to|i was (?:wondering|hoping) (?:if )?(?:you|we|i) (?:could|can|would)|is there (?:a|any) way to|are you able to|let's|lets|let us|let me)(?=[\s,.!?:;-]|$)[\s,.!?:;-]*)+/i;
@@ -142,8 +148,9 @@ const KINDS = [
   ['frames?|groups?', 'frame', (i) => i.type === 'frame'],
   ['cards?', 'card', (i) => i.type === 'session' || i.type === 'agent'],
   ['items?|things?|ones?', 'item', () => true],
-].map(([words, name, test]) => ({ re: new RegExp(`^(?:${words})$`), name, test }));
+].map(([words, name, test]) => ({ re: new RegExp(`^(?:${words})$`), words, name, test }));
 const PLURAL = /(?:s|stickies|ink)$/;
+const IN_DRAWINGS = /^(?:text|arrow|picture|circle|box|shape|diamond)$/;
 const kindOf = (word) => KINDS.find((k) => k.re.test(word)) || null;
 
 export const STATES = { working: 'working', running: 'working', active: 'working', busy: 'working', waiting: 'waiting', blocked: 'waiting', stuck: 'waiting', idle: 'idle', quiet: 'idle', ended: 'ended', finished: 'ended', closed: 'ended', stopped: 'ended', done: 'ended', dead: 'ended', old: 'ended' };
@@ -174,6 +181,7 @@ export function mentions(text, words) {
 /** Everything a person can see on the board. Scenes are saved views, not things. */
 export const seen = (board) => board.order.map((id) => board.items[id]).filter((i) => isDrawn(i.type));
 const listOf = (ctx) => seen(ctx.board);
+const NTH = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split(' ');
 const VAGUE = /^(?:next|other|same|whole|entire|different|single|main)$/;
 
 /* ---- Names: "twitch", "the usage", "what needs me" ---- */
@@ -206,11 +214,13 @@ export function named(phrase, ctx, among = null) {
   }
   return [];
 }
-const whichOne = (found, name) => { const plates = found.map((i) => i.n).filter(Boolean); return new Problem(plates.length ? `${plates.length} things fit ${name ? `"${name}"` : 'that'}: ${listed(plates)}. Say the number you mean.` : `There are ${found.length} of those. Say which items it is between.`); };
+const whichOne = (found, name) => { const plates = found.map((i) => i.n).filter(Boolean); return unsure(plates.length ? `${plates.length} things fit ${name ? `"${name}"` : 'that'}: ${listed(plates)}. Say the number you mean.` : `There are ${found.length} of those. Say which items it is between.`); };
 
 /** "The second one", "the left one", "the biggest chart": by number, place or size. All that come too close to call, or null when the word is none of these. */
-const NTH = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split(' ');
+const LONG_WAY = { wide: ['w', -1], narrow: ['w', 1], thin: ['w', 1], tall: ['h', -1], high: ['h', -1], short: ['h', 1] };
 function standing(word, all, ctx) {
+  const way = word.match(/^(wid|narrow|thin|tall|high|short)e?(?:n?er|n?est|r|st)?$/); // "the widest", "the tall one"
+  if (way) { const [k, by] = LONG_WAY[way[1] === 'wid' ? 'wide' : way[1]]; const size = (i) => by * boxOf(ctx.board, i)[k]; const order = [...all].sort((a, b) => size(a) - size(b)); return order.filter((i) => size(i) - size(order[0]) <= Math.abs(size(order[0])) * 0.03); }
   if (NTH.includes(word)) return all.filter((i) => i.n).sort((a, b) => a.n - b.n).slice(NTH.indexOf(word)).slice(0, 1);
   if (/^(?:last|latest|new|newest|most recent|oldest)$/.test(word)) { const by = word === 'oldest' ? -1 : 1; return all.length ? [all.reduce((a, b) => (by * ((b.createdAt || 0) - (a.createdAt || 0)) >= 0 ? b : a))] : []; }
   const side = word.match(/^(?:far )?(?:(top|upper|bottom|lower|middle|cent(?:er|re))(?:most)?)?(?:(?:^| )(?:far )?(left|right)(?:most)?)?(?: hand)?$/); const size = word.match(/^(?:(big|large|huge)|small|tiny)(?:g?er|g?est|r|st)?$/);
@@ -221,6 +231,161 @@ function standing(word, all, ctx) {
   const off = (i) => (size ? (size[1] ? -1 : 1) * box.get(i).w * box.get(i).h : Math.hypot(...mid(i).map((v, k) => (want[k] === null ? 0 : v - want[k]))));
   const order = all.map((i) => [off(i), i]).sort((a, b) => a[0] - b[0]); const near = size ? Math.abs(order[0]?.[0] || 0) * 0.05 : 60;
   return order.filter(([v]) => v - order[0][0] <= near).map(([, i]) => i);
+}
+
+/* ---- Named by where it is or what it is like: "the one next to 3", "the red one on the right", "the empty one", "the note I just added" ---- */
+const RIGHT_BY = '(?:(?:just|right|directly|immediately|straight|over|all|up|down) )*';
+const RELATIONS = [
+  ['left', `${RIGHT_BY}(?:to |on |at )?(?:the )?left(?: hand)?(?: side)? of`], ['right', `(?:(?:just|directly|immediately|over) )*(?:to |on |at )?(?:the )?right(?: hand)?(?: side)? of`],
+  ['next', `${RIGHT_BY}(?:next to|beside|alongside|near(?:est)?(?: to)?|clos(?:e|est) to|touching|adjacent to|bordering|by(?= (?:#|\\d|number |card |it$|this|that)))`], ['around', `${RIGHT_BY}(?:a?round|surrounding)`],
+  ['above', `${RIGHT_BY}(?:above|over|on top of)`], ['below', `${RIGHT_BY}(?:below|under|underneath|beneath)`], ['between', '(?:in )?between'], ['in', '(?:in|inside|within)(?: of)?'],
+  ['joined', '(?:connected|linked|joined|attached) (?:to|with)'], ['far', '(?:furthest|farthest)(?: away)? from'],
+];
+const RELATION = RELATIONS.map(([, words]) => words).join('|'); export const relationIn = (words) => RELATIONS.find(([, form]) => new RegExp(`^(?:${form})$`, 'i').test(words))?.[0] || null;
+const BEING = "(?:,? (?:that|which|who)?(?:(?:'s|'re| is| are|(?<=that|which) (?:sits?|stands?|lies)))?(?: (?:sitting|standing|lying|placed|right|currently))?)?";
+const POINT = '(?:(?:very |far )?(?:top|bottom|upper|lower)(?:most)?(?:[ -](?:left|right))?|(?:very |far )?(?:left|right)(?:most)?|middle|cent(?:er|re))';
+const SPOT = new RegExp(`^(.+?)${BEING}(?: over| up| down| all the way)?(?: (?:on|at|to|in|near|along))(?: the| my)? (${POINT})(?: hand)?(?: (?:side|corner|edge|end|half|part))?( of (?:the |my |this )?(?:whole )?(?:board|screen|page|view|canvas))?$`);
+const JUST = new RegExp(`^(.+?)(?:,? (?:that|which))? (i|we|you|claude|the board)(?:'ve| have| has)?(?: (?:just|last|recently))* (?:(added|made|drew|drawn|created|wrote|written|placed|pasted|put (?:on|up|in|there|here|down))|(moved|changed|touched|resized|renamed|coloured|colored))(?: (?:last|just now|a (?:moment|minute|second) ago|on the board|here))*$`);
+const FROM_SIDE = new RegExp(`^(?:the |my )?(${NTH.join('|')}|last)(?: (\\S+))? (?:from|on|at|in) the (left|right|top|bottom)$`);
+const LINE_OF = /^(?:everything in |all (?:of )?(?:the )?(?:\S+ )?in |the \S+ in )?(?:the |that )?(top|bottom|left|right|upper|lower|first|last)(?:most)?(?: hand)? (row|column)$/;
+const KIND_WORDS = KINDS.map((k) => k.words).join('|');
+const MOST = '(?:big|large|small|wid|narrow|thin|tall|high|short|tini|new|old|lat)(?:g?est)|biggest|most recent';
+const TRAITS = { empty: 'empty|blank', broken: 'broken|failed|failing', untitled: 'untitled|unnamed|nameless', live: 'live' };
+const TRAIT = Object.values(TRAITS).join('|');
+const HEAD = new RegExp(`^(?:(everything|anything|whatever|what|all|stuff|(?:the |all the |all )?(?:stuff|things|ones|cards|items))|(?:(the|my|that|this|a|an|any|every|each|all(?: of)?(?: the| my)?|both|those|these) )?((?:(?:very |only |single )?(?:${MOST}|${POINT}|${COLOR}|${TRAIT}|${STATE_WORD}|other) ?(?:and )?)*)(${KIND_WORDS})?)$`);
+/** Nothing written on it, nothing in it, or nothing it could show. */
+export const isEmpty = (item, ctx) => (item.type === 'frame' ? withContents(ctx.board, [item.id]).length === 1 : item.type === 'visual' ? item.feeds?.length > 0 && item.feeds.every((f) => ctx.feeds?.[f.key]?.state === 'failed' && ctx.feeds[f.key].data == null) : ['note', 'text', 'shape'].includes(item.type) && !(item.text || '').trim());
+export const isBroken = (item, ctx) => (item.feeds || []).some((f) => ctx.feeds?.[f.key]?.state === 'failed');
+const HAS = { empty: isEmpty, broken: isBroken, untitled: (i) => ['visual', 'image', 'frame'].includes(i.type) && !(i.title || '').trim(), live: (i) => i.type === 'visual' && isLive(i) };
+
+const apart = (a, b) => [Math.max(0, b.x - a.x - a.w, a.x - b.x - b.w), Math.max(0, b.y - a.y - a.h, a.y - b.y - b.h)];
+/** How far each thing is from a box in one direction, nearest first. What lies straight there comes before what is off to the side. */
+function nearby(side, target, items, ctx) {
+  const mid = (b) => [b.x + b.w / 2, b.y + b.h / 2]; const [tx, ty] = mid(target); const out = [];
+  for (const item of items) {
+    const b = boxOf(ctx.board, item); const [dx, dy] = apart(target, b); const [x, y] = mid(b);
+    if (side === 'far') { out.push([-Math.hypot(x - tx, y - ty), item]); continue; }
+    if (side === 'next' || side === 'around') { out.push([Math.hypot(dx, dy), item]); continue; }
+    const flat = side === 'left' || side === 'right'; const there = { left: x < tx && b.x < target.x, right: x > tx && b.x + b.w > target.x + target.w, above: y < ty && b.y < target.y, below: y > ty && b.y + b.h > target.y + target.h }[side];
+    if (there && (flat ? dx : dy) * 1.5 >= (flat ? dy : dx)) out.push([flat ? dx + 3 * dy : dy + 3 * dx, item, (flat ? dy : dx) === 0]);
+  }
+  return out.sort((a, b) => a[0] - b[0]);
+}
+/** The one that is clearly meant. On a close call it is not for the grammar to choose, and before something is taken off (`safe`) nearly everything is one. */
+function clearly(list, safe) {
+  if (!list.length) return null; const [[best, item]] = list; const close = list.filter(([d]) => d <= best + Math.max(safe ? 120 : 24, Math.abs(best) * (safe ? 0.8 : 0.2))); if (close.length > 1) throw whichOne(close.map(([, i]) => i)); return item;
+}
+const inSight = (items, { viewport: v }) => { const there = v?.w > 0 ? items.filter((i) => { const x = i.x + i.w / 2; const y = i.y + i.h / 2; return x > v.x && x < v.x + v.w && y > v.y && y < v.y + v.h; }) : []; return there.length > 1 ? there : items; };
+/** Those on one side of the board or the screen: the outer third, and always the outermost one. */
+function onSide(point, items, ctx) {
+  const mid = new Map(items.map((i) => { const b = boxOf(ctx.board, i); return [i, [b.x + b.w / 2, b.y + b.h / 2]]; })); const ends = [0, 1].map((k) => { const v = [...mid.values()].map((p) => p[k]); return [Math.min(...v), Math.max(...v)]; });
+  const share = (i, k) => (ends[k][1] - ends[k][0] < 60 ? 0.5 : (mid.get(i)[k] - ends[k][0]) / (ends[k][1] - ends[k][0]));
+  return items.filter((i) => [[/left/, 0, -1], [/right/, 0, 1], [/top|upper/, 1, -1], [/bottom|lower/, 1, 1]].every(([re, k, way]) => !re.test(point) || (way < 0 ? share(i, k) < 0.33 : share(i, k) > 0.67)) && (!/^(?:middle|cent)/.test(point) || [0, 1].every((k) => share(i, k) > 0.2 && share(i, k) < 0.8)));
+}
+/** What the words before the place say: which kind, how many, and what else is told of it. */
+function headIn(text, ctx) {
+  const m = text.trim().match(HEAD); if (!m || !(m[1] || m[3] || m[4])) return null; const told = m[3] || ''; const word = m[4] || ''; const kind = word ? kindOf(word) : null;
+  const words = [...told.matchAll(new RegExp(`${MOST}|${POINT}|${COLOR}|${TRAIT}|${STATE_WORD}|other`, 'g'))].map((w) => w[0]); const best = words.filter((w) => new RegExp(`^(?:${MOST}|${POINT})$`).test(w)); const rest = words.filter((w) => !best.includes(w));
+  if (!word && !m[1] && !new RegExp(`^(?:${MOST}|\\w+most)$`).test(words.at(-1))) return null; // "the top" and "the left" are places
+  let pool = listOf(ctx).filter((i) => (i.n || ['arrow', 'pen mark'].includes(kind?.name)) && (!kind || kind.test(i)));
+  for (const w of rest) {
+    const trait = Object.keys(TRAITS).find((k) => new RegExp(`^(?:${TRAITS[k]})$`).test(w));
+    if (trait) pool = pool.filter((i) => HAS[trait](i, ctx)); else if (STATES[w]) pool = pool.filter((i) => i.type === 'session' && stateOf(i, ctx.sessions) === STATES[w]);
+    else if (w === 'other') { const now = [ctx.selection, ctx.recent].find((ids) => ids?.length) || []; if (!now.length) return null; pool = pool.filter((i) => !now.includes(i.id)); } else { if (OTHER_COLORS.some((c) => w.endsWith(c))) return null; const { token } = colorOf(w); pool = pool.filter((i) => i.color === token); }
+  }
+  return { pool, best, told: rest, kind, many: Boolean(m[1]) || /^(?:every|each|all|both|those|these)\b/.test(m[2] || '') || (PLURAL.test(word) && !best.length), all: Boolean(m[1]) || /^(?:every|all)/.test(m[2] || ''), generic: !kind || kind.name === 'item' };
+}
+/** Among all there is, a frame is always the biggest and next to everything in it, so it only counts when it is asked for. */
+const loose = (items, head) => { const some = head.generic ? items.filter((i) => i.type !== 'frame') : items; return some.length ? some : items; };
+function chosen(items, head, ctx, safe) {
+  let left = items; for (const word of [...head.best].reverse()) left = standing(word, loose(left, head), ctx) || left;
+  if (left.length > 1) throw whichOne(left); if (safe && head.best.length && items.length > 1) { const next = standing(head.best[0], loose(items, head).filter((i) => i !== left[0]), ctx)?.[0]; const area = (i) => i.w * i.h; if (next && /est$/.test(head.best[0]) && !/^(?:new|old|lat)/.test(head.best[0]) && Math.abs(area(next) - area(left[0])) < area(left[0]) * 0.15) throw whichOne([left[0], next]); }
+  return left[0] || null;
+}
+const back = (items, head) => (items.length ? { ids: items.map((i) => i.id), ...(head.many && !head.generic && items.length > 1 && { kind: [...head.told, head.kind.name].join(' ') }) } : null);
+/** { ids, kind? }, or null when the words name nothing this way. Throws a Problem that is not sure on a close call, and one that is when nothing is there. `safe`: something will be taken off. */
+export function described(phrase, ctx, options = {}) {
+  let text = phrase.trim().toLowerCase().replace(/[.!?,;:]+$/, '').replace(/\s+/g, ' ').replace(/ (?:that|which)(?:'s|'re| is| are) (?=\S+$)/, ' that is '); const { safe = false } = options; if (!/ /.test(text) || text.length > 160 || !listOf(ctx).length) return null;
+  text = text.replace(/ (?:(?:that|which) (?:has|have|says?) nothing(?: (?:in|on) (?:it|them))?|with nothing (?:in|on) (?:it|them)|(?:with no|without(?: any)?) (?:text|words))$/, ' that is empty').replace(/ (?:that|which) (?:failed(?: to load)?|(?:does|do|did)(?:n't| not) (?:work|load)|is(?:n't| not) working)$/, ' that is broken');
+  const after = text.match(new RegExp(`^(the |all the |those )?(.+?) that is ((?:${TRAIT}|${COLOR}|${STATE_WORD})(?: and (?:${TRAIT}|${COLOR}))*)$`)); if (after) text = `${after[1] || ''}${after[3]} ${after[2]}`; // "the one that is empty" is "the empty one"
+  text = text.replace(/^(everything|anything|all) (red|green|blue|black|white|yellow|amber|orange|empty|blank|broken)$/, 'all the $2 ones').replace(/^(\S+) (everything|anything|all)$/, 'all the $1 ones');
+  let m = text.match(new RegExp(`^(?:the |my )?(closest|nearest|furthest|farthest)(?: (${KIND_WORDS}))?(?: (?:to|from) (.+))?$`)); if (m) text = `the ${m[2] || 'one'} ${/^[cn]/.test(m[1]) ? 'nearest to' : 'furthest from'} ${m[3] || 'it'}`;
+  const pointedAt = (words) => refs(words.replace(/^(?:number|card) (?=\d)/, ''), ctx, { names: true, loose: true, sounds: !safe, everything: false });
+
+  m = text.match(FROM_SIDE);
+  if (m && (m[1] !== 'last' || / from /.test(text))) {
+    const head = headIn(`the ${m[2] || 'one'}`, ctx); if (!head) return null; const k = /left|right/.test(m[3]) ? 'x' : 'y'; const by = /left|top/.test(m[3]) ? 1 : -1; const at = (i) => { const b = boxOf(ctx.board, i); return by * (b[k] + b[k === 'x' ? 'w' : 'h'] / 2); };
+    const line = loose(inSight(head.pool, ctx), head).sort((a, b) => at(a) - at(b)); const nth = m[1] === 'last' ? line.length - 1 : NTH.indexOf(m[1]); const it = line[nth]; if (!it) return null;
+    if ([line[nth - 1], line[nth + 1]].some((other) => other && Math.abs(at(other) - at(it)) < 40)) throw whichOne(line); return { ids: [it.id] };
+  }
+  m = text.match(LINE_OF);
+  if (m) {
+    const kind = text.match(/^(?:all (?:of )?(?:the )?|the )(\S+) in /)?.[1]; const head = headIn(kind ? `all ${kind}` : 'all items', ctx); if (!head) return null; const pool = loose(head.pool, head); const [k, size] = m[2] === 'row' ? ['y', 'h'] : ['x', 'w']; const end = /bottom|right|lower|last/.test(m[1]); if ((k === 'y') === /left|right/.test(m[1])) return null;
+    const box = (i) => boxOf(ctx.board, i); const far = pool.reduce((a, b) => ((end ? box(b)[k] + box(b)[size] > box(a)[k] + box(a)[size] : box(b)[k] < box(a)[k]) ? b : a), pool[0]); if (!far) return null; const f = box(far);
+    return back(pool.filter((i) => { const b = box(i); return Math.min(b[k] + b[size], f[k] + f[size]) - Math.max(b[k], f[k]) > Math.min(b[size], f[size]) / 2; }), { ...head, many: true });
+  }
+  m = text.match(JUST);
+  if (m) {
+    const head = headIn(m[1].replace(/\b(?:last|latest|newest|new) ?/, ''), ctx) || (/^the (?:last|latest|new|newest)$/.test(m[1]) ? headIn('the one', ctx) : null); if (!head) return null;
+    const recent = (ctx.recent || []).map((id) => ctx.board.items[id]).filter((i) => i && head.pool.includes(i));
+    if (m[4]) { if (recent.length > 1 && !head.many) throw whichOne(recent); return back(recent, head); }
+    const mine = head.pool.filter((i) => (/^(?:you|claude)$/.test(m[2]) ? i.by === 'claude' : i.by !== 'claude' && i.by !== 'board')); const pool = mine.length ? mine : head.pool; const newest = standing('newest', pool, ctx); if (!newest.length) return null;
+    return back(head.many ? pool.filter((i) => recent.includes(i) || Math.abs((i.createdAt || 0) - (newest[0].createdAt || 0)) < 2000) : newest, head);
+  }
+
+  // Lazy, so "the note next to the one below 5" is cut at the first place word that leaves something on both sides.
+  for (const cut of text.matchAll(new RegExp(`${BEING} (${RELATION})(?= )`, 'g'))) {
+    const head = cut.index && headIn(text.slice(0, cut.index), ctx); if (!head) continue; const rel = relationIn(cut[1]); const words = text.slice(cut.index + cut[0].length + 1);
+    if (rel === 'in' && !/\d|frame|group|it|that|this/.test(words)) continue;
+    const found = pointedAt(words); if (!found || found.everything) continue; const said_ = `${rel === 'joined' ? 'connected to' : { next: 'next to', left: 'to the left of', right: 'to the right of', in: 'in', far: 'far from' }[rel] || rel} ${nameOf(found.ids, ctx.board)}`;
+    const target = found.ids.map((id) => ctx.board.items[id]); const holds = new Set(withContents(ctx.board, found.ids)); const all = head.pool.filter((i) => !found.ids.includes(i.id)); let near;
+    const none = () => new Problem(`${head.generic ? 'Nothing' : `No ${head.kind.name}`}${head.told.length ? ` that is ${head.told.join(' and ')}` : ''} is ${said_}`, 'info', found.ids);
+    if (rel === 'in') { if (!target.every((i) => i.type === 'frame')) return null; near = all.filter((i) => holds.has(i.id)).map((i) => [0, i]); } else if (rel === 'joined') {
+      const ends = new Set(listOf(ctx).filter((i) => i.type === 'arrow').flatMap((i) => (found.ids.includes(i.from.id) ? [i.to.id] : found.ids.includes(i.to.id) ? [i.from.id] : []))); near = all.filter((i) => ends.has(i.id)).map((i) => [0, i]);
+    } else {
+      const around = loose(all.filter((i) => !holds.has(i.id) && !(i.type === 'frame' && withContents(ctx.board, [i.id]).some((id) => found.ids.includes(id)))), head); const boxes = target.map((i) => boxOf(ctx.board, i));
+      const x = Math.min(...boxes.map((b) => b.x)); const y = Math.min(...boxes.map((b) => b.y)); const box = { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+      if (rel === 'between') { if (target.length !== 2) return null; near = around.filter((i) => { const b = boxOf(ctx.board, i); return b.x + b.w / 2 > x && b.x + b.w / 2 < x + box.w && b.y + b.h / 2 > y && b.y + b.h / 2 < y + box.h; }).map((i) => [0, i]); } else near = nearby(rel, box, around, ctx);
+      if (head.many && ['next', 'around'].includes(rel)) {
+        const reach = Math.min(700, Math.max(200, (near[0]?.[0] || 0) * 1.5)); const beyond = near.find(([d]) => d > reach); near = near.filter(([d]) => d <= reach);
+        if (safe && near.length && beyond && beyond[0] < reach * 2) throw whichOne([...near.map(([, i]) => i), beyond[1]]); // how far "around" goes is a guess
+      } else if (head.many && !head.all && near.some(([, , straight]) => straight)) near = near.filter(([, , straight]) => straight); else if (head.many && rel === 'far') near = [];
+    }
+    if (!near.length) throw none(); if (head.many) return back(near.map(([, i]) => i), head);
+    return head.best.length ? back([chosen(near.map(([, i]) => i), head, ctx, safe)].filter(Boolean), head) : back([clearly(near, safe)], head);
+  }
+
+  m = text.match(SPOT);
+  if (m) {
+    const head = headIn(m[1], ctx); if (!head) return null; const pool = loose(m[3] && !/screen|view/.test(m[3]) ? head.pool : inSight(head.pool, ctx), head); if (!pool.length) return null;
+    if (head.many) return back(onSide(m[2], pool, ctx), head); if (head.best.length) return back([chosen(onSide(m[2], pool, ctx), head, ctx, safe)].filter(Boolean), head);
+    const there = standing(m[2].replace(/^very /, '').replace('-', ' '), pool, ctx) || []; if (there.length > 1) throw whichOne(there);
+    // What is on the left of the screen need not be on the left of the board.
+    if (safe && !m[3] && standing(m[2], loose(head.pool, head), ctx)?.[0] !== there[0]) throw whichOne([there[0], standing(m[2], loose(head.pool, head), ctx)[0]]); return back(there, head);
+  }
+
+  // "The biggest", "the empty one", "the biggest red note", "the other note". What one word before a kind means is read further on.
+  const head = /^(?:the|my|all|both|every|those|these) /.test(text) ? headIn(text, ctx) : null; if (!head || !(head.best.length || head.told.length)) return null;
+  if (head.kind?.name === 'session' && head.best.length) return null; // The longest or newest session is about its work.
+  const own = head.told.some((w) => new RegExp(`^(?:${TRAIT}|other)$`).test(w)); if (!own && !(head.best.length && (!head.kind || head.told.length || head.best.length > 1 || /^(?:wid|narrow|thin|tall|high|short)/.test(head.best[0])))) return null; if (!head.pool.length) return null;
+  if (head.many) return back(head.pool, head); if (head.best.length) return back([chosen(head.best.some((w) => new RegExp(`^${POINT}$`).test(w)) ? inSight(head.pool, ctx) : head.pool, head, ctx, safe)].filter(Boolean), head);
+  if (head.pool.length > 1) throw whichOne(head.pool); return back(head.pool, head);
+}
+const LAST_IS_MOST = new RegExp(`(?:^| )(?:${MOST})$`, 'i');
+// "Make the biggest smaller" and "move the newest to 3" are about the board. "The biggest country" and "the newest iphone" are not.
+const AFTER_MOST = new RegExp(`^(?:$|[,.;:!?]|(?:to|into|and|or|but|so|as|a|an|the|with|on|onto|by|from|at|in|for|next|beside|near|under|underneath|below|beneath|above|over|between|around|against|behind|inside|out|off|away|up|down|left|right|back|here|there|half|twice|double|more|less|than|that|which|is|are|was|has|it|them|please|now|again|too|also|instead|then|slightly|same|\\d+|of (?:them|these|those|the|all (?:the|my|of))|bigger|larger|smaller|wider|narrower|taller|shorter|higher|lower|closer|further|darker|lighter|${COLOR})\\b)`, 'i');
+/** Every part of a sentence that names things that way, with their numbers in its place: { text, ids }. So "move the one next to 3 below 5" is as plain as "move 7 below 5". */
+export function numbersFor(text, ctx, options = {}) {
+  const words = text.split(' '); const out = []; const ids = new Set(); let doubt = null;
+  for (let i = 0; i < words.length; i += 1) {
+    let found = null; let n = 0;
+    if (/^(?:the|that|those|these|everything|all|whatever|what|anything|every|any|both|my)$/i.test(words[i])) for (n = Math.min(words.length - i, 14); n > 1; n -= 1) {
+      try { found = described(words.slice(i, i + n).join(' '), ctx, options); } catch (error) { if (!(error instanceof Problem)) throw error; doubt ||= error; if (error.sure) break; }
+      if (found?.ids.every((id) => ctx.board.items[id].n) && (!LAST_IS_MOST.test(words.slice(i, i + n).join(' ')) || AFTER_MOST.test(words.slice(i + n).join(' ')))) break; found = null;
+    }
+    if (found) { found.ids.forEach((id) => ids.add(id)); out.push(`${listed(found.ids.map((id) => ctx.board.items[id].n))}${/,$/.test(words[i + n - 1]) ? ',' : ''}`); i += n - 1; } else out.push(words[i]);
+  }
+  return { text: out.join(' '), ids: [...ids], doubt };
 }
 
 /**
@@ -239,7 +404,9 @@ export function refs(phrase, ctx, options = {}) {
     // "It" with one thing on the board, "both" with two: nothing else can be meant. "Line them up" is about everything.
     if (options.loose && plates.length === (several ? 2 : 1)) return { ids: plates };
     if (options.loose === 'all' && several && !/both|two|three|four/.test(text) && plates.length) return { ids: plates, everything: true };
-    throw new Problem('Nothing is selected. Say which one by the number on its plate.');
+    // The only thing on screen, or what came last a moment ago. Not when something will be taken off.
+    const there = options.loose && !options.safe && !several && ctx.viewport ? inSight(listOf(ctx).filter((i) => i.n), ctx) : []; const fresh = there.length && Date.now() - Math.max(...there.map((i) => i.createdAt || 0)) < 120000 ? standing('newest', there, ctx) : []; if (fresh.length === 1) return { ids: [fresh[0].id] };
+    throw unsure('Nothing is selected. Say which one by the number on its plate.');
   }
   if (EVERYTHING.test(text)) return options.everything === false ? null : { ids: listOf(ctx).map((i) => i.id), everything: true };
   const but = options.everything === false ? null : REST.test(text) ? { all: 'everything', less: meant } : text.match(EXCEPT);
@@ -248,8 +415,11 @@ export function refs(phrase, ctx, options = {}) {
     if (all?.ids.length > 1 && less?.length) return { ids: all.ids.filter((id) => !less.includes(id)) };
   }
 
+  // Something called "Won" is meant by "won" before 1 is.
+  const title = text in SOUNDS_LIKE && options.names ? named(text, ctx) : []; if (title.length === 1) return { ids: [title[0].id] };
   const numbers = numbersIn(text, options);
   if (numbers) return { ids: idsOfNumbers(numbers, ctx) };
+  const there = described(text, ctx, options); if (there) return there;
 
   const many = text.match(new RegExp(`^(?:(?:all|every|each|both)(?: of)? )?(?:the |my |those |these )?(?:(${STATE_WORD}) |(${COLOR}) )?(.+)$`));
   const kind = many && kindOf(many[3]);
@@ -261,8 +431,9 @@ export function refs(phrase, ctx, options = {}) {
     if (many[1] && !['session', 'card'].includes(kind.name)) return null;
     if (found.length < (options.loose === 'all' || (options.loose && options.several && sweeping) ? 2 : 1) && name === 'card' && listOf(ctx).some((i) => i.n)) return { ids: listOf(ctx).filter((i) => i.n).map((i) => i.id), everything: options.loose === 'all' }; // hardly any session cards: people mean what is there
     if (!found.length && name === 'video' && /\bmy\b/.test(text)) return null; // their own videos are somewhere else
-    if (!found.length) throw new Problem(`There are no ${plural(name)} on the board`);
-    if (/^both\b/.test(text) && found.length !== 2) throw found.length > 2 ? whichOne(found) : new Problem(`There is only one ${name} on the board: ${found[0].n || 'an arrow'}`);
+    // "The titles" and "the lines" may be those in a drawing.
+    if (!found.length) throw new Problem(`There are no ${plural(name)} on the board`, 'problem', null, !(IN_DRAWINGS.test(kind.name) && listOf(ctx).some((i) => i.type === 'visual')));
+    if (/^both\b/.test(text) && found.length !== 2) throw found.length > 2 ? whichOne(found) : unsure(`There is only one ${name} on the board: ${found[0].n || 'an arrow'}`);
     return { ids: found.map((i) => i.id), kind: name };
   }
 

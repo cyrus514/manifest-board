@@ -1,8 +1,9 @@
 // Rules that change what is already on the board: connect, move, resize, colour, rename, copy, remove, arrange. Pure, no DOM.
 import { boundsOf, boxOf, DEFAULT_SIZE, newId } from '../shared/ops.js';
-import { adder, change, SIDE, sideOf, SIDE_SAY } from './add.js';
+import { adder, change, SIDE, sideOf } from './add.js';
 import { clearing, removed, removing } from './clear.js';
-import { arrange, frameBox, lookingAt, moveBy, putAt, putBeside, putBetween, putInto, putNear, sizeTo, spaceNear, spread, swapPlaces, tidy, toEdge, withContents } from './layout.js';
+import { arrange, lookingAt, moveBy, putAt, putNear, sizeTo, spaceNear, spread, swapPlaces, tidy, toEdge, withContents } from './layout.js';
+import { apartBy, fitted, place, resize as sizeBy, sideIn, sizable } from '../shared/place.js';
 import { COLOR, colorOf, counted, leadingRefs, elsewhere, listed, named, nameOf, NUMBER, Problem, refs, refsOf, said, seen, wordToNumber } from './words.js';
 
 const rx = (source, flags = 'i') => new RegExp(source, flags);
@@ -11,6 +12,7 @@ const NAMES = { names: true, loose: true }; // "twitch" will do for a card calle
 const who = (text, ctx, more) => refs(text, ctx, { ...NAMES, ...more });
 const typeOf = (ctx) => (id) => ctx.board.items[id].type;
 const itemsOf = (ids, ctx) => ids.map((id) => ctx.board.items[id]);
+const twoOf = (one, other, ctx) => refsOf([one, other], ctx, NAMES);
 const solidOnly = (ids, ctx) => ids.filter((id) => !['arrow', 'ink'].includes(typeOf(ctx)(id)));
 const byNumbers = (ids, ctx) => [...ids].sort((a, b) => (ctx.board.items[a].n || 1e6) - (ctx.board.items[b].n || 1e6));
 /** What was done, and what had to give way for it. `both` is what "them" means in the next part of the same sentence. */
@@ -46,7 +48,7 @@ function connect(cmd, ctx) {
   const pairs = pairsIn(body, ctx);
   if (!pairs) return null;
   const real = pairs.filter(([a, b]) => a !== b);
-  if (!real.length) throw new Problem('Pick two different things to connect, for example "connect 3 to 5".');
+  if (!real.length) return null;
   if (real.length > 100) throw new Problem('That would add more than 100 arrows. Connect fewer things at once.');
   const add = adder(ctx); const ops = []; const already = [];
   for (const [from, to] of real) {
@@ -86,7 +88,7 @@ function pairsIn(text, ctx) {
     const two = all([left, right]); if (two) return two[0].flatMap((x) => two[1].map((y) => [x, y]));
   }
   const found = who(text.replace(/ (?:all )?together$/i, ''), ctx, { ranges: false, loose: 'all' }); if (!found) return null; const list = ends(found);
-  if (list.length < 2) throw new Problem('Say what to connect it to, for example "connect 3 to 5".');
+  if (list.length < 2) return null;
   return list.slice(1).map((id, i) => [list[i], id]);
 }
 
@@ -116,7 +118,7 @@ function distance(text, verb) {
 const CORNER = '(?:(top|bottom|upper|lower)(?:[ -](?:most )?(left|right))?|(?:far )?(left|right)(?:[ -](top|bottom))?)';
 /** "To the top", "in the bottom left corner", "to the far right", "out of the way": past everything else. A plain "to the left" is a nudge. */
 function edge(cmd, ctx) {
-  const m = cmd.match(rx(`^${MOVE} (.+?)(?: over| up| down| all the way)*(?: to| at| in| on| into| near)(?: the)?(?: very| far)? ${CORNER}(?: hand)?(?: (?:edge|side|corner|end))?(?: of (?:the |my |this )?(?:board|screen|page|canvas|view|everything|it all))?$`)) || cmd.match(rx(`^${MOVE} (.+?) (top|bottom|upper|lower)[ -](left|right)(?: corner)?$`)) || cmd.match(rx(`^${MOVE} (.+?) (?:all the way (?:to the )?|(?:to the )?far )(?:(up|down)|(left|right))$`)) || cmd.match(rx(`^${MOVE} (.+?) (?:(?:off )?to (?:the|one) side|out of the way|aside|(?:in|to|into) (?:a|the) corner|away from (?:everything(?: else)?|the (?:others|rest)|all the others))$`));
+  const m = cmd.match(rx(`^${MOVE} (.+?)(?: over| up| down| all the way)*(?: to| at| in| on| into| near)(?: the)?(?: very| far)? ${CORNER}(?: hand)?(?: (?:edge|side|corner|end))?(?: of (?:the |my |this )?(?:board|screen|page|canvas|view|everything|it all))?$`)) || cmd.match(rx(`^${MOVE} (.+?) (top|bottom|upper|lower)[ -](left|right)(?: corner)?$`)) || cmd.match(rx(`^${MOVE} (.+?) (?:all the way (?:to the )?|(?:to the )?far )(?:(up|down)|(left|right))$`)) || cmd.match(rx(`^${MOVE} (.+?) (?:(?:off )?to (?:the|one) side|out of the way|aside|away from (?:everything(?: else)?|the (?:others|rest)|all the others))$`));
   if (!m) return null;
   const side = (m[3] || m[4] || '').toLowerCase(); const up = { top: 'top', upper: 'top', up: 'top', bottom: 'bottom', lower: 'bottom', down: 'bottom' }[(m[2] || m[5] || '').toLowerCase()];
   if (side && !up && !/ (?:far|all the way|edge|side|corner|end|very)\b|\b(?:at|in|on|into|near) (?:the )?(?:left|right)\b/i.test(cmd)) return null;
@@ -128,58 +130,36 @@ function edge(cmd, ctx) {
 function frameIn(text, ctx) {
   try { const found = refs(text, ctx, NAMES); return found?.ids.length === 1 && typeOf(ctx)(found.ids[0]) === 'frame' ? found.ids[0] : null; } catch (error) { if (error instanceof Problem) return null; throw error; }
 }
-/** Between two others, where another one is, away from one, into a frame or out of it. */
+/** Where another one is, into a frame or out of it. */
 function moveAmong(cmd, ctx) {
-  let m = cmd.match(rx(`^${MOVE} (.+?) (?:right |just )?(?:in )?between (.+)$`));
-  if (m) {
-    const found = refsOf([m[1], m[2]], ctx, NAMES); if (!found) return null; const [what, two] = found; const ids = solidOnly(what.ids, ctx).filter((id) => !two.ids.includes(id));
-    if (two.ids.length !== 2 || !ids.length) throw new Problem('Say what goes between which two, for example "move 1 between 2 and 3".');
-    return settled(putBetween(ctx.board, ids, ...two.ids), `Put ${nameOf(ids, ctx.board, what.kind)} between ${nameOf(two.ids, ctx.board)}`, ids, ctx, { both: [...ids, ...two.ids] });
-  }
-  m = cmd.match(rx(`^${MOVE} (.+?) (?:to )?where (.+?)(?: (?:is|was|sits|are))?(?: now)?$`)); let found = m && refsOf([m[1], m[2]], ctx, NAMES);
+  let m = cmd.match(rx(`^${MOVE} (.+?) (?:to )?where (.+?)(?: (?:is|was|sits|are))?(?: now)?$`)); const found = m && twoOf(m[1], m[2], ctx);
   if (found) return swapped([...found[0].ids, ...found[1].ids], ctx);
-  m = cmd.match(rx(`^${MOVE} (.+?) (?:further |farther |far )?away(?: from (.+))?$`)); found = m && refsOf([m[1], m[2]].filter(Boolean), ctx, NAMES);
-  if (found) {
-    const ids = solidOnly(found[0].ids, ctx).filter((id) => !found[1]?.ids.includes(id)); if (!ids.length) return null; const a = boundsOf(ctx.board, ids); const b = found[1] ? boundsOf(ctx.board, found[1].ids) : { x: a.x - 1, y: a.y, w: 0, h: a.h };
-    const [dx, dy] = [a.x + a.w / 2 - b.x - b.w / 2, a.y + a.h / 2 - b.y - b.h / 2]; const by = Math.abs(dx) >= Math.abs(dy) ? [dx < 0 ? -480 : 480, 0] : [0, dy < 0 ? -480 : 480];
-    return settled(moveBy(ctx.board, ids, ...by), `Moved ${nameOf(ids, ctx.board, found[0].kind)} away${found[1] ? ` from ${nameOf(found[1].ids, ctx.board)}` : ''}`, ids, ctx);
-  }
+  m = cmd.match(rx(`^${MOVE} (.+?) (?:further |farther |far )?away$`)); const gone = m && who(m[1], ctx); if (gone && !gone.everything && solidOnly(gone.ids, ctx).length) return put(solidOnly(gone.ids, ctx), { rel: 'away' }, nameOf(gone.ids, ctx.board, gone.kind), ctx);
   m = cmd.match(rx(`^(?:${MOVE}|take) (.+?) out(?: of)? (.+)$`)); let frame = m && frameIn(m[2], ctx); let what = frame && who(m[1], ctx);
   if (what) {
     const held = withContents(ctx.board, [frame]).filter((id) => id !== frame); const ids = solidOnly(what.ids, ctx).filter((id) => held.includes(id)); if (!ids.length) throw new Problem(`${nameOf(what.ids, ctx.board)} ${what.ids.length > 1 ? 'are' : 'is'} not in frame ${ctx.board.items[frame].n}`, 'info', what.ids);
-    return settled(putBeside(ctx.board, ids, [frame], 'next'), `Moved ${nameOf(ids, ctx.board, what.kind)} out of frame ${ctx.board.items[frame].n}`, ids, ctx);
+    const out = place(ctx.board, ids, { rel: 'beside', to: frame }); return settled({ ops: out.ops, ids: out.moved }, `Moved ${nameOf(ids, ctx.board, what.kind)} out of frame ${ctx.board.items[frame].n}`, ids, ctx);
   }
   // "Add text to the frame" is about new words.
   m = !/^add (?:text|words|titles?|notes?|box(?:es)?|circles?|diamonds?|shapes?|arrows?|lines?|charts?|images?|pictures?) /i.test(cmd) && cmd.match(rx(`^(?:${MOVE}|add) (.+?) (?:in|into|inside|inside of|within|to) (.+)$`)); frame = m && frameIn(m[2], ctx); what = frame && who(m[1], ctx);
   if (!what || withContents(ctx.board, what.ids).includes(frame)) return null;
-  const held = withContents(ctx.board, [frame]); const all = solidOnly(what.ids, ctx); const ids = all.filter((id) => !held.includes(id)); if (!all.length) return null; const { n } = ctx.board.items[frame];
-  if (!ids.length) throw new Problem(`${nameOf(all, ctx.board)} ${all.length > 1 ? 'are' : 'is'} already in frame ${n}`, 'info', all);
-  return settled(putInto(ctx.board, ids, frame), `Moved ${nameOf(ids, ctx.board, what.kind)} into frame ${n}`, ids, ctx, { both: [...ids, frame] });
+  const ids = solidOnly(what.ids, ctx); return ids.length ? put(ids, { rel: 'in', to: frame }, null, ctx, [...ids, frame]) : null;
 }
 function swapped(ids, ctx) {
-  const list = [...new Set(solidOnly(ids, ctx))]; if (list.length !== 2) throw new Problem('Say two things to swap, for example "swap 1 and 2".');
+  const list = [...new Set(solidOnly(ids, ctx))]; if (list.length !== 2) return null;
   return settled(swapPlaces(ctx.board, ...list), `Swapped ${nameOf(list, ctx.board)}`, list, ctx);
 }
-/** Beside something: `side` is left, right, above, below or next. */
+/** Beside something: `side` is left, right, top, bottom, or null for the first that is free. */
 function besides(what, target, side, ctx) {
-  const ids = solidOnly(what.ids, ctx).filter((id) => !target.ids.includes(id));
-  if (!ids.length) throw new Problem('Say two different things, for example "move 3 next to 5".');
-  if (withContents(ctx.board, ids).some((id) => target.ids.includes(id))) throw new Problem(`${nameOf(target.ids, ctx.board)} is inside ${nameOf(ids, ctx.board)}, so they move together`, 'info');
-  return settled(putBeside(ctx.board, ids, target.ids, side), `Moved ${nameOf(ids, ctx.board, what.kind)} ${SIDE_SAY[side]} ${nameOf(target.ids, ctx.board)}`, ids, ctx, { both: [...ids, ...target.ids] });
+  const to = solidOnly(target.ids, ctx); const ids = solidOnly(what.ids, ctx).filter((id) => !to.includes(id)); if (!ids.length || !to.length) return null;
+  return put(ids, { rel: 'beside', to, side }, nameOf(ids, ctx.board, what.kind), ctx, [...ids, ...to]);
 }
 function move(cmd, ctx) {
-  let m = cmd.match(rx(`^${MOVE} (.+?) (?:over )?(?:to |on )?the other side(?: of (.+))?$`)); const across = m && refsOf([m[1], m[2] || (ctx.selection.length === 2 ? 'both' : '')], ctx, NAMES);
-  if (across && !across[1].everything) {
-    const [a, b] = across.map((found) => boundsOf(ctx.board, found.ids)); const [dx, dy] = [a.x + a.w / 2 - b.x - b.w / 2, a.y + a.h / 2 - b.y - b.h / 2];
-    return besides(...across, Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'right' : 'left') : dy < 0 ? 'below' : 'above', ctx);
-  }
-  m = cmd.match(rx(`^${MOVE} (.+?) (${SIDE}) (.+)$`)) || cmd.match(rx(`^${MOVE} (.+?) (over to|to|by) (.+)$`));
-  if (m) {
-    const plain = /^(?:over to|to|by)$/i.test(m[2]);
-    // "Move my tasks to Notion" is about the app, so a bare "to" needs a number, or a word such as "the twitch one".
-    const [what, target] = ((!plain || /\d|\bcard|note|number|\bone\b|chart|drawing/i.test(m[3]) || /^#?\d/.test(m[1]) || rx(`^${NUMBER}$`).test(m[3])) && refsOf([m[1], m[3]], ctx, NAMES)) || [];
-    if (target && !target.everything) return besides(what, target, plain ? 'next' : sideOf(m[2]), ctx);
-  }
+  let m = ctx.selection.length === 2 && cmd.match(rx(`^${MOVE} (.+?) (?:over )?(?:to |on )?the other side$`)); const across = m && twoOf(m[1], 'both', ctx); const ids = across ? across[0].ids : [];
+  if (ids.length === 1 && ctx.selection.includes(ids[0])) return put(ids, { rel: 'opposite', to: ctx.selection.filter((id) => id !== ids[0]) }, null, ctx, ctx.selection);
+  m = cmd.match(rx(`^${MOVE} (.+?) (?:over to|to|by) (.+)$`));
+  // "Move my tasks to Notion" is about the app, so a bare "to" needs a number, or a word such as "the twitch one".
+  const two = m && (/\d|\bcard|note|number|\bone\b|chart|drawing/i.test(m[2]) || /^#?\d/.test(m[1]) || rx(`^${NUMBER}$`).test(m[2])) && twoOf(m[1], m[2], ctx); if (two && !two[1].everything) { const done = besides(...two, null, ctx); if (done) return done; }
   m = cmd.match(rx(`^(${MOVE}) (.+?)(?: (${FAR_FIRST}))?(?: over)?(?: to the| to| towards? the)? (left|right|up|down|upwards?|downwards?|leftwards?|rightwards?|higher|lower)(?:(?: and)?(?: to the| to)? (left|right|up|down))?(?: (${HOW_FAR}))?$`));
   if (m) {
     const what = who(m[2], ctx); if (!what) return null;
@@ -188,7 +168,7 @@ function move(cmd, ctx) {
     const ids = what.ids.filter((id) => typeOf(ctx)(id) !== 'arrow'); if (!ids.length) return null;
     return settled(moveBy(ctx.board, ids, dx, dy), `Moved ${nameOf(ids, ctx.board, what.kind)} ${ways.join(' and ')}`, ids, ctx);
   }
-  m = cmd.match(rx(`^(?:${MOVE}|cent(?:er|re)) (.+?)(?: over| back)? (?:here|to me|(?:to|in|into|at) the (middle|cent(?:er|re))(?: of (?:the |my )?(?:screen|view|board|page))?|into view|in view|on (?:the |my )?screen|on ?screen|front and cent(?:er|re))$`));
+  m = cmd.match(rx(`^(?:${MOVE}|cent(?:er|re)) (.+?)(?: over| back)? (?:(?:to |right )?(?:here|where i(?:'?m| am) (?:looking|at|now))|(?:to |in front of )me|(?:to )?where i can see (?:it|them)|(?:to|in|into|at) the (middle|cent(?:er|re))(?: of (?:the |my )?(?:screen|view|board|page))?|into view|in view|on (?:the |my )?screen|on ?screen|front and cent(?:er|re))$`));
   if (m) {
     const what = who(m[1], ctx); if (!what) return null; const ids = solidOnly(what.ids, ctx); if (!ids.length) return null;
     const name = nameOf(ids, ctx.board, what.kind); if (m[2]) return settled(putAt(ctx.board, ids, lookingAt(ctx)), `Moved ${name} to the middle`, ids, ctx);
@@ -198,6 +178,91 @@ function move(cmd, ctx) {
   m = cmd.match(/^(?:swap|switch|exchange|trade|flip(?=.* (?:and|with|both|places|positions?) ?))(?: the)?(?: (?:places|positions?|spots?|order)(?: of| for| between)?)? (.+?)(?: around| over|(?: their)? (?:places|positions?|spots?))?$/i);
   const pair = m && who(m[1].replace(/ (?:with|for) /i, ' and '), ctx); if (pair) return swapped(pair.ids, ctx);
   return null;
+}
+
+/* ---- Places named by something else ---- */
+const SIDE_WORD = '(?:(?:top|bottom|upper|lower|left|right|middle|cent(?:er|re))(?:[ -]?(?:most|hand))?)'; const SIDE_WORDS = `${SIDE_WORD}(?:[ -]${SIDE_WORD})?`;
+const RIM = '(?:edges?|egdes?|boa?rders?|boundar(?:y|ies)|rims?|margins?|outlines?|perimeters?|walls?|outside)'; const CORNERED = '(?:corn[eo]rs?|conners?)'; const PART = `(?:${RIM}|${CORNERED}|sides?|ends?)`;
+const PREP = '(?:to|too|two|at|on|in|into|onto|inside|within|against|along|by|near|next to|close to|beside|touching|from|over|up to|towards?|with|under)';
+const SCREEN = '(?:the |my |this )?(?:whole )?(?:screen|window|view|display|monitor|page|board|whiteboard|canvas)'; const ROOM = '(?:room|space|spots?|places?|areas?)';
+/** How something stands to another thing, besides the plain sides of SIDE. */
+const RELATED = [
+  ['touch', '(?:up |right |flush |flat |tight |snug |butted (?:up )?)*against|touch(?:ing|es)?|flush (?:with|to)|up to|(?:stuck|glued|snapped|docked|attached) (?:on )?to|(?:until|till|so(?: that)?) (?:it|they) (?:touch(?:es)?|meets?|hits?|reach(?:es)?|(?:is|are) touching)|along'],
+  ['opposite', '(?:opposite(?: (?:to|of|from))?|across from|facing|(?:(?:to|on|over|over to|over on) )?the (?:other|far|opposite) side of)'],
+  ['level', '(?:(?:on a )?level (?:with|to)|in line with|even with|(?:lined up|line up|lines up|aligned|in alignment) (?:with|to)|(?:at|on) the same (?:height|level|line) (?:as|with))'],
+  ['around', '(?:(?:all )?a?round|surrounding)'], ['closer', '(?:(?:closer|nearer) (?:to|towards?)|towards?)'], ['away', '(?:(?:further |farther |far )?away from)'],
+  ['between', '(?:(?:in |right |just )*between|in the (?:gap|space|middle) between)'], ['over', '(?:covering|over the (?:middle|cent(?:er|re)) of)'],
+].map(([rel, words]) => [rel, rx(`^(?:${words}) (.+)$`)]);
+const FREE = rx(`^(?:to |in |into |on )?(?:(?:where(?:ver)? (?:there(?:'?s| is| are)|you (?:have|find|see)|it has)|some(?:where|place) (?:with|that has|where there(?:'?s| is))) (?:some |more |any |enough )?(?:free |empty )?${ROOM}|(?:(?:an?|the (?:nearest|next|closest)|some|any) )?(?:empty|free|open|blank|clear|unused) ${ROOM}|(?:some|any)(?:where|place) (?:else|empty|free|open|clear)|elsewhere)(?: (?:on|of) ${SCREEN})?$`);
+/** Words about how, in front of the place: "just", "a bit", "centred", "in a row", "20 pixels". */
+const MANNER = rx(`^(?:(a (?:little |tiny )?bit(?: more)?|a little|slightly)|(far|way|a long way|well)|(cent(?:ered|red)|(?:in the )?(?:middle|cent(?:er|re))(?= (?:under|below|above|beneath)))|(evenly|equally|spread(?: out)?(?: evenly)?)|in an? (?:(?:single|straight|neat|nice|small|big|long) )*(row|line|column|grid|circle|ring|stack)|(${NUMBER}) ?(?:px|pixels?)|just|over|right(?! (?:of|side|hand|${PART}))|all the way|up|out|down|back|directly|exactly|immediately|straight|close|snug(?:ly)?|tight(?:ly)?|neatly|nicely|half ?way|mid ?way|and|all|so(?: that)? (?:it|they)(?:'?s|'?re| is| are)|sitting|standing|placed) (?=\\S)`);
+const ONTO = /^(?:in|into|inside|within|on|onto|over)$/i; const STUCK = /^(?:snap|dock|glue|lean|stick|pin|fix|attach|butt)/i; const NEARBY = /^(?:by|near|next to|close to|beside)$/i; const WITHIN = /^(?:in|into|inside|within)$/i; const LINING = /^(?:align|line|level|even)/i;
+/** Reads "to the right edge of 3", "against 3", "centred under 3", "in a row along the bottom". Gives { rel, side, to } and how it was put, or null. `to` are the words for the other thing, 'view', or nothing. */
+function spotIn(text, verb) {
+  const how = {}; const late = text.match(/^(.+?) (evenly|equally|in an? (?:(?:single|straight|neat|nice|small|big|long) )*(?:row|line|column|grid|circle|ring|stack))$/i); let rest = late ? `${late[2]} ${late[1]}` : text; // "Under 3 in a row"
+  for (;;) {
+    if (FREE.test(rest)) return { ...how, rel: 'free' }; if (/^in an? (?:\w+ )?(?:circle|ring)$/i.test(rest)) return { ...how, rel: 'around' };
+    let m = rest.match(rx(`^(${PREP}) (.*?(?:\\d|'))s ((?:${SIDE_WORDS}(?: ${PART})?)|${PART})$`)); if (m) rest = `${m[1]} the ${m[3]} of ${m[2].replace(/'$/, '')}`; // "3's right edge"
+    m = rest.match(rx(`^(?:(${PREP}) )?(?:the |its |an? |one |any )?(?:(?:very|outer|own|nearest|closest|near|(far|other|opposite)) )*(?:(${SIDE_WORDS})(?: |$))?(${PART})?(?:(?:^| ?)of (.+))?$`));
+    if (m && (m[3] || m[4]) && (m[5] || m[1])) {
+      const [, prep = '', off, words = '', part = '', to] = m; const corner = rx(`^${CORNERED}$`).test(part); const one = sideIn(words); const side = corner && one && !/-/.test(one) ? (/left|right/.test(one) ? `top-${one}` : `${one}-right`) : corner ? one || 'corner' : one;
+      const seen = !to || rx(`^${SCREEN}$`).test(to); const rim = corner || rx(`^${RIM}$`).test(part); if (seen && (side === 'middle' || (to ? /board|canvas/i.test(to) && !rim : !rim && !/^along$/i.test(prep) && !how.as))) return null; // "To the left", "to the top of the board": past everything, see `edge`
+      return { ...how, part: corner ? 'corner' : rim ? 'rim' : 'side', prep, side, off, to: seen ? 'view' : to };
+    }
+    if (/^lay/i.test(verb) && (m = rest.match(/^(?:over|across|on|on top of) (.+)$/i))) return { ...how, rel: 'over', to: m[1] };
+    for (const [rel, form] of RELATED) if ((m = rest.match(form))) return { ...how, rel, to: m[1] };
+    if ((m = rest.match(rx(`^(${SIDE}) (.+)$`)))) return { ...how, rel: 'beside', side: { above: 'top', below: 'bottom', next: null }[sideOf(m[1])] ?? (sideOf(m[1]) === 'next' ? null : sideOf(m[1])), to: m[2] };
+    if (LINING.test(verb) && (m = rest.match(/^(?:up )?(?:with|to) (.+)$/i))) return { ...how, rel: 'level', to: m[1] };
+    if (/^cent/i.test(verb) && (m = rest.match(/^(?:on|onto|in|inside|within|over) (.+)$/i))) return { ...how, rel: 'in', side: 'middle', to: m[1] };
+    if (STUCK.test(verb) && (m = rest.match(/^(to|on|onto) (.+)$/i))) return /^on/i.test(m[1]) ? { ...how, rel: 'in', side: 'top-right', to: m[2] } : { ...how, rel: 'touch', to: m[2] };
+    if (/^hang/i.test(verb) && (m = rest.match(/^(?:from|on|off) (.+)$/i))) return { ...how, rel: 'touch', side: 'bottom', to: m[1] };
+    m = rest.match(MANNER); if (!m) return null; const [all, bit, far, middle, even, as, gap] = m;
+    if (bit) how.bit = true; if (far) how.gap = 240; if (middle) how.align = 'middle'; if (even) how.as = 'spread'; if (as) how.as = { ring: 'circle', stack: 'column' }[as.toLowerCase()] || as.toLowerCase(); if (gap) how.gap = wordToNumber(gap);
+    rest = rest.slice(all.length);
+  }
+}
+const PLACING = '(?:move|put|place|bring|shift|slide|drag|position|set|pull|push|shove|stick|get|have|make|keep|send|throw|drop|stand|sit|scoot|nudge|bump|take|snap|dock|hang|tuck|park|lay|rest|lean|glue|pin|fix|squeeze|spread|distribute|space|arrange|line|stack|align|cent(?:er|re)|level|gather|scatter|float|even|butt|attach)';
+const SPOT_STARTS = rx(`^(?:${PREP}|a|an|the|its|some|any|where|wherever|somewhere|someplace|anywhere|elsewhere|surrounding|between|flush|flat|snug|tight|butted|touch|touches|until|till|so|stuck|glued|snapped|docked|attached|opposite|across|facing|level|even|evenly|equally|spread|lined?|aligned|round|around|all|closer|nearer|further|farther|far|away|covering|left|right|top|bottom|above|over|below|underneath|beneath|alongside|adjacent|just|up|out|down|back|directly|exactly|immediately|straight|close|half|halfway|mid|midway|way|slightly|cent(?:ered|red)|middle|cent(?:er|re)|and|well|neatly|nicely|sitting|standing|placed|\\d+|${NUMBER}) `);
+/** "8 should be", "i want 8", "the notes evenly": what is left is what it is about. */
+const bare = (words) => words.replace(/^(?:i (?:want|need)|i'?d (?:like|prefer)|let|make sure(?: that)?|if) /i, '').replace(/ (?:(?:(?:should|must|needs? to|ha(?:s|ve) to|ought to|can|could|would|to) )?(?:be|go|sit|stand|stay|come|get)|belongs?|goes|is|are|was|were)$/i, '').replace(/(?: (?:evenly|equally|neatly|nicely|all|both|out|up|over|back|down|right|just|close|straight))+$/i, '');
+/** Where they are now, and what moved for it. A place that is taken already is no mistake. */
+function put(ids, want, name, ctx, both = ids) {
+  const done = place(ctx.board, ids, want, { viewport: ctx.viewport, name }); if (done.problem) throw new Problem(done.problem, 'info', ids); if (!done.ops.length) throw new Problem(done.say, 'info', ids);
+  return change(done.ops, done.say, ids, { both });
+}
+const others = (ids, ctx) => { const skip = new Set([...ids, ...seen(ctx.board).filter((i) => i.type === 'frame' && withContents(ctx.board, [i.id]).some((id) => ids.includes(id))).map((i) => i.id)]); return seen(ctx.board).filter((i) => i.n && !skip.has(i.id)).map((i) => i.id); };
+const THE_REST = /^(?:(?:all (?:of )?)?the (?:rest|others?|other (?:ones|things|cards))|everything(?: else)?|all the others|all)(?: of (?:them|it))?$/i;
+/** Moves something to a place named by another thing, by the screen, or by what is free: the sentence is cut where a place begins and what is named on both sides is there. */
+function placed(cmd, ctx) {
+  // The other thing comes first: "surround 3 with the notes", "put 3 in the middle and the rest around it".
+  let m = cmd.match(/^(?:surround|encircle|ring|circle) (.+?) (?:with|by) (.+)$/i) || cmd.match(rx(`^(?:${PLACING}) (.+?) (?:in|at|to) the (?:middle|cent(?:er|re)),? (?:and|with|then) (?:put |place |arrange |move )?(.+?) (?:all )?a?round (?:it|this|that|them)$`));
+  if (m) { const hub = who(m[1], ctx); const ring = hub && !hub.everything && (THE_REST.test(m[2]) ? { ids: others(hub.ids, ctx) } : who(m[2], ctx)); if (!ring) return null; const ids = solidOnly(ring.ids, ctx).filter((id) => !hub.ids.includes(id)); return ids.length ? put(ids, { rel: 'around', to: solidOnly(hub.ids, ctx) }, nameOf(ids, ctx.board, ring.kind), ctx, [...ids, ...hub.ids]) : null; }
+  m = cmd.match(rx(`^(?:find|get) (?:me )?(?:(?:an?|some|the) )?(?:(?:empty|free|better|good|new|nice) )*${ROOM} for (.+)$`)); if (m) { const what = who(m[1], ctx); const ids = what && !what.everything ? solidOnly(what.ids, ctx) : []; return ids.length ? put(ids, { rel: 'free' }, nameOf(ids, ctx.board, what.kind), ctx) : null; }
+  // Only a place: that is about what is picked, or was moved just now.
+  if (rx(`^(?:${PREP}|a (?:little )?bit|up|just|right|left|above|below|around|between|flush|snug|level|directly|exactly|cent(?:ered|red)|opposite|closer) `).test(cmd) && ctx.selection.concat(ctx.recent).some((id) => ctx.board.items[id])) { const spot = spotIn(cmd, ''); if (spot?.to && spot.to !== 'view') { const done = placed(`put ${ctx.selection.length + ctx.recent.length > 1 && ctx.both ? 'them' : 'it'} ${cmd}`, ctx); if (done) return done; } }
+  const [, verb = '', said] = cmd.match(rx(`^(?:(${PLACING})(?: (?:up|out|over|back))? )?(.+)$`)) || []; const words = (said || '').split(' '); let problem = null; if (words.length < 2 || words.length > 40) return null;
+  for (let n = 1; n < words.length; n += 1) {
+    const rest = words.slice(n).join(' '); if (!SPOT_STARTS.test(`${rest} `)) continue; const spot = spotIn(rest, verb); if (!spot) continue; const subject = bare(words.slice(0, n).join(' ')); const seen = spot.to === 'view' || !spot.to; if (!subject || (!verb && ((seen && !rx(`^(?:number )?#?(?:\\d+|${NUMBER})$`).test(subject)) || /^(?:a|an|add|draw|write|show|new|what|where|who|how|is|are)\b/i.test(subject)))) continue;
+    const remaining = !seen && THE_REST.test(subject); let found; try { found = refsOf(remaining ? [spot.to] : [subject, ...(seen ? [] : [spot.to])], ctx, NAMES); } catch (error) { if (!(error instanceof Problem)) throw error; problem ||= error; continue; }
+    if (!found) continue; const [what, target] = remaining ? [{ everything: true, ids: [] }, ...found] : found; if (target?.everything) continue; const to = target ? solidOnly(target.ids, ctx) : []; if (target && !to.length) continue;
+    const all = remaining ? others(to, ctx) : what.ids; const ids = solidOnly(all, ctx).filter((id) => !to.includes(id)); if (what.everything && !target) continue;
+    if (!ids.length) { if (what.ids.length) throw new Problem(`${nameOf(what.ids, ctx.board)} cannot be put next to itself`, 'info', what.ids); continue; }
+    const want = meant(spot, verb, ids, to, ctx); if (want) return put(ids, want, nameOf(ids, ctx.board, what.everything ? 'item' : what.kind), ctx, [...ids, ...to]);
+  }
+  if (problem) throw problem; return null;
+}
+/** From the words to what `place` is asked for, now that it is known what is there. */
+function meant({ rel, part, prep, side = null, off, to: words, bit, gap, align, as }, verb, ids, to, ctx) {
+  const frame = to.length === 1 && typeOf(ctx)(to[0]) === 'frame' ? withContents(ctx.board, to) : null; const held = frame && ids.every((id) => frame.includes(id));
+  if (part && LINING.test(verb) && /^(?:to|too|with|on|along|at|by)$/i.test(prep) && words !== 'view') rel = 'level'; // "Align 8 with the top of 3"
+  else if (part === 'corner') rel = NEARBY.test(prep) ? 'beside' : words !== 'view' && (ONTO.test(prep) || frame) ? 'in' : 'touch';
+  else if (part === 'rim') rel = NEARBY.test(prep) && words !== 'view' ? 'beside' : side && WITHIN.test(prep) && words !== 'view' ? 'in' : 'touch';
+  else if (part) rel = words === 'view' || /^(?:along|against|touching)$/i.test(prep) || STUCK.test(verb) ? 'touch' : off ? 'opposite' : side === 'middle' && to.length === 2 ? 'between' : side === 'middle' || WITHIN.test(prep) || (frame && (held || /top|bottom/.test(side))) ? 'in' : 'beside';
+  if (rel === 'beside' && /^(?:snap|dock|glue|lean|butt)/i.test(verb)) rel = 'touch'; if (rel === 'between' && to.length !== 2) return null; if (rel === 'opposite') side = null;
+  if (/^cent/i.test(verb) && rel === 'beside') align = 'middle'; if (/^(?:spread|distribute|space)/i.test(verb) && (rel === 'touch' || words === 'view')) as = 'spread'; if (/^stack/i.test(verb) && ids.length > 1) as ||= 'column'; if (/^line/i.test(verb) && rel !== 'level') as ||= 'line';
+  if (as === 'line') as = /left|right/.test(side || '') ? 'column' : 'row'; if (ids.length < 2) as = null;
+  if (bit && rel === 'closer') gap = apartBy(boundsOf(ctx.board, ids), boundsOf(ctx.board, to)) / 2;
+  return { rel, to: words === 'view' ? 'view' : to.length ? to : null, side, align, gap, as };
 }
 
 /* ---- In front and behind ---- */
@@ -212,9 +277,10 @@ function stack(cmd, ctx) {
     if (/^on top$/i.test(m[3] || '') && !piled(ids, ctx)) { const done = toEdge(ctx.board, solidOnly(ids, ctx), '', 'top'); if (done) return settled(done, `Moved ${name} to the top`, ids, ctx); }
     return change((back ? [...ids].reverse() : ids).map((id) => ({ op: 'order', id, to: back ? 'back' : 'front' })), `${back ? 'Sent' : 'Brought'} ${name} to the ${back ? 'back' : 'front'}`, ids);
   }
-  m = cmd.match(rx(`^${MOVE} (.+?) (?:(?:right |just )?(behind|after|in back of)|(?:right |just )?(?:in front of|before|ahead of)) (.+)$`)); const two = m && refsOf([m[1], m[3]], ctx, NAMES); if (!two || two[1].everything) return null;
-  // Side by side, one is "behind" the other in reading order.
-  const ids = solidOnly(two[0].ids, ctx).filter((id) => !two[1].ids.includes(id)); if (!ids.length || !piled(ids, ctx, two[1].ids)) return besides(...two, m[2] ? 'right' : 'left', ctx);
+  m = cmd.match(rx(`^${MOVE} (.+?) (?:(?:right |just )?(behind|after|in back of)|(?:right |just )?(in front of|before|ahead of)) (.+)$`)); const two = m && twoOf(m[1], m[4], ctx); if (!two || two[1].everything) return null;
+  // "After 3" and "before 3" are about reading order, "behind" and "in front" about what covers what.
+  if (/^(?:after|before|ahead of)$/i.test(m[2] || m[3])) return besides(...two, m[2] ? 'right' : 'left', ctx);
+  const ids = solidOnly(two[0].ids, ctx).filter((id) => !two[1].ids.includes(id)); if (!ids.length) return null; if (!piled(ids, ctx, two[1].ids)) return put(ids, { rel: m[2] ? 'behind' : 'over', to: solidOnly(two[1].ids, ctx) }, nameOf(ids, ctx.board, two[0].kind), ctx, [...ids, ...two[1].ids]);
   const at = Math.min(...two[1].ids.map((id) => ctx.board.order.indexOf(id)));
   return change(m[2] ? ids.map((id) => ({ op: 'order', id, to: Math.max(0, at - (ctx.board.order.indexOf(id) < at ? 1 : 0)) })) : ids.map((id) => ({ op: 'order', id, to: 'front' })), `Put ${nameOf(ids, ctx.board, two[0].kind)} ${m[2] ? 'behind' : 'in front of'} ${nameOf(two[1].ids, ctx.board)}`, ids);
 }
@@ -226,7 +292,6 @@ function reverse(cmd, ctx) {
 }
 
 /* ---- Size ---- */
-const MIN = { session: [300, 200], agent: [220, 120], note: [120, 72], text: [48, 24], shape: [48, 36], visual: [300, 220], image: [48, 48], video: [320, 223], frame: [160, 120] };
 const SIZES = ['s', 'm', 'l', 'xl'];
 const AMOUNT = '(?:a (?:(?:little |tiny |wee )?bit|little|touch|tad|whole lot|lot|ton)|slightly|some|somewhat|(?:so |very |much |way |far )*(?:much|way|far)|even|still|again|(?:twice|two times|three times|four times|half) as|(?:two|three|four|[2-9]) times|(?:by )?\\d{1,3} ?(?:%|percent)|(?:by )?(?:half|double))';
 const SIZE_WORD = '(?:big|bigger|larger|large|huge|massive|giant|smaller|small|tiny|wider|wide|narrower|narrow|thinner|taller|tall|higher|shorter|short|longer)';
@@ -238,13 +303,7 @@ function factor(much, word) {
   const times = much.match(/\b(twice|double|two|three|four|half|\d)\b/i); if (times) return times[1].toLowerCase() === 'half' ? 2 : SHORT[times[1].toLowerCase()] || Number(times[1]);
   return /bit|little|slight|touch|tad|some/i.test(much) ? 1.12 : /lot|much|way|far|ton/i.test(much) || /huge|tiny|massive|giant/.test(word) ? 1.6 : 1.25;
 }
-/** Kept to what the thing can be. A frame stays as large as what is in it. */
-function fitted(item, patch, ctx) {
-  let [minW, minH] = MIN[item.type]; const held = item.type === 'frame' ? withContents(ctx.board, [item.id]).filter((id) => id !== item.id) : [];
-  if (held.length) { const need = frameBox(ctx.board, held); minW = Math.max(minW, need.x + need.w - item.x); minH = Math.max(minH, need.y + need.h - item.y); }
-  return { ...(patch.w && { w: Math.round(Math.min(4000, Math.max(minW, patch.w))) }), ...(patch.h && { h: Math.round(Math.min(4000, Math.max(minH, patch.h))) }) };
-}
-const sized = (ids, ctx) => itemsOf(ids, ctx).filter((i) => i.type !== 'arrow' && i.type !== 'ink');
+const sized = (ids, ctx) => sizable(ctx.board, ids);
 /** The new sizes, and whatever has to give way to them. Null when nothing changes. */
 function resized(patches, ctx, say, about) {
   if (!patches.some(([item, patch]) => Object.keys(patch).some((k) => patch[k] !== item[k]))) return null; const letters = patches.filter(([item, { size }]) => size && size !== item.size);
@@ -268,7 +327,7 @@ function resize(said, ctx) {
   const less = /small|tiny|narrow|thin|short/.test(word); const down = less || /half as|by half/i.test(much);
   const step = factor(much, down && !less ? 'smaller' : word); const by = down ? 1 / step : step; const wide = !/tall|short|long|high/.test(word); const high = !/wid|narrow|thin/.test(word);
   const patches = sized(found.ids, ctx).map((item) => {
-    const both = item.type === 'image' || item.type === 'video'; const patch = fitted(item, { ...((wide || both) && { w: item.w * by }), ...((high || both) && { h: item.h * by }) }, ctx);
+    const both = item.type === 'image' || item.type === 'video'; const patch = fitted(ctx.board, item, { ...((wide || both) && { w: item.w * by }), ...((high || both) && { h: item.h * by }) });
     if (item.type === 'text' && wide && high) { const at = SIZES.indexOf(item.size || 'm'); patch.size = SIZES[Math.min(3, Math.max(0, at + (down ? -1 : 1)))]; }
     return [item, patch];
   });
@@ -279,26 +338,66 @@ function resize(said, ctx) {
   if (!done) throw new Problem(`${name} cannot get ${now}`, 'problem', found.ids);
   return done;
 }
+/* ---- Sizes taken from something else ---- */
+const SHARES = { half: 0.5, twice: 2, double: 2, triple: 3, third: 1 / 3, quarter: 0.25, fifth: 0.2, 'two thirds': 2 / 3, 'three quarters': 0.75 };
+const SHARE = `(?:half|twice|double|triple|(?:a|one) (?:third|quarter|fifth)|two thirds|three quarters|${NUMBER} ?(?:times|%|percent))`;
+const shareOf = (text) => { const low = text.toLowerCase(); const n = low.match(rx(`^(${NUMBER}) ?(times|%|percent)$`)); return n ? wordToNumber(n[1]) / (n[2] === 'times' ? 1 : 100) : SHARES[low.replace(/^(?:a|one) /, '')]; };
+const dimOf = (word) => (/^wi?d|narrow|thin/i.test(word) ? 'w' : /tall|high|height|short|long/i.test(word) ? 'h' : null); const HOLE = '(?:gap|space|room|hole|area|spot)'; const GROW = '(?:stretch|extend|expand|grow|widen|lengthen|enlarge)';
+/** New sizes for `ids`, taken from something else on the board. */
+function sizeAs(ids, want, name, ctx, both = ids) {
+  const done = sizeBy(ctx.board, ids, want, { viewport: ctx.viewport, name }); if (done.problem || !done.ops.length) throw new Problem(done.problem || done.say, 'info', ids);
+  return change(done.ops, done.say, ids, { both });
+}
+/** "The edge of 3", "3's left side", "the right edge", "the bottom of the screen": what to reach for, and which way when that is said. */
+function farEnd(text) {
+  const m = text.match(rx(`^(?:the )?(?:(${SIDE_WORDS})(?: |$))?(${PART})?(?:(?:^| ?)of (.+))?$`)) || text.match(rx(`^(.+?)'s (?:${SIDE_WORDS}(?: ${PART})?|${PART})$`)); if (!m) return { to: text }; if (m.length < 4) return { to: m[1] };
+  if (!m[1] && !m[2]) return { to: text }; const seen = !m[3] || rx(`^${SCREEN}$`).test(m[3]); return seen ? { to: 'view', side: sideIn(m[1]) } : { to: m[3] };
+}
+/** "Stretch 8 to reach 3", "fill the gap between 3 and 5 with 8", "fit 8 inside 9", "half as big as 3", "a bit wider than 3". */
+function measured(cmd, ctx) {
+  const go = (what, words, want) => { const found = twoOf(what, words, ctx); if (!found || found[0].everything || found[1].everything) return null; const to = solidOnly(found[1].ids, ctx); const ids = sized(found[0].ids, ctx).map((i) => i.id).filter((id) => !to.includes(id)); const as = ids.length && want(to); return as ? sizeAs(ids, as, nameOf(ids, ctx.board, found[0].kind), ctx, [...ids, ...to]) : null; };
+  const WAY = '(?: (?:out|over|across|all the way|(?:wide|tall|big|long|high) enough|bigger|wider|taller|longer|(?:to the |towards? the )?(left|right|up|down)))*';
+  let m = cmd.match(rx(`^${GROW} (.+?)${WAY} (?:to |so (?:that )?(?:it|they) |(?:until|till) (?:it|they) )?(?:reach(?:es)?|touch(?:es)?|meets?|hits?|gets? to)(?: up to| all the way to)? (.+)$`)) || cmd.match(rx(`^(?:make|have|let|get) (.+?)${WAY} (?:to )?reach(?: up to| all the way to)? (.+)$`)) || cmd.match(rx(`^(?:stretch|extend|expand) (.+?)${WAY} (?:up )?(?:to|until|till|as far as) (?!fill|fit)(.+)$`));
+  if (m) {
+    const { to, side } = farEnd(m[3]); const way = { up: 'top', down: 'bottom' }[m[2]?.toLowerCase()] || m[2]?.toLowerCase() || side; if (to !== 'view') return go(m[1], to, (ids) => ids.length === 1 && { reach: ids[0], side: way });
+    const what = who(m[1], ctx); const ids = what && !what.everything ? sized(what.ids, ctx).map((i) => i.id) : []; return ids.length && ctx.viewport ? sizeAs(ids, { reach: 'view', side: way }, nameOf(ids, ctx.board, what.kind), ctx) : null;
+  }
+  const two = (ids) => ids.length === 2 && { fill: ids };
+  m = cmd.match(rx(`^fill (?:up |in )?(?:(?:the|that|this) )?(?:(?:whole|empty) )*${HOLE} (?:in )?between (.+?)(?: (?:with|by|using) (.+))?$`)); if (m && (m[2] || ctx.selection.length === 1)) return go(m[2] || 'this', m[1], two);
+  if (m) { let there = null; try { there = who(`the one between ${m[1]}`, ctx); } catch (error) { if (!(error instanceof Problem)) throw error; } return there?.ids.length === 1 ? go(String(ctx.board.items[there.ids[0]].n), m[1], two) : null; }
+  m = cmd.match(rx(`^(?:(?:make|have|let|get|use|put|${GROW}) )?(.+?) (?:to |so (?:that )?(?:it|they) )?(?:fills?(?: up| in)?|spans?|takes? up) (?:the )?(?:(?:whole|entire|empty) )*${HOLE} (?:in )?between (.+)$`)); if (m) return go(m[1], m[2], two);
+  const inFrame = (as) => (ids) => ids.length === 1 && typeOf(ctx)(ids[0]) === 'frame' && { [as]: ids[0] };
+  m = cmd.match(rx(`^(?:make|have|let|get|${GROW}) (.+?) (?:to |so (?:that )?(?:it|they) )?fills? (?:up |in )?(?:all (?:of )?|the whole (?:of )?)?(.+)$`)); if (m) return go(m[1], m[2], inFrame('fill'));
+  m = cmd.match(/^(?:fit|squeeze|shrink|resize|scale) (.+?) (?:down )?(?:to fit |so (?:that )?(?:it|they) fits? )?(?:in|into|inside|within)(?: of)? (.+)$/i) || cmd.match(/^(?:make |have |get )?(.+?) fit (?:in|into|inside|within)(?: of)? (.+)$/i); if (m) return go(m[1], m[2], inFrame('fit'));
+  const SIZING = '(?:(?:make|get|have|turn|resize|scale|size|set|shrink|grow|enlarge|change|reduce|increase) )?'; const AS = '(big|large|small|wide|tall|high|long)';
+  m = cmd.match(rx(`^${SIZING}(.+?) (?:to )?(${SHARE}) (?:(?:as )?${AS} as|(?:of )?(?:the )?(size|width|height) of|of(?: the (size|width|height) of)?) (.+)$`));
+  if (m) return go(bare(m[1]), m[6], (ids) => ids.length === 1 && { like: ids[0], share: shareOf(m[2]), dim: dimOf(m[3] || m[4] || m[5] || '') });
+  m = cmd.match(rx(`^${SIZING}(.+?)(?: (a (?:little |tiny )?bit|a little|slightly|a touch|much|a lot|way|far))? (bigger|larger|smaller|wider|narrower|thinner|taller|higher|shorter) than (.+)$`)); if (!m) return null;
+  const less = /small|narrow|thin|short/i.test(m[3]); const by = /bit|little|slight|touch/i.test(m[2] || '') ? 1.1 : m[2] ? 1.6 : 1.25; const dim = dimOf(m[3]);
+  // What is larger already is left as it is.
+  return go(bare(m[1]), m[4], (ids) => { if (ids.length !== 1) return null; const model = ctx.board.items[ids[0]]; const what = who(bare(m[1]), ctx); const area = (i) => (dim ? i[dim] : i.w * i.h); if (what.ids.every((id) => (less ? area(ctx.board.items[id]) < area(model) : area(ctx.board.items[id]) > area(model)))) throw new Problem(`${nameOf(what.ids, ctx.board, what.kind)} ${what.ids.length > 1 ? 'are' : 'is'} already ${m[3].toLowerCase()} than ${model.n}`, 'info', what.ids); return { like: ids[0], share: less ? 1 / by : by, dim, than: m[3].toLowerCase() }; });
+}
 /** "The same size as 5", "as wide as 5", "all the same size", "600 by 400", "600 wide". */
 function measure(cmd, ctx) {
   let m = cmd.match(/^(?:resize|make|set|size)(?: the size of)? (.+?)(?: to)?(?: be)? (\d{2,4}) ?(?:px|pixels?)? ?(?:by|x|×) ?(\d{2,4})(?: ?(?:px|pixels?))?$/i); let found = m && who(m[1], ctx);
-  if (found) return resized(sized(found.ids, ctx).map((i) => [i, fitted(i, { w: Number(m[2]), h: Number(m[3]) }, ctx)]), ctx, `Made ${nameOf(found.ids, ctx.board, found.kind)} ${m[2]} by ${m[3]}`, found.ids) || null;
+  if (found) return resized(sized(found.ids, ctx).map((i) => [i, fitted(ctx.board, i, { w: Number(m[2]), h: Number(m[3]) })]), ctx, `Made ${nameOf(found.ids, ctx.board, found.kind)} ${m[2]} by ${m[3]}`, found.ids) || null;
   m = cmd.match(/^(?:resize|make|set) (.+?)(?: to)?(?: be)? (?<px>\d{2,4}) ?(?:px|pixels?)? (?<way>wide|tall|high)$/i) || cmd.match(/^(?:make|set|change) the (?<way>width|height) of (.+?)(?: to)?(?: be)? (?<px>\d{2,4})(?: ?(?:px|pixels?))?$/i); found = m && who(m.find((x, i) => i && x !== m.groups.px && x !== m.groups.way), ctx);
-  if (found) { const k = /^wid/i.test(m.groups.way) ? 'w' : 'h'; const done = resized(sized(found.ids, ctx).map((i) => [i, fitted(i, { [k]: Number(m.groups.px) }, ctx)]), ctx, `Made ${nameOf(found.ids, ctx.board, found.kind)} ${m.groups.px} ${k === 'w' ? 'wide' : 'tall'}`, found.ids); if (done) return done; }
+  if (found) { const k = /^wid/i.test(m.groups.way) ? 'w' : 'h'; const done = resized(sized(found.ids, ctx).map((i) => [i, fitted(ctx.board, i, { [k]: Number(m.groups.px) })]), ctx, `Made ${nameOf(found.ids, ctx.board, found.kind)} ${m.groups.px} ${k === 'w' ? 'wide' : 'tall'}`, found.ids); if (done) return done; }
   m = cmd.match(/^(?:make|set|put|get|change) (.+?) (?:back )?(?:to |at )?(?:the |its |their )?(?:normal|default|original|regular|standard|usual) size(?: again)?$/i) || cmd.match(/^reset (?:the )?size of (.+)$/i) || cmd.match(/^reset (.+?)(?:'s)? size$/i); found = m && who(m[1], ctx);
-  if (found) { const name = nameOf(found.ids, ctx.board, found.kind); const back = resized(sized(found.ids, ctx).map((i) => [i, fitted(i, DEFAULT_SIZE[i.type] || {}, ctx)]), ctx, `Gave ${name} the normal size`, found.ids); if (back) return back; throw new Problem(`${name} already ${found.ids.length > 1 ? 'have' : 'has'} the normal size`, 'info', found.ids); }
+  if (found) { const name = nameOf(found.ids, ctx.board, found.kind); const back = resized(sized(found.ids, ctx).map((i) => [i, fitted(ctx.board, i, DEFAULT_SIZE[i.type] || {})]), ctx, `Gave ${name} the normal size`, found.ids); if (back) return back; throw new Problem(`${name} already ${found.ids.length > 1 ? 'have' : 'has'} the normal size`, 'info', found.ids); }
   m = cmd.match(/^scale (.+?) (?:to|by) (\d{1,3}(?:\.\d+)?) ?(%|percent|times|x)?$/i); found = m && who(m[1], ctx); const by = found && Math.min(8, Math.max(0.1, Number(m[2]) / (/%|per/i.test(m[3] || '') ? 100 : 1)));
-  if (found && !found.everything) { const done = resized(sized(found.ids, ctx).map((i) => [i, fitted(i, { w: i.w * by, h: i.h * by }, ctx)]), ctx, `Made ${nameOf(found.ids, ctx.board, found.kind)} ${by < 1 ? 'smaller' : 'bigger'}`, found.ids); if (done) return done; }
-  m = cmd.match(/^(?:make|set|resize|change|get|have|size)(?: the size of)? (.+?)(?: to)?(?: be)?(?: all| both)? (?:(?:(?:exactly |about |roughly )?the )?same (size|width|height)(?: as)?|as (big|large|small|wide|tall)(?: as)?|the (size|width|height) of|(match))(?: (?:the size of )?(.+))?$/i);
+  if (found && !found.everything) { const done = resized(sized(found.ids, ctx).map((i) => [i, fitted(ctx.board, i, { w: i.w * by, h: i.h * by })]), ctx, `Made ${nameOf(found.ids, ctx.board, found.kind)} ${by < 1 ? 'smaller' : 'bigger'}`, found.ids); if (done) return done; }
+  m = cmd.match(/^(?:make|set|resize|change|get|give|have|size)(?: the size of)? (.+?)(?: to)?(?: be)?(?: all| both)? (?:(?:(?:exactly |about |roughly )?the )?same (size|width|height)(?: as)?|as (big|large|small|wide|tall)(?: as)?|the (size|width|height) of|(match))(?: (?:the size of )?(.+))?$/i);
   if (!m || (!m[6] && !m[2] && !m[5])) return null;
   const all = refsOf([m[1], m[6]].filter(Boolean), ctx, { ...NAMES, loose: 'all' }); if (!all) return null; const [what, like] = all;
   // Everything alike is about the things in the frames, not about the frames.
   const items = sized(what.ids, ctx).filter((i) => !what.everything || !['frame', 'text'].includes(i.type));
-  if (like ? like.ids.length !== 1 || !sized(like.ids, ctx).length : items.length < 2) throw new Problem(like ? 'Say one thing to take the size from, for example "make 1 the same size as 2".' : 'Say what it should be as big as, for example "make 1 the same size as 2".');
-  const model = like ? ctx.board.items[like.ids[0]] : items.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)); const how = (m[2] || m[3] || m[4] || '').toLowerCase();
-  const patches = items.filter((i) => i !== model).map((i) => [i, fitted(i, { ...(!/height|tall/.test(how) && { w: model.w }), ...(!/wid/.test(how) && { h: model.h }) }, ctx)]); const ids = items.map((i) => i.id); const name = nameOf(items.filter((i) => !like || i !== model).map((i) => i.id), ctx.board, what.everything ? 'item' : what.kind);
-  const as = /wid/.test(how) ? 'width' : /height|tall/.test(how) ? 'height' : 'size'; const done = patches.length && resized(patches, ctx, `Made ${name} the same ${as}${like ? ` as ${nameOf([model.id], ctx.board)}` : ''}`, ids);
-  if (!done) throw new Problem(`${like ? `${name} already ${items.length > 1 ? 'have' : 'has'}` : 'They already have'} the same ${as}`, 'info', ids);
+  const how = (m[2] || m[3] || m[4] || '').toLowerCase(); if (like ? like.ids.length !== 1 || !sized(like.ids, ctx).length : items.length < 2) return null;
+  if (like) { const ids = items.map((i) => i.id).filter((id) => id !== like.ids[0]); return ids.length ? sizeAs(ids, { like: like.ids[0], dim: dimOf(how) }, nameOf(ids, ctx.board, what.everything ? 'item' : what.kind), ctx, [...ids, ...like.ids]) : null; }
+  const model = items.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a)); const ids = items.map((i) => i.id); const dim = dimOf(how);
+  const patches = items.filter((i) => i !== model).map((i) => [i, fitted(ctx.board, i, dim ? { [dim]: model[dim] } : { w: model.w, h: model.h })]);
+  const as = { w: 'width', h: 'height' }[dim] || 'size'; const done = resized(patches, ctx, `Made ${nameOf(ids, ctx.board, what.everything ? 'item' : what.kind)} the same ${as}`, ids);
+  if (!done) throw new Problem(`They already have the same ${as}`, 'info', ids);
   return done;
 }
 /** "Make 5 a circle", for a box that was put on the board as a box. */
@@ -336,7 +435,7 @@ function leadingName(text, ctx) {
   const words = text.split(/\s+/);
   for (let n = Math.min(words.length - 1, 8); n > 0; n -= 1) {
     const fits = named(words.slice(0, n).join(' '), ctx).filter((i) => ['visual', 'image', 'frame'].includes(i.type)); if (fits.length === 1) return [[fits[0].id], words.slice(n).join(' ')];
-    if (fits.length) throw new Problem(`${fits.length} things fit "${words.slice(0, n).join(' ')}": ${listed(fits.map((i) => i.n))}. Say the number you mean.`);
+    if (fits.length) return null;
   }
   return null;
 }
@@ -365,7 +464,7 @@ function rename(free, ctx) {
     [ids, text] = lead;
   }
   text = said(text.replace(/ for me[.!]?$/i, ''));
-  if (!text) throw new Problem('Say the new words, for example "rename 3 to Launch plan".');
+  if (!text) return null;
   const items = itemsOf(ids, ctx); const can = items.filter((i) => FIELD[i.type]);
   if (!can.length) throw new Problem(`${nameOf(ids, ctx.board)} takes its name from Claude Code. To add your own words, say "add a note next to ${items[0].n} saying ..."`);
   return change(can.map((i) => ({ op: 'update', id: i.id, patch: { [FIELD[i.type]]: text } })), `${/^(?:text|label)$/.test(FIELD[can[0].type]) ? 'Changed' : 'Renamed'} ${nameOf(can.map((i) => i.id), ctx.board)} to "${text.length > 60 ? `${text.slice(0, 57).trim()}...` : text}"`, can.map((i) => i.id));
@@ -424,7 +523,7 @@ function rows(cmd, ctx) {
   const found = who(what.replace(/ with /i, ' and '), ctx, { loose: 'all' }); if (!found || (found.everything && /^(?:tidy|clean|organi[sz]e|arrange|straighten|neaten)/i.test(words) && !/ (?:in|into|as|on|to|side|next|top|one|under|below|above|closer?|together|near\w*|vertically|horizontally|left|beside|alongside)\b/i.test(words))) return null;
   const ids = inOrder(found, ctx);
   // "Clean up my inbox" is no list of things to line up.
-  if (ids.length < 2) { if (/^(?:tidy|clean|organi[sz]e|arrange|sort|order|make|get|have)/i.test(cmd) && !/\d/.test(cmd)) return null; throw new Problem('Say at least two things, for example "put 3, 4 and 5 in a row".'); }
+  if (ids.length < 2) return null;
   if (mode === 'near') mode = ids.length > 3 ? 'grid' : 'row'; if (mode === 'row' && !strict && ids.length > MANY) mode = 'grid'; if (turned) columns = Math.ceil(ids.length / turned);
   const as = turned ? `${turned} rows` : columns ? `${columns} columns` : `a ${mode}`;
   return settled(arrange(ctx.board, ids, mode, { columns, lean }), `Put ${nameOf(ids, ctx.board, found.everything ? 'item' : found.kind)} in ${as}`, ids, ctx);
@@ -494,34 +593,6 @@ function ungroup(cmd, ctx) {
   return removed({ ids: gone }, ctx);
 }
 
-/* ---- Asking for the rest ---- */
-const ASK = {
-  where: (n, other) => `Say where, for example "move ${n} ${other ? `next to ${other}" or "move ${n} up` : 'left'}".`, how: (n, other) => `Say how, for example "make ${n} bigger"${other ? ` or "make ${n} the same size as ${other}"` : ''}.`, name: (n) => `Say the new name, for example "rename ${n} to Plans".`,
-  swap: (n, other) => `Say what to swap it with, for example "swap ${n} and ${other || 2}".`, colour: (n) => `Say the colour, for example "colour ${n} red".`, line: (n, other) => `Say at least two things, for example "line up ${n} and ${other || 2}".`,
-};
-const ask = (which, ids, ctx) => { const items = seen(ctx.board).filter((i) => i.n).sort((a, b) => a.n - b.n); const n = ctx.board.items[ids[0]]?.n || items[0]?.n || 1; return new Problem(ASK[which](n, items.find((i) => i.n !== n)?.n), 'problem', ids); };
-const SHOVE = '(?:move|shift|slide|drag|shove|scoot|nudge|bump|push|pull)';
-const OPEN_END = [
-  ['name', /^(?:rename|re-?label|re-?title) (.+)$/i], ['name', /^(?:change|edit|update) (?:the )?(?:name|title) (?:of|on) (.+)$/i], ['name', /^give (.+?) (?:a|another) (?:(?:new|different|better) )?(?:name|title)$/i], ['how', /^(?:resize|rescale) (.+)$/i], ['how', /^(?:change|adjust) the size of (.+)$/i],
-  ['colour', /^(?:recolou?r|colou?r|paint) (.+)$/i], ['colour', /^(?:change|edit) the colou?r of (.+)$/i], ['colour', /^give (.+?) (?:a|another) (?:(?:new|different) )?colou?r$/i], ['swap', /^swap (.+)$/i], ['line', /^(?:align|line up) (.+)$/i],
-  ['where', rx(`^${SHOVE} (.+?)(?:(?: over| around| somewhere(?: else)?| elsewhere| a (?:little )?bit| a little))*$`)],
-];
-/** A command that stops too early is asked about here: Claude could only guess at it. */
-function unfinished(cmd, ctx) {
-  if (/^(?:(?:do (?:it|that)|try) again|again|once more|(?:(?:a (?:little )?bit|a little|a lot|even|some) )?more(?: of (?:that|it))?|keep going)$/i.test(cmd)) { const n = Math.min(...seen(ctx.board).map((i) => i.n || 1e6)); throw new Problem(`Say it in full, for example "make ${n < 1e6 ? n : 1} bigger" or "zoom in".`); }
-  for (const [which, form] of OPEN_END) { const m = cmd.match(form); const found = m && who(m[1], ctx, { loose: 'all' }); if (found && !(which === 'colour' && found.ids.every((id) => typeOf(ctx)(id) === 'visual'))) throw ask(which, found.ids, ctx); }
-  return null;
-}
-/** What should move is plain and where to is not. Making one thing into another, or taking it to an app, is for Claude. */
-function stuck(cmd, ctx) {
-  const m = cmd.match(rx(`^(?:${SHOVE}|(?:put|place)(?= .+ (?:first|last|over|somewhere|at the (?:start|end|front|back|beginning)|in (?:the )?(?:way|place|position))\\b)) (.+)$`)); if (!m || m[1].split(' ').length > 12 || elsewhere(cmd, ctx.sources) || /\b(?:in ?to|as|in|to|on ?to|with|from|by) (?:an?|one|another|my|your|our)\b/i.test(m[1])) return null;
-  const words = m[1].split(' ');
-  for (let n = words.length - 1; n > 0; n -= 1) {
-    let found = null; try { found = who(words.slice(0, n).join(' '), ctx, { sounds: false }); } catch (error) { if (!(error instanceof Problem)) throw error; }
-    if (found?.ids.length && !found.everything && !/^(?:of|in|on|from)\b/i.test(words[n])) throw ask('where', found.ids, ctx);
-  }
-  return null;
-}
 /** What the board cannot do. Saying so beats a picture of the request. */
 function cannot(cmd, ctx) {
   if (/^(?:(?:go|make (?:it|this)|enter|exit|leave|switch to|open in) )?full ?-?screen(?: mode)?$/i.test(cmd)) throw new Problem('To fill the screen, press the green button at the top left of the window.', 'info');
@@ -530,5 +601,5 @@ function cannot(cmd, ctx) {
   return null;
 }
 
-/** In this order: the first rule that fits the whole sentence wins. `late` is asked when nothing else, however it was read, made sense. */
-export const changing = { free: [rename], cmd: [clearing, spreadOut, tidyUp, ungroup, connect, disconnect, reverse, stack, sorted, rows, edge, moveAmong, move, measure, resize, reshape, color, dash, duplicate, removing, cannot, unfinished], late: [stuck] };
+/** In this order: the first rule that fits the whole sentence wins. What none of them is sure about is for Claude. */
+export const changing = { free: [rename], cmd: [clearing, spreadOut, tidyUp, ungroup, connect, disconnect, reverse, measured, placed, stack, sorted, rows, edge, moveAmong, move, measure, resize, reshape, color, dash, duplicate, removing, cannot], late: [] };

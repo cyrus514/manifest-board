@@ -35,12 +35,15 @@ function say(text, { items = DESK, picked = [], recent = [] } = {}) {
   const steps = parseAll(text, { board: b, selection: ids(picked), recent: ids(recent), sessions: SESSIONS, feeds: FEEDS, viewport: { x: 0, y: 0, w: 1440, h: 900, scale: 1 } });
   for (const r of steps) if (r.kind === 'ops') applyOps(b, r.ops);
   const list = (there) => [...plate].filter(([id]) => Boolean(b.items[id]) === there).map(([, n]) => n).sort((x, y) => x - y).join(' '); const left = list(true);
-  return { steps, board: b, plate, gone: left || !plate.size ? list(false) : 'all', left, kind: steps[0].kind, said: steps.map((r) => r.say).join(' ') };
+  return { steps, board: b, plate, gone: left || !plate.size ? list(false) : 'all', left, kind: steps[0].kind, otherwise: steps[0].otherwise, said: steps.map((r) => r.say).join(' ') };
 }
 const table = (name, rows, check) => { for (const row of rows) test(`${name}: ${row[0]}`, () => check(...row)); };
 const goes = (more) => (text, gone) => { const r = say(text, more); assert.equal(r.gone, gone, r.said); };
 const stays = (more) => (text, left) => { const r = say(text, more); assert.equal(r.kind, 'ops', r.said); assert.equal(r.left, left, r.said); };
-const asks = (more) => (text, said) => { const r = say(text, more); assert.equal(r.gone, ''); assert.equal(r.kind, 'problem', r.said); assert.match(r.said, said); };
+/** Not clear enough to take anything off: Claude is asked, and `otherwise` is for when Claude is not there. */
+const asks = (more) => (text, said) => { const r = say(text, more); assert.equal(r.gone, ''); assert.equal(r.kind, 'ai', r.said); assert.match(r.otherwise, said); };
+/** Nothing to do, and that is certain. */
+const refuses = (more) => (text, said) => { const r = say(text, more); assert.equal(r.gone, ''); assert.equal(r.kind, 'problem', r.said); assert.match(r.said, said); };
 
 const all = (...texts) => texts.map((t) => [t, 'all']);
 table('the whole board, however it is said', all(
@@ -67,10 +70,13 @@ table('what stays is said, and what was not found', [
   ['clear everything except 1 and 44', 'Cleared 9 items and kept drawing 1. There is no 44 on the board. The session itself is not affected. Undo brings them back.'],
 ], (text, said) => assert.equal(say(text).said, said));
 table('nothing is cleared when it is not clear what stays', [
-  ['clear everything except my homework', /Nothing here is called "homework"\. So nothing was cleared\. Say the numbers to keep/], ['keep only my homework', /"homework".*nothing was cleared/], ['clear everything except homework and maths', /"homework" or "maths"/], ['clear everything except 44', /There is no 44 on the board.*Nothing was cleared/],
+  ['clear everything except my homework', /Nothing here is called "homework"\. So nothing was cleared\. Say the numbers to keep/], ['keep only my homework', /"homework".*nothing was cleared/], ['clear everything except homework and maths', /"homework" or "maths"/],
   ['clear everything except', /^Say what stays, for example "clear everything except 1"\.$/], ['remove everything else', /Say what stays/], ['clear everything except this', /Nothing is selected.*Nothing was cleared/], ['clear everything except the ones i need', /cannot tell which.*Nothing was cleared/], ['clear everything except the good ones', /nothing was cleared/i],
-  ['keep 1', /To clear everything else, say "keep only 1"/], ['only usage', /say "keep only 1"/], ["i don't want usage gone", /Nothing was removed/], ['clear everything, no wait', /Nothing was removed/], ["don't clear anything", /Nothing was removed/], ["i don't want to clear everything", /Nothing was removed/], ['clear nothing', /Nothing was removed/],
 ], asks());
+table('nothing is cleared, and that is what was meant', [
+  ['clear everything except 44', /There is no 44 on the board.*Nothing was cleared/],
+  ['keep 1', /To clear everything else, say "keep only 1"/], ['only usage', /say "keep only 1"/], ["i don't want usage gone", /Nothing was removed/], ['clear everything, no wait', /Nothing was removed/], ["don't clear anything", /Nothing was removed/], ["i don't want to clear everything", /Nothing was removed/], ['clear nothing', /Nothing was removed/],
+], refuses());
 
 table('by name, number and kind', [
   ['remove 3', '3'], ['remove number three', '3'], ['remove#3', '3'], ['rm 3', '3'], ['delete 3, 4 and 5', '3 4 5'], ['delete 3-5', '3 4 5'], ['delete everything from 3 to 5', '3 4 5'], ['delete everything after 7', '8 9'], ['delete 8 onwards', '8 9'], ['remove 3 because its old', '3'], ['remove 3, i dont need it anymore', '3'],
@@ -81,8 +87,9 @@ table('by name, number and kind', [
 ], goes());
 table('one of several is asked, not guessed', [
   ['delete tool calls by day', /4 and 8.*Say the number/], ['delete one of the tool calls', /4 and 8.*"remove 4"/], ['remove the note', /6 and 7/], ['delete the three notes', /6 and 7/], ['remove calls', /4, 6 and 8/], ['remove 3 or 4', /^Say which one: 3 or 4\.$/], ['delete everything between 3 and 5', /"remove 4"/], ['remove note 3', /3 is a drawing, not a note/], ['remove 3 charts', /Say which by number/],
-  ['remove twitch and unicorns', /"unicorns"\. Nothing was removed/], ['remove 3 and 33', /There is no 33/], ['remove the weather chart', /Nothing on the board is called "weather"/], ['delete all pictures', /There are no pictures/], ['remove what i dont need', /cannot tell which/], ['clear half of it', /Say which by number/], ['remove', /Say what to remove/],
+  ['remove twitch and unicorns', /"unicorns"\. Nothing was removed/], ['remove the weather chart', /Nothing on the board is called "weather"/], ['remove what i dont need', /cannot tell which/], ['clear half of it', /Say which by number/],
 ], asks());
+table('what is not there cannot be removed', [['remove 3 and 33', /There is no 33/], ['delete all pictures', /There are no pictures/], ['remove', /Say what to remove/], ['remove everything between 3 and 4', /There is nothing between 3 and 4/], ['remove the one connected to 1', /Nothing is connected to 1/]], refuses());
 
 table('two of the same: one stays, and which one is said', [
   ['delete the duplicates', '4', /Kept drawing 8, with the same name/], ['remove anything thats there twice', '4', /Kept drawing 8/], ['get rid of the extra tool calls', '4', /Kept drawing 8/], ['delete all duplicates except 4', '8', /Kept drawing 4/], ['delete the duplicates but keep the oldest', '8', /Kept drawing 4/],
@@ -99,7 +106,7 @@ table('broken, empty and without a name', [
 ], goes({ items: FULL }));
 table('none of those: the answer says so', [
   ['delete the ones without a title', /has a name/], ['delete untitled cards', /has a name/], ['delete the broken ones', /Nothing on the board has failed to load/], ['delete the ones without data', /Nothing on the board is empty/], ['remove everything in the ideas frame', /nothing in that frame/],
-], asks());
+], refuses());
 table('a list or a frame is not taken off when it may have to be emptied', [['clear the groceries table', /say "remove 4"/], ['clear the plans frame', /"remove 1" for the frame, or "remove everything in 1"/], ['remove the untitled one', /7 and 8/]], asks({ items: FULL }));
 table('names that read like commands', [
   ['remove everything i spent', '1'], ['delete the rest of the week', '2'], ['remove errors by day', '3'], ['remove empty rooms', '4'], ['clear clear sky forecast', '5'], ['remove last week', '6'], ['remove what to keep', '7'], ['remove the copy deck', '8'], ['remove usage', '9'], ['remove ai plan usage', '10'], ['remove sales and costs', '11'], ['remove not working hours', '12'], ['clear sky forecast', ''],

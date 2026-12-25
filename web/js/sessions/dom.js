@@ -56,3 +56,11 @@ export function shield(node) {
   node.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); });
   return node;
 }
+
+/** Puts text on the clipboard. Where the browser does not allow that, what stands in `shown` is selected and copied the older way. False when neither worked: it is still selected then, for Command and C. */
+export async function copyText(text, shown) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* the older way */ }
+  if (!shown) return false;
+  const range = document.createRange(); range.selectNodeContents(shown); const picked = getSelection(); picked.removeAllRanges(); picked.addRange(range);
+  return document.execCommand('copy');
+}

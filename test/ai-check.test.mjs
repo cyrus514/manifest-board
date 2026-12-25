@@ -18,7 +18,7 @@ function claude(t, answers) {
   const dir = temp(t); writeFileSync(join(dir, 'answers.json'), JSON.stringify(answers));
   writeFileSync(join(dir, 'claude'), `#!${process.execPath}
 const fs = require('node:fs'); const { join } = require('node:path'); const dir = ${JSON.stringify(dir)}; const early = process.argv.includes('--input-format'); const count = (kind) => fs.readdirSync(dir).filter((f) => f.startsWith(kind)).length;
-fs.writeFileSync(join(dir, 'start-' + process.pid), early ? 'early' : 'cold');
+fs.writeFileSync(join(dir, 'start-' + process.pid), (early ? 'early' : 'cold') + (process.argv[process.argv.indexOf('--system-prompt') + 1].startsWith('You are the hands') ? ', to move' : ''));
 const lines = fs.readFileSync(0, 'utf8'); if (early && !lines.includes('"type":"user"')) process.exit(0);
 const message = early ? lines.split('\\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.type === 'user').message.content : lines;
 const n = count('call-'); fs.writeFileSync(join(dir, 'call-' + n), message);
@@ -179,15 +179,15 @@ test('hears when a request leans on the one before, and shows what that was abou
 });
 
 /* ---- Ready before it is asked ---- */
-test('one claude waits, serves one request, and another takes its place', async (t) => {
+test('one claude waits for each instruction, serves one request, and another takes its place', async (t) => {
   const real = claude(t, ['<say>One.</say><note id="a">1</note>', '<say>Two.</say><note id="a">2</note>', '<say>Three.</say><note id="a">3</note>']); let open = true; const { ai, ask } = board(t, null, { watched: () => open });
   assert.equal((await ask('one')).say, 'One.'); assert.deepEqual(real.started(), ['cold'], 'nobody has the board open');
-  ai.wake(); ai.wake(); await until(() => real.started().length === 2); assert.deepEqual([real.started().sort(), real.calls()], [['cold', 'early'], 1], 'it waits and is asked nothing');
-  assert.equal((await ask('two')).say, 'Two.'); await until(() => real.started().length === 3); assert.match(real.asked(1), /^<request>\ntwo\n<\/request>/);
-  open = false; assert.equal((await ask('three')).say, 'Three.'); await new Promise((ok) => setTimeout(ok, 200)); assert.deepEqual(real.started().sort(), ['cold', 'early', 'early'], 'the board was closed, so none is started again');
+  ai.wake(); ai.wake(); await until(() => real.started().length === 3); assert.deepEqual([real.started().sort(), real.calls()], [['cold', 'early', 'early, to move'], 1], 'they wait and are asked nothing');
+  assert.equal((await ask('two')).say, 'Two.'); await until(() => real.started().length === 4); assert.match(real.asked(1), /^<request>\ntwo\n<\/request>/);
+  open = false; assert.equal((await ask('three')).say, 'Three.'); await new Promise((ok) => setTimeout(ok, 200)); assert.deepEqual(real.started().sort(), ['cold', 'early', 'early', 'early, to move'], 'the board was closed, so none is started again');
 });
 test('when the one that waited fails before a word, a new one is asked', async (t) => {
-  t.mock.method(console, 'error', () => {}); const real = claude(t, ['@fail 401 token expired', '<say>Here.</say><note id="a">1</note>']); const { ai, ask } = board(t); ai.wake(); await until(() => real.started().length === 1);
+  t.mock.method(console, 'error', () => {}); const real = claude(t, ['@fail 401 token expired', '<say>Here.</say><note id="a">1</note>']); const { ai, ask } = board(t); ai.wake(); await until(() => real.started().length === 2);
   assert.deepEqual([(await ask('one')).say, real.calls()], ['Here.', 2]);
 });
 

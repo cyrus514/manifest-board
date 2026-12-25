@@ -13,9 +13,9 @@ export function createClient() {
   const listeners = new Map();
   const emit = (name, data) => { for (const fn of listeners.get(name) || []) fn(data); };
   const client = {
-    origin, board: emptyBoard(), back: 0, can: { undo: false, redo: false }, last: null, sessions: [], stats: null, jobs: [], ai: null, feeds: {}, sources: { list: [] }, online: false, ready: false,
+    origin, board: emptyBoard(), back: 0, can: { undo: false, redo: false }, last: null, sessions: [], stats: null, jobs: [], ai: null, feeds: {}, sources: { list: [] }, settings: { asksPerHour: null, asked: 0, usedUpUntil: null }, setup: { list: [], pop: null }, update: { state: 'off', say: '' }, online: false, ready: false,
     /** `back` is how many things the next undo puts back, `can` whether there is anything to undo or redo, `last` the change this page made last.
-     * Events: 'board' {ops,label,origin} and the rev of what another page did | 'numbers' {moved: [{id, from, to}], gone: [number], own} after items got another number | 'history' when `back` or `can` changed | 'step' {verb, of, say} after an undo or redo on another page | 'reset' | 'sessions' | 'jobs' job | 'online' boolean | 'problem' message | 'feed' key | 'sources'. Returns an unsubscribe function. */
+     * Events: 'board' {ops,label,origin} and the rev of what another page did | 'numbers' {moved: [{id, from, to}], gone: [number], own} after items got another number | 'history' when `back` or `can` changed | 'step' {verb, of, say} after an undo or redo on another page | 'reset' | 'sessions' | 'jobs' job | 'online' boolean | 'problem' message | 'feed' key | 'sources' | 'ai' | 'settings' | 'setup' | 'update'. Returns an unsubscribe function. */
     on(name, fn) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); return () => listeners.get(name).delete(fn); },
     session: (id) => client.sessions.find((s) => s.id === id) || null,
     /** Without a change it takes back the newest one, whoever made it. */
@@ -31,6 +31,17 @@ export function createClient() {
     lookAtSources: () => api('POST', '/api/sources/look', {}),
     /** Reading other apps' windows: 'on', 'off', 'check' or 'settings'. The new state arrives as 'sources'. */
     screen: (what) => api('POST', `/api/screen/${what}`, {}),
+    /** What is chosen in Settings, such as { asksPerHour: 30 }. Every open page hears of it as 'settings'. */
+    choose: async (patch) => { client.settings = await api('POST', '/api/settings', patch); emit('settings'); },
+    lookAtSettings: async () => { client.settings = await api('GET', '/api/settings'); emit('settings'); },
+    /** Gets something this Mac is missing, such as ('claude', 'sign-in'). How it goes arrives as 'setup'. */
+    getReady: (id, what, text) => api('POST', '/api/setup', { id, do: what, ...(text && { text }) }),
+    /** 'check', 'start' or 'seen'. How it goes arrives as 'update'. */
+    updating: (what) => api('POST', '/api/update', { do: what }),
+    /** Makes a copy of the app to give to somebody, and shows it in the Finder. */
+    share: () => api('POST', '/api/share', {}),
+    /** Goes on with a session in a Terminal window that is ready to type in, or begins a new one. */
+    openTerminal: (id) => api('POST', '/api/sessions/open', id ? { id } : {}),
     pins: (said, at) => api('POST', '/api/twitch/pins', { said, at }),
     detail: (id) => api('GET', `/api/sessions/${id}`),
     draw: (request) => api('POST', '/api/ai', request),
@@ -129,8 +140,8 @@ export function createClient() {
       done.clear(); left = null; loaded = heard = state.board.rev; newest = { rev: loaded, plates: numbered(state.board).map((i) => i.id), order: [...state.board.order] };
       // What was done here since and is still in the queue belongs on top.
       for (const { ops } of waiting) try { applyOps(state.board, ops); } catch { /* what it was about is gone */ }
-      Object.assign(client, { board: state.board, back: state.back || 0, can: state.can || client.can, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, feeds: state.feeds || {}, sources: state.sources || { list: [] }, ready: true });
-      emit('reset'); numbersFrom(before, false); emit('history'); emit('sessions'); emit('jobs', null); emit('sources');
+      Object.assign(client, { board: state.board, back: state.back || 0, can: state.can || client.can, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, feeds: state.feeds || {}, sources: state.sources || { list: [] }, settings: state.settings || client.settings, setup: state.setup || client.setup, update: state.update || client.update, ready: true });
+      emit('reset'); numbersFrom(before, false); emit('history'); emit('sessions'); emit('jobs', null); emit('sources'); emit('settings'); emit('setup'); emit('update');
     } catch (error) { emit('problem', `Could not load the board: ${error.message}`); }
   }
 
@@ -158,6 +169,7 @@ export function createClient() {
     events.addEventListener('sessions', (event) => { const data = JSON.parse(event.data); client.sessions = data.sessions; client.stats = data.stats; emit('sessions'); });
     events.addEventListener('feed', (event) => { const { key, ...value } = JSON.parse(event.data); client.feeds[key] = value; emit('feed', key); });
     events.addEventListener('sources', (event) => { client.sources = JSON.parse(event.data); emit('sources'); });
+    for (const name of ['ai', 'settings', 'setup', 'update']) events.addEventListener(name, (event) => { client[name] = JSON.parse(event.data); emit(name); });
     events.addEventListener('job', (event) => {
       const job = JSON.parse(event.data);
       const at = client.jobs.findIndex((j) => j.id === job.id);
