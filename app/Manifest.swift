@@ -1,10 +1,20 @@
-// The Mac app around the board: a window of its own, and the board's server started and stopped with it.
-// Built by scripts/make-app.sh. The board itself is the same web page, served to this Mac only.
+// The Mac app around the board: a window of its own, and the board's server started and stopped with it. Voice.swift listens.
+// Built by scripts/make-app.sh, which calls this file main.swift. The board itself is the same web page, served to this Mac only.
 import AppKit
 import WebKit
 
 let port = ProcessInfo.processInfo.environment["PORT"].flatMap(Int.init) ?? 4848
 let home = URL(string: "http://localhost:\(port)/")!
+
+/// Videos on the board: the pages their players are on, and every place those players load from, as measured while each one played. The
+/// last line is their advertisements, which this app does not take out. Nothing else on the internet may load.
+let players = ["www.youtube-nocookie.com", "player.vimeo.com", "player.twitch.tv"]
+let playerFiles = [
+    "youtube-nocookie.com", "youtube.com", "googlevideo.com", "ytimg.com", "ggpht.com", "gstatic.com", "www.google.com", "jnn-pa.googleapis.com",
+    "vimeo.com", "vimeocdn.com", "akamaized.net",
+    "twitch.tv", "ttvnw.net", "live-video.net", "jtvnw.net", "twitchcdn.net",
+    "doubleclick.net", "googlesyndication.com", "amazon-adsystem.com", "iabtechnologylab.com",
+]
 
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow!
@@ -14,6 +24,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var signals: DispatchSourceSignal?
     private var watch: NSKeyValueObservation?
     private var quitting = false
+    private var voice: Voice!
+    private var pressed: TimeInterval = 0 // when the person last pressed something in this window
 
     // MARK: Window
 
@@ -30,11 +42,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         window.center()
         window.setFrameAutosaveName("Board")
 
-        web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let setup = WKWebViewConfiguration()
+        setup.mediaTypesRequiringUserActionForPlayback = [] // "play that video" is said or typed, so there is no click on the player itself
+        setup.preferences.isElementFullscreenEnabled = true
+        web = WKWebView(frame: .zero, configuration: setup)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = false
         window.contentView = web
+        voice = Voice(web: web, port: port)
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { [weak self] event in
+            self?.pressed = event.timestamp
+            return event
+        }
         // The title bar takes the colour the page names, so day and night reach the top edge.
         watch = web.observe(\.themeColor) { [weak self] web, _ in
             guard let color = web.themeColor else { return }
@@ -51,23 +71,30 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         NSApp.activate()
     }
 
-    /// Nothing in this window may load from anywhere but the board itself, whatever a drawing's code tries.
-    private func seal(then next: @escaping () -> Void) {
+    /// Nothing in this window may load from anywhere but the board itself and the video players' own places, whatever a drawing's code
+    /// tries. A drawing does not reach those either: the board serves it with rules of its own that let it load nothing.
+    private func seal(withVideos: Bool = true, then next: @escaping () -> Void) {
+        let hosts = withVideos ? playerFiles : []
+        let videos: String = hosts.map { host in
+            ",\n{\"trigger\":{\"url-filter\":\"^https://([^:/@]+[.])?" + host.replacingOccurrences(of: ".", with: "[.]") + "/\"},\"action\":{\"type\":\"ignore-previous-rules\"}}"
+        }.joined(separator: "")
         let rules = """
         [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
          {"trigger":{"url-filter":"^http://localhost:\(port)/"},"action":{"type":"ignore-previous-rules"}},
          {"trigger":{"url-filter":"^http://127\\\\.0\\\\.0\\\\.1:\(port)/"},"action":{"type":"ignore-previous-rules"}},
          {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
-         {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}]
+         {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}\(videos)]
         """
         WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "board-\(port)", encodedContentRuleList: rules) { list, error in
+            // Rather a board without videos than none at all.
+            if list == nil && withVideos { self.seal(withVideos: false, then: next); return }
             guard let list else { self.stop("Manifest could not start safely", "The rules that keep drawings off the internet did not load. \(error?.localizedDescription ?? "")"); return }
             self.web.configuration.userContentController.add(list)
             next()
         }
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { NSApp.hide(nil); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { voice.stop("hidden"); NSApp.hide(nil); return false }
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool { window.makeKeyAndOrderFront(nil); return true }
 
     // MARK: Server
@@ -154,16 +181,43 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         if isBoard(url) || url.absoluteString == "about:blank" { decisionHandler(.allow); return }
+        if let frame = action.targetFrame, !frame.isMainFrame, action.navigationType != .linkActivated, mayPlay(url, from: action.sourceFrame) { decisionHandler(.allow); return }
         decisionHandler(.cancel)
-        // Only a link pressed on the board's own page opens the browser. A drawing cannot send anybody anywhere.
-        if action.navigationType == .linkActivated, action.sourceFrame.isMainFrame { outside(url) }
+        if action.navigationType == .linkActivated, mayOpen(action.sourceFrame) { outside(url) }
     }
     func webView(_ web: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if action.sourceFrame.isMainFrame, let url = action.request.url { outside(url) }
+        if mayOpen(action.sourceFrame), let url = action.request.url { outside(url) }
         return nil
     }
+    /// A video's player may load in a frame when the board's own page for that video asks for it (server/video.mjs), or the player itself. The
+    /// window never leaves the board, and a drawing cannot turn into a player, which would take along what the drawing knows: its frame
+    /// belongs to no address at all.
+    private func mayPlay(_ url: URL, from frame: WKFrameInfo) -> Bool {
+        guard url.scheme == "https" else { return false }
+        // A player has frames of its own, for its advertisements among other things. They may come from the places listed above.
+        if frame.securityOrigin.`protocol` == "https", isPlayerFile(frame.securityOrigin.host) { return isPlayerFile(url.host ?? "") }
+        guard isPlayer(url) else { return false }
+        // Read this way because the request can be missing, whatever its type says, and then the plain way would end the app.
+        guard isBoard(frame), let request = frame.value(forKey: "request") as? URLRequest, let page = request.url else { return false }
+        return isBoard(page) && page.path.hasPrefix("/video/") && page.path.hasSuffix("/player")
+    }
+    /// The browser opens for a link on the board's own page, and for one in a player that the person really pressed. A drawing cannot send anybody anywhere.
+    private func mayOpen(_ frame: WKFrameInfo) -> Bool {
+        return frame.isMainFrame || (isPlayer(frame) && ProcessInfo.processInfo.systemUptime - pressed < 1)
+    }
+    private func isBoard(_ frame: WKFrameInfo) -> Bool { let from = frame.securityOrigin; return from.`protocol` == "http" && ["localhost", "127.0.0.1"].contains(from.host) && from.port == port }
+    private func isPlayerFile(_ host: String) -> Bool {
+        for place in playerFiles where host == place || host.hasSuffix("." + place) { return true }
+        return false
+    }
+    private func isPlayer(_ url: URL) -> Bool { return url.scheme == "https" && players.contains(url.host ?? "") }
+    private func isPlayer(_ frame: WKFrameInfo) -> Bool { return frame.securityOrigin.`protocol` == "https" && players.contains(frame.securityOrigin.host) }
+    /// Only the board listens, and it does that itself. No page in this window gets the microphone or the camera.
+    func webView(_ web: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) { decisionHandler(.deny) }
+    /// The page that showed the listening is going away.
+    func webView(_ web: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { voice.stop("page") }
     private func outside(_ url: URL) { if ["https", "http"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) } }
-    func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
+    func webViewWebContentProcessDidTerminate(_ web: WKWebView) { voice.stop("page"); web.reload() }
 
     // MARK: Menu
 

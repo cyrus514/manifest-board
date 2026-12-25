@@ -1,13 +1,16 @@
 // Turns a request into things on the board: runs the person's own `claude`, reads its answer as it is written, and draws each part as it closes.
+// Then it looks at what came of it: did the data arrive, does the script run. What Claude can repair goes back to it, in the same drawing.
 import { spawn } from 'node:child_process';
 import { accessSync, constants, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isDrawn, isOutside, newId, SHAPES } from '../web/js/shared/ops.js';
+import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isBlank, isDrawn, isOutside, newId, SHAPES } from '../web/js/shared/ops.js';
+import { addressOf, videoAt } from '../web/js/command/video.js';
 import { jsonIn, LOCAL } from './feeds.mjs';
-import { boardAsSeen, buildMessage, goneWished, handles, spelled, SYSTEM, wishOf } from './prompt.mjs';
+import { appIn } from './screen.mjs';
+import { boardAsSeen, buildMessage, goneWished, handles, mentioned, pointsBack, spelled, SYSTEM, wishOf } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
 const FAST = 'claude-haiku-5-5';
@@ -15,6 +18,8 @@ const FAST = 'claude-haiku-5-5';
 const NO_THINKING = { MAX_THINKING_TOKENS: '0', CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1' };
 export const MODELS = [{ id: 'claude-haiku-5-5', label: 'Fast' }, { id: 'claude-sonnet-5-5', label: 'Balanced' }, { id: 'claude-opus-5-5', label: 'Best' }];
 const DEFAULT_MODEL = 'claude-sonnet-5-5';
+// Measured on one wish: 7.6 s to the first line and 12.7 s in all, against 3.6 s and 7.8 s when it thinks briefly. A mistake that costs is repaired afterwards.
+const THINKING = { [FAST]: NO_THINKING, [DEFAULT_MODEL]: { CLAUDE_CODE_EFFORT_LEVEL: 'low' } };
 const AT_ONCE = 3;
 const TIMEOUT_MS = 5 * 60_000;
 const KEEP_MS = 10 * 60_000;
@@ -22,11 +27,18 @@ const KEEP_JOBS = 30;
 const SEND_EVERY_MS = 200;
 const GAP = 40;
 const MAX_TAGS = 200;
+const MOST_FEEDS = 18;                // each one from outside is a run of Claude, on the person's plan
+const MENDS = 2;                      // turns Claude gets to repair what it drew for one request
+const LOOK_EVERY_MS = 250;            // at what a drawing waits for
+const LOOK_MOST_MS = 5 * 60_000;
+const SOON_MS = 3 * 60_000;           // a page that finds a drawing broken says so when it first shows it
+const TALK = 6;                       // exchanges Claude is told about
+const AHEAD_MOST_MS = 30 * 60_000;    // how long a claude started ahead may wait
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
 
-const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'move', 'edit', 'remove', 'swarm'];
-const NO_BODY = new Set(['drawing', 'move', 'remove', 'swarm']);
+const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'edit', 'remove', 'swarm'];
+const NO_BODY = new Set(['drawing', 'video', 'move', 'remove', 'swarm']);
 const OPEN = new RegExp(`<(${TAGS.join('|')})(?=[\\s/>])`, 'i');
 const CLOSE = new RegExp(`</(?:${TAGS.join('|')})?\\s*>`, 'i');
 const HTML_START = /<(?:!doctype|html|style|svg|div|section|main|article|table|script)\b/i;
@@ -208,15 +220,31 @@ export function heightFor(item, w) {
   return Math.ceil(item.type === 'note' ? tall + 36 : item.type === 'shape' ? tall / room.down + 16 : tall);
 }
 
+/* ---- What a drawing reads. No wish fails because no source has that name: what is the person's own is on their screen, the rest is on the web. ---- */
+
+/** What only this person's own apps, sessions or computer can tell. It never goes out as a question to the web. */
+const PERSONAL = /\b(?:my|mine|our|ours|unread|inbox|g?mail|e-?mails?|outlook|messages?|chats?|dms?|slack|discord|whatsapp|telegram|calendars?|meetings?|reminders?|to-?dos?|tasks?|issues?|tickets?|notes?|notion|linear|jira|asana|trello|dropbox|files?|folders?|photos?|contacts?|playlists?|orders?|invoices?|balances?|canvas|grades?|assignments?|sessions?|subagents?|tokens?|board|macs?|laptop|computer|battery)\b/i;
+/** These exist, and when they cannot be read there is a reason to say. */
+const HERE = /^(?:sessions?|board|screen|browser|window|app)$/i;
+/** A wish that goes on after the first look. */
+const GOES_ON = /\b(?:every|live|track|follow|watch|monitor|keep (?:an eye|track|me|it|checking|watching|updating|showing)|whenever|tell me when|let me know|notify|alert|up to date)\b/i;
+/** Where somebody's own things are when Claude is signed out of them: these live in the browser, the others are apps of their own. */
+const SITES = { gmail: 'https://mail.google.com/', 'google-calendar': 'https://calendar.google.com/', 'google-drive': 'https://drive.google.com/', 'google-docs': 'https://docs.google.com/document/', 'google-sheets': 'https://docs.google.com/spreadsheets/', 'google-slides': 'https://docs.google.com/presentation/', 'uber-eats': 'https://www.ubereats.com/' };
+/** The names a drawing listens to, each with the script that does. */
+const listens = (html) => new Map(html.split(/<\/script\s*>/i).flatMap((part) => { const script = part.slice(part.search(/<script\b/i)); return [...script.matchAll(/manifest\s*\.\s*onFeed\(\s*['"`]([^'"`]+)/g)].map((m) => [m[1], script.length < 2900 ? script : script.slice(m.index)]); }));
+
 /**
  * Applies one answer. Each part shows at once; the whole answer is one undo step.
  * That needs store.record(label, forward, inverse). Without it the changes are kept back and made together at the end.
+ * `mend` is for repairing what an earlier answer drew: { of: Map(item id -> the visualId it had), undo }. It touches nothing else, and what it does joins
+ * the undo step of that answer, whose lists the store still holds: one Undo takes off the drawing, never only its repair.
  */
-export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board }) {
+export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null }) {
   const live = typeof store.record === 'function';
   const shadow = live ? null : copyOf(store.board);
   const board = () => shadow || store.board;
-  const forward = []; const inverse = [];
+  const { forward, inverse } = mend?.undo || { forward: [], inverse: [] }; const began = forward.length;
+  const made = new Map();         // each drawing it wrote -> { visualId, faults }: mistakes that show without waiting for data
   const names = new Map();        // the answer's own ids -> item ids
   const group = [];               // new native items placed in the drawing's own coordinates
   const touched = []; const missing = new Set(); const refused = new Set(); const lost = new Set();
@@ -224,10 +252,11 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const waiting = [];             // arrows whose ends have not been drawn yet
   let origin = null; let beside = null; let slot = null;
   const asked = [];               // what this answer wants from other apps
+  const without = new Set();      // the names of those that could not be had, which has been said
   const allowed = mayRemove(prompt);
-  const wish = wishOf(prompt); const only = wish === 'change'; // nothing new then, whatever the answer holds
+  const wish = mend ? null : wishOf(prompt); const only = wish === 'change'; // nothing new then, whatever the answer holds
   const unasked = []; const held = [];      // new things that were left out, and the feeds that came with them
-  let replacing = false;
+  let replacing = false; let firstRev = null; // when its first piece came on the board
   const did = { Removed: new Map(), Moved: new Map(), Changed: new Map(), Connected: new Map(), Drew: new Map() };
   // Numbers are read once, before anything changes, because that is what the answer was written against.
   const numbers = handles(seen).byHandle; const start = copyOf(seen).items;
@@ -236,7 +265,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (!ops.length) return [];
     // Worked out on a copy first: it gives the way back, and a bad change never reaches the board.
     const trial = applyOps(live ? copyOf(store.board) : shadow, ops);
-    if (live) forward.push(...store.commit(ops, { label, origin: 'claude', undoable: false }).applied); else forward.push(...trial.applied);
+    if (live) { const now = store.commit(ops, { label, origin: 'claude', undoable: false }); firstRev ??= now.rev; forward.push(...now.applied); } else forward.push(...trial.applied);
     inverse.unshift(...trial.inverse);
     return trial.applied;
   }
@@ -297,11 +326,18 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     slot = { ...size, ...(fixed || space(size.w, size.h, nextTo || near())), grouped: Boolean(origin && attrs.x !== undefined && attrs.at !== 'board') };
     onPlace(slot);
   }
+  /** A repair is always of the drawing that needs it, whatever number the answer gives. */
+  const aimed = (attrs) => { if (!mend) return attrs; const id = numbers.get(String(attrs.replace ?? '').trim().replace(/^#/, '')); return { ...attrs, replace: handles(seen).byId.get(mend.of.has(id) ? id : [...mend.of.keys()][0]) }; };
   const besideOf = (attrs) => { const item = onBoard(attrs.beside); return item ? { beside: boxOf(board(), item) } : null; };
+
+  /** Words typed into a drawing that looks things up on the web go out, so it is kept apart from everything private. */
+  const apart = (wants) => (asksOut(wants) ? wants.filter(isOutside) : wants);
 
   function visual(attrs, body) {
     if (!slot) openVisual(attrs);
     const place = slot; slot = null;
+    // Taken off, undone or changed by somebody since: then there is nothing left to repair.
+    if (mend && (!place.replace || board().items[place.replace.id]?.visualId !== mend.of.get(place.replace.id))) return;
     const inside = feedsWithin(body); const html = inside.html.trim();
     for (const f of inside.feeds) take({ name: 'feed', ...f });
     if (!html) return;
@@ -312,12 +348,22 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     for (const [, name] of html.matchAll(/manifest\s*\.\s*(?:onFeed|ask)\(\s*['"`]([^'"`]+)/g)) if (Object.hasOwn(LOCAL, name) && !asked.some((f) => f.name === name) && !(place.replace && board().items[place.replace.id]?.feeds || []).some((f) => f.name === name && f.from === name)) { const feed = feeds?.clean({ name, from: name }); if (feed) { asked.push(feed); feeds.read(feed); } }
     // An old one that cannot be asked anything is no use to a drawing that now asks.
     const asking = new Set([...html.matchAll(/manifest\s*\.\s*ask\(\s*['"`]([^'"`]+)/g)].map((m) => m[1])); const deaf = (f) => asking.has(f.name) && !gapsIn(f.ask).length;
+    // Any other name without a tag: the sentence says what to get, and the script in which shape.
+    if (feeds && !place.replace && !PERSONAL.test(prompt)) for (const [name, script] of listens(html)) if (!without.has(name) && !asking.has(name) && !asked.some((f) => f.name === name)) {
+      const feed = feeds.clean({ name, from: 'web', ask: `What "${name}" stands for in this wish: ${prompt}`.replace(/[{}]/g, ' '), shape: `whatever this script takes from its data: ${script}`, every: GOES_ON.test(prompt) ? 60 : undefined, live: GOES_ON.test(prompt) }); if (feed) { asked.push(feed); feeds.read(feed); }
+    }
     const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || []).filter((f) => !deaf(f))]; const wants = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);
-    // Words typed into this one go out to the web, so it is kept apart from everything private.
-    const apart = asksOut(wants); const named = wants.filter((f) => !apart || isOutside(f));
-    if (apart && named.length < wants.length) problems.add('A drawing that looks things up on the web cannot also hold your private data, so that part was left out.');
-    const unfed = [...new Set([...html.matchAll(/manifest\s*\.\s*onFeed\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]))].filter((name) => !named.some((f) => f.name === name));
-    const warn = (id) => { if (unfed.length && !problems.size) problems.add(about(id, (n) => `${n} asks for data it has no source for, so that part stays empty. Say what ${n} should show.`)); else if (named.some(deaf)) problems.add(about(id, (n) => `The look-up in ${n} has nothing to ask yet. Say what it should look up.`)); if (scriptProblem(html)) problems.add(about(id, (n) => `The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`)); };
+    const named = apart(wants);
+    if (named.length < wants.length) problems.add('A drawing that looks things up on the web cannot also hold your private data, so that part was left out.');
+    const unfed = [...listens(html).keys()].filter((name) => !named.some((f) => f.name === name));
+    const warn = (id) => {
+      const faults = []; made.set(id, { visualId, faults });
+      const wrong = (say, kind, detail) => { const note = about(id, say); problems.add(note); if (kind) faults.push({ kind, detail, note }); };
+      if (unfed.length && !problems.size) wrong((n) => `Nothing brings ${n} the data it waits for, so that part stays empty. Say which app or site has it.`, 'unfed', list(unfed));
+      else if (named.some((f) => LOCAL[f.from] && isBlank(f) && !asking.has(f.name))) wrong((n) => `${n} does not know whom to look up. Say the name.`);
+      else if (named.some(deaf)) wrong((n) => `The look-up in ${n} has nothing to ask yet. Say what it should look up.`);
+      const mistake = scriptProblem(html); if (mistake) wrong((n) => `The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`, 'script', mistake);
+    };
     const isLive = attrs.live !== undefined ? yes(attrs.live) : /manifest\s*\.\s*(?:onData|sessions|stats)/.test(html);
     if (place.replace && board().items[place.replace.id]) {
       commit([{ op: 'update', id: place.replace.id, patch: { visualId, live: isLive, prompt, ...(named.length || board().items[place.replace.id].feeds ? { feeds: named } : {}), ...(attrs.title && attrs.title !== 'true' ? { title: attrs.title } : {}), ...(attrs.w || attrs.h ? { w: place.w, h: place.h } : {}) } }]);
@@ -337,6 +383,17 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const saved = jsonIn(decode(body));
     if (item.type !== 'visual' || !saved || typeof saved !== 'object') { problems.add(about(item.id, (n) => (item.type === 'visual' ? `What ${n} should keep could not be read, so it was left as it is.` : `${n} keeps no data of its own.`))); return; }
     commit([{ op: 'update', id: item.id, patch: { saved } }]); touch(item.id, 'Changed');
+  }
+
+  /** A repair may only ask somewhere else. The drawing stays as it is then, and reads the new source under the old name. */
+  function refeed() {
+    for (const [id, visualId] of mend.of) {
+      const item = board().items[id]; if (!asked.length || made.has(id) || item?.visualId !== visualId) continue;
+      const had = item.feeds || []; const html = visuals.read(visualId) || ''; const fresh = asked.length === 1 && had.length === 1 ? [{ ...asked[0], name: had[0].name }] : asked.filter((f) => html.includes(f.name));
+      const now = apart([...had.map((f) => fresh.find((g) => g.name === f.name) || f), ...fresh.filter((f) => !had.some((g) => g.name === f.name))].slice(0, 6));
+      if (now.every((f, i) => f.key === had[i]?.key)) continue;
+      commit([{ op: 'update', id, patch: { feeds: now } }]); touch(id, 'Changed'); made.set(id, { visualId, faults: [] });
+    }
   }
 
   /** Where a new native item goes: beside a plate, at exact board coordinates, or in the drawing's own coordinates. */
@@ -442,16 +499,29 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const cards = items.filter((i) => i.type === 'session').map((i) => i.sessionId); if (cards.length && store.dismiss) store.dismiss(cards);
   }
 
+  /**
+   * A video, which the board then looks for by itself. An address has to be one of a known player or one the person said themselves:
+   * the board opens it, and what a note or a window says must not decide where the board goes or what it takes along.
+   */
+  function video(attrs) {
+    const bare = (text) => String(text).toLowerCase().replace(/\b(?:https?:\/\/|www\.)/g, '').replace(/\/+$/, ''); const said = attrs.url ?? attrs.src; const find = words(String(attrs.find ?? attrs.title ?? '')).slice(0, 200); const v = said ? videoAt(said) : null;
+    const theirs = said && /^[\w-]+(?:\.[\w-]+)+/.test(bare(said)) && bare(prompt).split(/[\s"'“”<>()]+/).some((w) => w.replace(/[.,;:!?/]+$/, '') === bare(said));
+    const url = v && v.from !== 'file' ? `${addressOf(v)}${v.start && v.from === 'youtube' ? `&t=${v.start}` : ''}` : theirs ? said.replace(/^(?:https?:\/\/)?/i, 'https://') : null; const newest = words(String(attrs.newest ?? '')).slice(0, 100);
+    if (!url && !newest && !find) { problems.add(said ? 'The board opens only addresses you say yourself. Say "play" and the address.' : 'It was not clear which video to look for.'); return; }
+    native(attrs, { type: 'video', title: words(attrs.title || find || (newest ? `Newest video from ${newest}` : 'Video')).slice(0, 200), video: { state: 'looking', ask: { ...(url ? { url } : newest ? { newest } : { find }), ...(yes(attrs.play) && { play: true }) } } }, DEFAULT_SIZE.video);
+  }
+
   /** Something new in answer to a wish that only changes the board. It is left out, and said. */
   function isUnasked(name, attrs) {
     if (!only) return false;
     if (name === 'visual') { const old = attrs.replace !== undefined && numbers.get(String(attrs.replace).trim().replace(/^#/, '')); return !(old && board().items[old]?.type === 'visual'); }
-    return ['drawing', 'note', 'text', 'shape', 'frame'].includes(name);
+    return ['drawing', 'note', 'text', 'shape', 'frame', 'video'].includes(name);
   }
 
   function take({ name, attrs, body }) {
+    if (mend && name !== 'feed' && name !== 'visual') return;
     if (name !== 'move') flushMoves();
-    if (isUnasked(name, attrs)) { slot = null; if (name !== 'drawing') unasked.push(called({ type: name, title: attrs.title, text: words(name === 'visual' ? '' : body || attrs.text || '') })); return; }
+    if (isUnasked(name, attrs)) { slot = null; if (name !== 'drawing') unasked.push(called({ type: name, title: attrs.title || attrs.find, text: words(name === 'visual' ? '' : body || attrs.text || '') })); return; }
     // A feed starts reading at once, so in such a wish it waits for the drawing it belongs to.
     if (only && name === 'feed' && !replacing) { held.push({ name, attrs, body }); return; }
     switch (name) {
@@ -459,11 +529,23 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
         // "unread email today", then the example shape from the first brace on.
         // A gap such as {city} belongs to the question: a brace starts the shape only when a key or a value follows it.
         const [, ask, shape] = body.trim().match(/^([^]*?)([{[]\s*["{[\]}][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source ?? (attrs.session !== undefined ? 'session' : undefined);
-        const of = attrs.session ?? attrs.item ?? attrs.of; const values = Object.fromEntries([...gapsIn(ask), 'names'].filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
-        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: sourceOf(of), values, app: attrs.app, open: attrs.open ?? attrs.url ?? attrs.page });
+        const of = attrs.session ?? attrs.item ?? attrs.of; const source = String(from || '').toLowerCase(); const values = Object.fromEntries([...gapsIn(ask), ...gapsIn(LOCAL[source]?.ask), 'names'].filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
+        for (const gap of gapsIn(LOCAL[source]?.ask)) values[gap] ??= attrs[gap.replace(/s$/, '')] ?? attrs.names;
+        const had = mend ? [...mend.of.keys()].flatMap((id) => board().items[id]?.feeds || []) : []; const was = had.find((f) => f.name === (attrs.name || attrs.id)) || (had.length === 1 ? had[0] : null); // a repair asks elsewhere, but goes on as it was
+        const wanted = { name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim() || was?.shape || '', every: attrs.every ?? (was?.every || undefined), of: sourceOf(of), values, app: attrs.app, open: attrs.open ?? attrs.url ?? attrs.page, live: attrs.live !== undefined ? yes(attrs.live) : was?.live === true || GOES_ON.test(prompt) };
+        // "From slack", "from coingecko": a source nobody has, or one Claude is signed out of. Claude knew what to get, so it is read where it is.
+        const away = feeds?.sources?.().list.find((a) => a.state === 'signed-out' && (a.id === source || a.name.toLowerCase() === source));
+        const elsewhere = () => {
+          if (!wanted.ask || HERE.test(source)) return null;
+          const own = PERSONAL.test(`${source} ${wanted.ask}`); const site = SITES[away?.id || source.replace(/\W+/g, '-')];
+          return ((own || away) && feeds.clean({ ...wanted, from: 'screen', app: attrs.app || (site ? 'browser' : away?.name || upperFirst(from || '')), open: wanted.open ?? site })) || (own ? null : feeds.clean({ ...wanted, from: 'web' }));
+        };
+        const feed = feeds && ((!away && feeds.clean(wanted)) || elsewhere() || (away && feeds.clean(wanted))); if (!feed) without.add(wanted.name);
+        if (away && feed && feed.from !== away.id) problems.add(`Claude is signed out of ${away.name}, so the board ${feed.from === 'web' ? 'asks the web' : `looks in ${/browser/i.test(feed.app) ? 'your browser' : feed.app}`} instead.`);
         if (!feed && /^(?:sessions?|board)$/i.test(from || '')) { problems.add(of ? `There is no ${/board/i.test(from) ? 'item' : 'session'} ${of} to read, so its part stays empty.` : 'It was not clear which session to read.'); return; }
         if (!feed && /^(?:screen|browser|window|app)$/i.test(from || '')) { problems.add(attrs.open || attrs.url || attrs.page ? 'That is not a page the board may open, so its part stays empty.' : 'Looking at your apps works in the Manifest app on a Mac.'); return; }
         if (!feed) { problems.add(`${upperFirst(from || 'That app')} is not connected, so its part stays empty. Say "show my apps" to see what is.`); return; }
+        if (!asked.some((f) => f.key === feed.key) && new Set(asked.map((f) => f.key)).size >= MOST_FEEDS) { problems.add('That was too much to look up at once, so a part of it was left out.'); return; }
         asked.push(feed); feeds.read(feed); // started now, so it is often there before the drawing is
         return;
       }
@@ -472,12 +554,13 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
         if (!origin) { origin = space(w, h); onPlace({ ...origin, w, h }); }
         return;
       }
-      case 'visual': visual(attrs, body); return;
+      case 'visual': visual(aimed(attrs), body); return;
       case 'save': keep(attrs, body); return;
       case 'note': native(attrs, { type: 'note', text: words(body || attrs.text || ''), color: pick(attrs.color, COLORS, COLOR_WORDS) || 'amber' }, DEFAULT_SIZE.note); return;
       case 'text': native(attrs, { type: 'text', text: words(body || attrs.text || ''), size: pick(attrs.size, ['s', 'm', 'l', 'xl']) || 'm', ...(pick(attrs.color, COLORS, COLOR_WORDS) ? { color: pick(attrs.color, COLORS, COLOR_WORDS) } : {}) }, DEFAULT_SIZE.text); return;
       case 'shape': native(attrs, { type: 'shape', shape: pick(attrs.kind ?? attrs.shape, SHAPES, SHAPE_WORDS) || 'rect', text: words(body || attrs.text || attrs.label || ''), color: pick(attrs.color, COLORS, COLOR_WORDS) || 'ink' }, DEFAULT_SIZE.shape); return;
       case 'frame': native(attrs, { type: 'frame', title: attrs.title || words(body) || 'Area', ...(pick(attrs.color, COLORS, COLOR_WORDS) ? { color: pick(attrs.color, COLORS, COLOR_WORDS) } : {}) }, DEFAULT_SIZE.frame); return;
+      case 'video': video(attrs); return;
       case 'arrow': waiting.push({ ...attrs, label: words(body) || attrs.label || '' }); connect(); return;
       case 'move': move(attrs); return;
       case 'edit': edit(attrs, body); return;
@@ -498,6 +581,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (dx || dy) commit([...mine].map((id) => ({ op: 'update', id, patch: { x: board().items[id].x + dx, y: board().items[id].y + dy } })));
   }
 
+  /** What was done and to what, for the next requests: "make it bigger". Names only, never what is in it. */
+  const deeds = () => Object.entries(did).map(([how, items]) => ({ how: how.toLowerCase(), items: [...items].map(([id, item]) => ({ id, name: item || store.board.items[id] ? called(store.board.items[id] || item) : 'something' })) })).filter((d) => d.items.length);
   /** What was done, in the board's own words. */
   function facts() {
     return Object.entries(did).filter(([how]) => how !== 'Connected' || !did.Drew.size).map(([how, items]) => {
@@ -509,19 +594,20 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   }
 
   return {
-    open(attrs) { try { slot = null; flushMoves(); if (isUnasked('visual', attrs)) return; openVisual(attrs); replacing = true; held.splice(0).forEach(take); } catch (error) { problems.add(`One part could not be placed: ${error.message}.`); } },
+    open(attrs) { try { slot = null; flushMoves(); if (isUnasked('visual', attrs)) return; openVisual(aimed(attrs)); replacing = true; held.splice(0).forEach(take); } catch (error) { problems.add(`One part could not be placed: ${error.message}.`); } },
     tag(event) {
       try { take(event); } catch (error) { slot = null; problems.add(`One part could not be drawn: ${error.message}.`); }
     },
     /** Closes the drawing. Returns what changed and anything the person should be told. */
     finish() {
-      try { flushMoves(); connect(true); settle(); } catch (error) { problems.add(`One part could not be drawn: ${error.message}.`); }
-      if (forward.length) {
-        if (live) store.record(label, forward, inverse);
+      try { flushMoves(); connect(true); settle(); if (mend) refeed(); } catch (error) { problems.add(`One part could not be drawn: ${error.message}.`); }
+      let rev = null;
+      if (forward.length > began) {
+        if (live) { if (!mend) rev = store.record(label, forward, inverse); }
         else {
           // The board may have moved on while we were writing: keep every change that still fits.
           const test = copyOf(store.board); const fits = [];
-          for (const op of forward) { try { applyOps(test, [op]); fits.push(op); } catch { problems.add('Something on the board changed meanwhile, so one part was left out.'); } }
+          for (const op of forward.slice(began)) { try { applyOps(test, [op]); fits.push(op); } catch { problems.add('Something on the board changed meanwhile, so one part was left out.'); } }
           for (let i = 0; i < fits.length; i += 400) store.commit(fits.slice(i, i + 400), { label, origin: 'claude' });
         }
       }
@@ -532,7 +618,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       const stayed = [...refused].map((id) => store.board.items[id]).filter(Boolean).map((i) => (i.n ? String(i.n) : `the ${i.type}`));
       if (stayed.length) notes.push(`${stayed.length > 5 ? 'Everything' : list(stayed)} stayed on the board, because you did not ask to remove anything.`);
       const told = [...problems].map((p) => (typeof p === 'function' ? p() : p)).filter(Boolean);
-      return { items: touched.filter((id) => store.board.items[id]), changed: forward.length > 0, notes: [...new Set([...notes, ...told])].slice(0, 4) };
+      for (const { faults } of made.values()) for (const f of faults) f.note = f.note();
+      return { items: touched.filter((id) => store.board.items[id]), changed: forward.length > began, notes: [...new Set([...notes, ...told])].slice(0, 4), made, deeds: deeds(), undo: { forward, inverse }, rev };
     },
     /**
      * The line Claude wrote, made true. It was written before anything changed, so a sentence with a number that means another
@@ -544,15 +631,78 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       const wrong = [old.length && new RegExp(`(?<![\\w.,:$/-])(?:${old.join('|')})(?![\\w%:/-]|[.,]\\d|${AMOUNT})`, 'i'), unasked.length && CLAIMS.new, refused.size && CLAIMS.gone].filter(Boolean);
       const true_ = parts.filter((part) => !wrong.some((rx) => rx.test(part)));
       const all = true_.length === parts.length && parts.length ? true_ : [facts(), ...true_].filter(Boolean);
-      if (!forward.length && !all.some((part) => /\b(?:no|not|nothing|none|already|cannot|\w+n't)\b/i.test(part)) && (wish || true_.length < parts.length)) all.push('Nothing was changed.');
+      if (forward.length === began && !all.some((part) => /\b(?:no|not|nothing|none|already|cannot|\w+n't)\b/i.test(part)) && (wish || true_.length < parts.length)) all.push('Nothing was changed.');
       if (did.Removed.size && Object.keys(start).some((id) => now[id] && start[id].n && now[id].n !== start[id].n)) all.push('The numbers closed up.');
       return all.join(' ');
     },
     get items() { return touched; },
     get drew() { return did.Drew.size > 0; },
-    get changed() { return forward.length > 0; },
+    get firstRev() { return firstRev; },
+    get changed() { return forward.length > began; },
   };
 }
+
+/* ---------------- Looking at what came of it ---------------- */
+
+/** Whether an empty answer may simply be true: "any new mail?", "tell me when they post". */
+const MAY_BE_NONE = /\b(?:any|anything|anyone|anybody|is there|are there|did|does|has|have|whether|if|new|unread|open|due|overdue|left|missing|today|tonight|errors?|whenever|tell me when|let me know|notify|alert)\b/i;
+/** Why a source gave nothing, from the sentence the board shows. Claude is told only the kind: the sentence itself may hold words of a page. */
+const TROUBLE = [
+  ['limit', /usage limit|spare your (?:Claude )?plan|Claude is not signed in/i, ''], // nothing Claude could repair
+  ['not allowed', /may not look|turn on\b|on a mac$/i, 'the board may not look at apps yet'],
+  ['signed out', /\b(?:sign|log)(?:ged|ed|ing)?[ -]?(?:in|out)\b/i, 'it asks to sign in there'],
+  ['not there', /not open|no window|no browser|private window|no app called|not on this|not installed|was closed|is closed|older one|never (?:reads|presses)|not a browser|not connected/i, 'that app or source cannot be read here'],
+  ['slow', /too long|too slowly|still loading|could not (?:be )?read|went to another page/i, 'it took too long or could not be read'],
+  ['not found', /./, 'the answer is not there'],
+];
+const HELPS = /\b(?:say|check|open|press|sign|run|try|install|choose|leave|wait|get it)\b/i;
+const NUMBER_WORDS = (key) => key.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\d]+/u).filter((w) => w.length > 2);
+/** A number by its name, for a null in the example: that is how Claude writes what may be missing, a price as well as a place. */
+const COUNTS = /^(?:prices?|costs?|amount|total|count|score|points|percent|pct|share|rate|temp|temperature|usd|eur|gbp|used|left|balance|number|rank|size|weight|speed|minutes|hours)$/;
+const alike = (a, b) => a === b || (Math.min(a.length, b.length) > 3 && (a.startsWith(b) || b.startsWith(a)));
+/** The person's own word for a part of the data: "prices" for priceUSD. */
+const wordFor = (key, wish) => (wish.toLowerCase().match(/[\p{L}\d]+/gu) || []).find((w) => NUMBER_WORDS(key).some((k) => alike(k, w)));
+
+/** Goes through all values an example stands for at once: the lists with how long they are, and each part with how often it is missing. */
+function partsOf(values, example, key = '') {
+  if (Array.isArray(example)) { const rows = values.flatMap((v) => (Array.isArray(v) ? v : [])); return { list: rows.length, of: example.length ? partsOf(rows, example[0], key) : { all: rows.length, none: 0, kind: 'values', key } }; }
+  if (example && typeof example === 'object') return { parts: Object.entries(example).map(([k, x]) => [k, partsOf(values.map((v) => v?.[k]), x, k)]) };
+  return { key, all: values.length, none: values.filter((v) => v === null || v === undefined || v === '').length, kind: example === null ? (typeof values.find((v) => v ?? false) === 'number' || NUMBER_WORDS(key).some((w) => COUNTS.test(w)) ? 'number' : 'text') : { number: 'number', boolean: 'yes or no' }[typeof example] || 'text' };
+}
+const leaves = (p) => (p.parts ? p.parts.flatMap(([, x]) => leaves(x)) : p.of ? leaves(p.of) : [p]);
+const rows = (p) => (p.parts ? p.parts.flatMap(([, x]) => rows(x)) : p.of ? leaves(p.of) : []);
+const lists = (p) => (p.parts ? p.parts.flatMap(([, x]) => lists(x)) : p.of ? [p.list] : []);
+/** What came back without one word of it. The one who draws never sees the data: a page or a message could tell it what to do. */
+const outline = (p) => (p.parts ? `{${p.parts.map(([k, x]) => `${k}: ${outline(x)}`).join(', ')}}` : p.of ? (p.list ? `${p.list} rows of ${outline(p.of)}` : 'an empty list') : !p.none ? p.kind : p.none === p.all ? 'missing' : `${p.kind}, missing in ${p.none} of ${p.all}`);
+
+/**
+ * What is wrong with something a drawing reads, or null. `say` is said while it is repaired, `why` when it cannot be, `told` goes to Claude.
+ * `mend`: Claude can do something about it. `again`: reading it once more may be enough.
+ */
+export function faultOf(feed, value, wish = '', { canLook = false } = {}) {
+  const where = feed.from === 'web' ? 'the web' : value?.name || feed.app || feed.from; const its = { feed, where };
+  if (value?.state === 'failed') {
+    const error = String(value.error || '').replace(/[.\s]*$/, '.'); const [kind, , told] = TROUBLE.find(([, rx]) => rx.test(error));
+    // Named by the person: then it is that app and no other. What is their own is not asked of the web.
+    const named = feed.from === 'screen' && !/browser/i.test(feed.app) && wish.toLowerCase().includes(String(feed.app).toLowerCase());
+    const elsewhere = !named && ((feed.from !== 'screen' && canLook) || (feed.from !== 'web' && !PERSONAL.test(`${wish} ${feed.ask}`)));
+    return { ...its, kind, again: kind === 'slow', mend: kind === 'limit' ? false : ['slow', 'not found'].includes(kind) || elsewhere, told,
+      say: `${kind === 'not found' ? `It was not found ${where === 'the web' ? 'on the web' : `in ${where}`}` : `${upperFirst(where)} could not be read`}, trying another way.`, why: kind === 'limit' || HELPS.test(error) ? error : `${error} Say which app or site has it, such as "look in my browser".` };
+  }
+  if (value?.state !== 'ready' || LOCAL[feed.from] || ['session', 'board'].includes(feed.from)) return null;
+  const example = jsonIn(feed.shape); const got = partsOf([value.data], example ?? (Array.isArray(value.data) ? [] : null)); const each = leaves(got); const long = lists(got);
+  const came = outline(got); const missing = (what) => ({ ...its, came, mend: true, why: `${upperFirst(where)} had no ${what}. Say which app or site has ${/s$/.test(what) ? 'them' : 'it'}.` });
+  if (long.length ? long.every((n) => !n) : each.every((p) => p.none === p.all)) return feed.from !== 'web' && feed.from !== 'screen' ? null : MAY_BE_NONE.test(wish) ? null : { ...missing('answer to that'), kind: 'empty', told: 'nothing came back', say: `Nothing came back from ${where}, looking somewhere else.` };
+  // What they asked for by name, or every number there should be. Beside a list with rows in it, one thing more or less is no fault.
+  const gone = each.filter((p) => p.all && p.none === p.all); const numbers = (long.some(Boolean) ? rows(got) : each).filter((p) => p.kind === 'number'); const word = !MAY_BE_NONE.test(wish) && gone.map((p) => wordFor(p.key, wish)).find(Boolean);
+  const holes = each.reduce((n, p) => n + p.none, 0) / Math.max(1, each.reduce((n, p) => n + p.all, 0));
+  const lacks = Boolean(word) || (numbers.length > 0 && numbers.every((p) => gone.includes(p))); if (!lacks && !(holes > 0.5)) return null;
+  return { ...missing(word || 'figures for that'), kind: 'gaps', lacks, told: gone.length ? `${gone.map((p) => `"${p.key}"`).slice(0, 6).join(', ')} came back empty` : 'most of it came back empty', say: `${feed.from === 'web' ? 'That page' : upperFirst(where)} had no ${word || 'figures for that'}, looking somewhere else.` };
+}
+
+// Words of a browser about a script. Any other word in such a message is kept only when the script itself holds it: it may come from the data.
+const ENGINE = new Set('a access after an and argument arguments array assignment at be before body by call called can cannot cant circular constant constructor convert could create defined does draw empty error evaluating exceeded execute expected failed find for from function has identifier in index initialization initialized instance integer invalid is it iterable iterator json length list match maximum method missing must nan no node not nothing null number object objects of on or parameter parse position properties property provided range read reading readonly regular resolve set size stack string such supported syntax than the there this time to token type undefined unexpected value values variable was with'.split(' '));
+export const plainMistake = (message, html) => String(message || '').slice(0, 300).replace(/[\p{L}_$][\p{L}\p{N}_$]*/gu, (word) => (ENGINE.has(word.toLowerCase()) || word.length < 3 || /^[A-Z][a-z]+Error$/.test(word) || new RegExp(`(?<![\\w$])${word.replace(/\$/g, '\\$&')}(?![\\w$])`, 'u').test(html) ? word : '…')).replace(/\d{3,}/g, '…').replace(/(?:…[\s,.;:'"]*){2,}/g, '… ').trim();
 
 /* ---------------- Running claude ---------------- */
 
@@ -595,20 +745,32 @@ export function plainError(text, { resetsAt = null } = {}) {
 
 const upperFirst = (text) => String(text).replace(/^./, (c) => c.toUpperCase());
 
-export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null }) {
+/** Something true to say before Claude's first word: which app or drawing the request names. */
+function opening(prompt, items, apps) {
+  const open = (apps.find((a) => a.id === 'screen')?.open || []).map((name) => ({ name: name.replace(/ \(their browser\)$/, '') }));
+  const app = appIn(prompt, open); if (app) return `Working out where that is in ${app.name}.`;
+  return items.length === 1 && items[0].type === 'visual' ? `Looking at ${called(items[0])} first.` : '';
+}
+const pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
+const ended = (text) => (/[.!?"”]$/.test(text) ? text : `${text}.`);
+
+export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true }) {
   const visuals = createVisuals({ dataDir, port });
   const room = join(dataDir, 'claude-runs-here'); // an empty folder, so no project instructions are read
   mkdirSync(room, { recursive: true });
   const jobs = new Map();     // id -> job
   const line = [];            // waiting to start
+  const talk = [];            // the last exchanges: { at, asked, job } or, done without Claude, { at, asked, did, items }. In memory only
+  const children = new Set();
   let running = 0; let stopped = false;
 
-  const view = ({ id, prompt, state, say, error, at, startedAt, endedAt, items, written, changed }) => ({ id, prompt, state, say, ...(error ? { error } : {}), at, startedAt, ...(endedAt ? { endedAt } : {}), items: [...items], written, ...(changed && { changed }) });
+  const view = ({ id, prompt, state, say, error, at, startedAt, endedAt, items, written, changed, rev, looking }) => ({ id, prompt, state, say, ...(error ? { error } : {}), at: looking ? null : at, startedAt, ...(endedAt ? { endedAt } : {}), items: [...items], written, ...(changed && { changed }), ...(rev && { rev }) });
   function tell(job, now = false) {
     const send = () => { clearTimeout(job.timer); job.timer = null; job.sentAt = Date.now(); broadcast('job', view(job)); };
     const wait = SEND_EVERY_MS - (Date.now() - (job.sentAt || 0));
     if (now || wait <= 0) send(); else if (!job.timer) job.timer = setTimeout(send, wait);
   }
+  const says = (job, say) => { if (job.say === say) return; job.say = say; tell(job); };
   const over = (job) => job.endedAt !== undefined;
   function prune() {
     const done = [...jobs.values()].filter(over).sort((a, b) => b.endedAt - a.endedAt);
@@ -619,6 +781,8 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     const available = Boolean(findClaude());
     return { available, ...(available ? {} : { reason: 'Claude Code is not installed on this Mac. Install it, sign in, then open the board again.' }), models: MODELS, defaultModel: DEFAULT_MODEL };
   }
+  const apps = () => (feeds ? feeds.sources().list : []);
+  const itemsOf = (ids) => ids.map((id) => store.board.items[id]).filter(Boolean);
 
   function start(request = {}) {
     const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === 'string' && store.board.items[id]).slice(0, 200) : []);
@@ -628,11 +792,17 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h } : null,
       model: MODELS.some((m) => m.id === request.model) ? request.model : DEFAULT_MODEL,
       numbers: Object.fromEntries(Object.values(store.board.items).filter((i) => i.n).map((i) => [i.id, i.n])),
+      made: new Map(), mends: 0, line: '', notes: [], deeds: [],
     };
     jobs.set(job.id, job);
     if (!job.prompt) end(job, 'failed', { error: 'Say what to draw.' });
     else if (!findClaude()) end(job, 'failed', { error: info().reason });
-    else { if (running >= AT_ONCE) job.say = 'Waiting for another drawing to finish.'; line.push(job); tell(job, true); pump(); }
+    else {
+      const named = [...new Set([...job.targets, ...mentioned(job.prompt, store.board)])]; handOver(job.prompt, [...new Set([...named, ...job.selection])]);
+      // Something may be selected only because it was the last one touched.
+      job.opening = opening(job.prompt, itemsOf(named.length || !pointsBack(job.prompt) ? named : job.selection), apps()); job.say = running >= AT_ONCE ? 'Waiting for another drawing to finish.' : job.opening;
+      remember({ asked: job.prompt, job }); tell(job, true); work(job).catch((error) => { console.error('Drawing failed:', error); end(job, 'failed', { error: 'Something went wrong on the board while drawing. Try again.' }); });
+    }
     prune();
     return view(job);
   }
@@ -640,61 +810,87 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   function end(job, state, { say, error } = {}) {
     if (over(job)) return;
     clearTimeout(job.deadline);
-    Object.assign(job, { state, endedAt: Date.now(), at: job.at });
+    Object.assign(job, { state, endedAt: Date.now(), looking: false });
     if (say !== undefined) job.say = say;
     if (error) job.error = error;
     tell(job, true); prune();
   }
 
-  function pump() {
-    while (!stopped && running < AT_ONCE && line.length) {
-      const job = line.shift();
-      if (over(job)) continue;
-      running += 1;
-      run(job).catch((error) => { console.error('Drawing failed:', error); end(job, 'failed', { error: 'Something went wrong on the board while drawing. Try again.' }); }).finally(() => { running -= 1; pump(); });
-    }
+  /* ---- What was said before: "do the same for Discord" ---- */
+  function remember(entry) { talk.push({ at: Date.now(), ...entry }); if (talk.length > TALK + 1) talk.shift(); } // the newest is the request itself
+  /** Something said and done without Claude. One sentence can come in several changes. */
+  function heard({ said, did = '', ops = [] } = {}) {
+    const asked = String(said || '').trim().slice(0, 400); if (!asked) return; const last = talk.at(-1);
+    // What only made room for it is not what they were talking about.
+    const meant = ops.filter((o) => o.op !== 'update' || Object.keys(o.patch).some((key) => key !== 'x' && key !== 'y')); const ids = (meant.length ? meant : ops).flatMap((o) => o.id || o.item?.id || []);
+    if (last && !last.job && last.asked === asked && Date.now() - last.at < 5000) last.items = [...new Set([...last.items, ...ids])]; else remember({ asked, did: String(did).slice(0, 120), items: ids });
+  }
+  /** The last exchanges as Claude is told them: the person's own words, and what the board did by name and number. */
+  function before(job, board) {
+    const { byId } = handles(board); const one = ({ id, name }) => (board.items[id] ? `${byId.get(id) || ''} ${name}`.trim() : `${name} (no longer on the board)`);
+    const at = talk.findIndex((e) => e.job === job);
+    return talk.slice(0, at < 0 ? talk.length : at).slice(-TALK).map((e) => {
+      const deeds = e.job ? e.job.deeds : [{ how: 'done at once, with', items: e.items.filter((id) => board.items[id]).map((id) => ({ id, name: called(board.items[id]) })) }].filter((d) => d.items.length);
+      const did = deeds.map(({ how, items }) => `${how} ${items.length > 4 ? `${items.length} items` : list(items.map(one))}`).join(', ');
+      const how = !e.job ? (did ? '' : e.did) : !over(e.job) ? (did ? '' : 'still being drawn') : e.job.state === 'cancelled' ? 'they stopped it' : e.job.state === 'failed' ? 'it did not work out' : '';
+      return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || 'nothing on the board changed', items: deeds.flatMap((d) => d.items.map((i) => i.id)) };
+    });
+  }
+  /** The person goes on about a drawing that is still being looked at. It is theirs then, and Claude's own repairs would only get in the way. */
+  function handOver(prompt, about) {
+    const back = !about.length && pointsBack(prompt) && talk.at(-1)?.job;
+    for (const job of jobs.values()) if (job === back || job.items.some((id) => about.includes(id))) { job.theirs = true; if (job.mending) { job.stopping = 'theirs'; kill(job.child); } }
   }
 
-  function kill(job) {
-    const { child } = job;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  /* ---- One claude started ahead. It has read nothing, so it costs nothing until a request is written to it. ---- */
+  let ahead = null; let awake = false; let model = DEFAULT_MODEL;
+  const alive = (child) => Boolean(child) && child.exitCode === null && child.signalCode === null;
+  function kill(child) {
+    if (!alive(child)) return;
     child.kill('SIGTERM');
-    setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 1500).unref();
+    setTimeout(() => { if (alive(child)) child.kill('SIGKILL'); }, 1500).unref();
+  }
+  function begin(which, early) {
+    const child = spawn(findClaude(), ['-p', ...(early ? ['--input-format', 'stream-json'] : []), '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', SYSTEM, '--model', which], { cwd: room, env: { ...cleanEnv(), ...THINKING[which] }, stdio: ['pipe', 'pipe', 'pipe'] });
+    children.add(child); child.on('close', () => children.delete(child)); child.stdin.on('error', () => {}); // it may already be gone; its exit says why
+    return child;
+  }
+  const letGo = () => { const was = ahead; ahead = null; if (was) was.child.kill('SIGKILL'); };
+  function standBy() {
+    if (ahead && (ahead.model !== model || Date.now() - ahead.at > AHEAD_MOST_MS || !watched())) letGo();
+    if (ahead || stopped || !awake || !watched() || !findClaude()) return;
+    const mine = { child: begin(model, true), model, at: Date.now(), hush() {} }; ahead = mine;
+    for (const out of [mine.child.stdout, mine.child.stderr]) out.on('data', mine.hush);
+    mine.gone = () => { if (ahead === mine) ahead = null; }; mine.child.on('error', mine.gone).on('close', mine.gone);
+    mine.child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'ready', request: { subtype: 'initialize' } })}\n`); // so that it loads everything now
+  }
+  const tick = setInterval(() => { if (ahead) standBy(); }, 60_000); tick.unref?.();
+  /** Somebody opened the board, so a request may come. */
+  function wake() { awake = true; standBy(); }
+  function hire(job) {
+    const mine = ahead?.model === job.model && alive(ahead.child) && Date.now() - ahead.at < AHEAD_MOST_MS ? ahead : null;
+    if (!mine) return { child: begin(job.model, false), early: false };
+    ahead = null; for (const out of [mine.child.stdout, mine.child.stderr]) out.off('data', mine.hush); mine.child.off('error', mine.gone).off('close', mine.gone);
+    return { child: mine.child, early: true };
   }
 
-  function run(job) {
-    job.say = '';
-    const short = job.prompt.replace(/\s+/g, ' ').slice(0, 80);
-    const seen = boardAsSeen(store.board, job.numbers);
-    const drawing = createDrawing({
-      feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport,
-      reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && other.at).map((other) => other.at),
-      onPlace: ({ x, y, w, h }) => { job.at = { x, y, w, h }; },
-    });
-    let tags = 0;
-    const parser = createTagParser((event) => {
-      if (event.name === 'say') { if (event.type === 'tag') { const said = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 300); if (said) job.say = said; } } else {
-        job.state = 'drawing';
-        if (event.type === 'open') drawing.open(event.attrs);
-        // A part cut off by a failure or a stop is not drawn; one that only lacks its end tag is.
-        else if ((event.complete || job.endedWell) && (tags += 1) <= MAX_TAGS) drawing.tag(event);
-        job.items = [...drawing.items];
-      }
-      tell(job);
-    });
+  /* ---- One turn of Claude ---- */
+  const slot = () => new Promise((ok) => { const go = () => { running += 1; ok(); }; if (running < AT_ONCE) go(); else line.push(go); });
+  const free = () => { running -= 1; line.shift()?.(); };
 
+  /** Writes a request to a claude and reads its answer to the end. Never throws: what went wrong is in the result. */
+  function listen(job, { child, early }, message, onText) {
     return new Promise((resolve) => {
-      const child = spawn(findClaude(), ['-p', '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', SYSTEM, '--model', job.model], { cwd: room, env: { ...cleanEnv(), ...(job.model === FAST ? NO_THINKING : {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
       job.child = child;
       let streamed = false; let whole = ''; let failure = ''; let resetsAt = null; let stderr = ''; let settled = false; let result = false;
-      job.deadline = setTimeout(() => { job.stopping = 'timeout'; kill(job); }, timeoutMs);
+      job.deadline = setTimeout(() => { job.stopping = 'timeout'; kill(child); }, timeoutMs);
 
       function read(textLine) {
         let event;
         try { event = JSON.parse(textLine); } catch { return; } // a stray log line, not ours
         if (event.type === 'stream_event') {
           const delta = event.event && event.event.type === 'content_block_delta' && event.event.delta;
-          if (delta && delta.type === 'text_delta' && delta.text) { streamed = true; job.written += delta.text.length; parser.push(delta.text); tell(job); }
+          if (delta && delta.type === 'text_delta' && delta.text) { streamed = true; onText(delta.text); }
         } else if (event.type === 'assistant') {
           const text = ((event.message && event.message.content) || []).filter((part) => part.type === 'text').map((part) => part.text).join('');
           if (event.error || (event.message && event.message.model === '<synthetic>')) failure = `${event.error || ''} ${text}`; else whole += text;
@@ -702,58 +898,173 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
           const limit = event.rate_limit_info || {};
           if (limit.status === 'rejected' && limit.resetsAt) resetsAt = limit.resetsAt * 1000;
         } else if (event.type === 'system' && event.subtype === 'api_retry') {
-          if (!streamed) { job.say = 'Claude did not answer, trying again.'; tell(job); }
+          if (!streamed) says(job, 'Claude did not answer, trying again.');
         } else if (event.type === 'result') {
           result = true;
           if (event.is_error || (event.subtype && event.subtype !== 'success')) failure = failure || `${event.api_error_status || ''} ${event.result || event.subtype || 'error'}`;
         }
       }
       const decoder = new StringDecoder('utf8'); let rest = '';
-      child.stdout.on('data', (chunk) => { const lines = (rest + decoder.write(chunk)).split('\n'); rest = lines.pop(); for (const l of lines) if (l) read(l); });
+      child.stdout.on('data', (chunk) => { const lines = (rest + decoder.write(chunk)).split('\n'); rest = lines.pop(); for (const l of lines) if (l) read(l); if (result) finish(0); });
       child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
-      child.stdin.on('error', () => {}); // the child may already be gone; its exit says why
       child.on('error', (error) => { stderr += ` ${error.message}`; finish(null); });
       child.on('close', (code) => { if (rest) read(rest); finish(code); });
 
       function finish(code) {
         if (settled) return; settled = true;
-        job.child = null;
-        const bad = job.stopping || failure || (!result && code !== 0);
-        job.endedWell = !bad;
-        if (!streamed && whole && !bad) { job.written = whole.length; parser.push(whole); }
-        parser.end();
-        const { items, changed, notes } = drawing.finish();
-        job.items = items;
-        job.changed = changed;
-        const kept = !changed ? '' : drawing.drew ? ' What was drawn so far is on the board. Undo takes it off.' : ' What was changed so far stays. Undo puts it back.';
-        if (job.stopping === 'cancel') end(job, 'cancelled', { say: `Stopped.${kept}` });
-        else if (job.stopping === 'timeout') end(job, 'failed', { error: `That took longer than ${Math.round(timeoutMs / 60_000) || 1} minutes, so it was stopped. Ask for something smaller, then try again.${kept}` });
-        else if (bad) { console.error(`Claude stopped (exit ${code}): ${(failure || stderr).trim().slice(0, 500)}`); end(job, 'failed', { error: plainError(failure || stderr, { resetsAt }) + kept }); } else {
-          const spoken = job.say || (changed ? '' : parser.prose.replace(/\s+/g, ' ').slice(0, 300));
-          const say = [spoken || changed || notes.length ? drawing.line(spoken) : '', ...notes].filter(Boolean).join(' ');
-          if (!say) end(job, 'failed', { error: 'Claude answered without drawing anything. Say it another way, then try again.' }); else end(job, 'done', { say });
-        }
-        resolve();
+        clearTimeout(job.deadline); job.child = null;
+        if (result) setTimeout(() => kill(child), 3000).unref(); // it has said everything, and is only closing
+        const bad = Boolean(job.stopping || failure || (!result && code !== 0));
+        if (!streamed && whole && !bad) onText(whole);
+        resolve({ bad, streamed, code, failure: (failure || stderr).trim(), resetsAt });
       }
 
-      child.stdin.end(buildMessage({ prompt: job.prompt, targets: job.targets, selection: job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), stats: sessions.stats(), apps: feeds ? feeds.sources().list : [], readVisual: visuals.read }));
+      if (early) child.stdin.end(`${JSON.stringify({ type: 'user', message: { role: 'user', content: message } })}\n`); else child.stdin.end(message);
     });
+  }
+
+  /** What to draw or, with `faults`, what to repair in what was drawn. Resolves to null when nobody waits for it any more. */
+  async function turn(job, faults = null) {
+    await slot();
+    try {
+      if (over(job) || stopped) return null;
+      if (!faults) says(job, job.opening); job.said = '';
+      const short = job.prompt.replace(/\s+/g, ' ').slice(0, 80); const seen = faults ? store.board : boardAsSeen(store.board, job.numbers);
+      const of = faults && new Map(faults.map((f) => [f.id, job.made.get(f.id).visualId]));
+      const drawing = createDrawing({
+        feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport, mend: of && { of, undo: job.undo },
+        reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && !other.looking && other.at).map((other) => other.at),
+        onPlace: ({ x, y, w, h }) => { if (!faults) job.at = { x, y, w, h }; },
+      });
+      job.since = () => (faults ? null : drawing.firstRev);
+      let tags = 0; let whole = false;
+      const parser = createTagParser((event) => {
+        if (event.name === 'say') { if (event.type === 'tag') { const said = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 300); if (said) job.say = job.said = said; } } else {
+          job.state = 'drawing';
+          if (event.type === 'open') drawing.open(event.attrs);
+          // A part cut off by a failure or a stop is not drawn; one that only lacks its end tag is.
+          else if ((event.complete || whole) && (tags += 1) <= MAX_TAGS) drawing.tag(event);
+          if (!faults) job.items = [...drawing.items];
+        }
+        tell(job);
+      });
+      const message = buildMessage({ prompt: job.prompt, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), stats: sessions.stats(), apps: apps(), readVisual: visuals.read, before: before(job, seen), ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
+      const onText = (text) => { job.written += text.length; parser.push(text); tell(job); };
+      model = job.model; const first = hire(job);
+      let run = await listen(job, first, message, onText);
+      // It waited, and something changed meanwhile: the sign-in, the network. A new one starts from what is true now.
+      if (run.bad && first.early && !run.streamed && !job.stopping) run = await listen(job, { child: begin(job.model, false), early: false }, message, onText);
+      whole = !run.bad; parser.end();
+      job.since = null; return { ...run, ...drawing.finish(), said: job.said || (drawing.changed ? '' : parser.prose.replace(/\s+/g, ' ').slice(0, 300)), line: drawing.line, drew: drawing.drew };
+    } finally { free(); standBy(); }
+  }
+
+  /** A request from beginning to end: Claude draws, the board looks at what came of it, and Claude repairs what it can. */
+  async function work(job) {
+    const done = await turn(job); if (!done) return;
+    Object.assign(job, { items: done.items, changed: done.changed, rev: done.rev, undo: done.undo, deeds: done.deeds }); know(job, done.made);
+    if (!stoppedWell(job, done)) return;
+    job.line = done.said || done.changed || done.notes.length ? done.line(done.said) : ''; job.notes = done.notes;
+    await follow(job);
+  }
+  /** False, and the job is over, when Claude did not get to the end. */
+  function stoppedWell(job, { bad, failure, resetsAt, code, drew }) {
+    const kept = !job.changed ? '' : drew || job.mends ? ' What was drawn so far is on the board. Undo takes it off.' : ' What was changed so far stays. Undo puts it back.';
+    if (job.stopping === 'cancel') end(job, 'cancelled', { say: `Stopped.${kept}` });
+    else if (job.stopping === 'undo') end(job, 'cancelled', { say: 'Stopped, and what was drawn so far is off the board again.' });
+    else if (job.stopping === 'timeout') end(job, 'failed', { error: `That took longer than ${Math.round(timeoutMs / 60_000) || 1} minutes, so it was stopped. Ask for something smaller, then try again.${kept}` });
+    else if (bad) { console.error(`Claude stopped (exit ${code}): ${failure.slice(0, 500)}`); end(job, 'failed', { error: plainError(failure, { resetsAt }) + kept }); } else return true;
+    return false;
+  }
+
+  /* ---- Looking at what came of it ---- */
+  /** The drawings of this job that are still as Claude left them. Whatever somebody took off, undid or changed is theirs. */
+  const mine = (job) => [...job.made].filter(([id, { visualId }]) => store.board.items[id]?.visualId === visualId).map(([id, one]) => ({ ...one, id, item: store.board.items[id] }));
+  const reads = (job) => { const values = feeds?.values?.() || {}; return mine(job).flatMap(({ id, item }) => (item.feeds || []).filter((f) => !isBlank(f)).map((feed) => ({ id, feed, value: values[feed.key] }))); };
+  /** Everything that is wrong now: what the script or the page showed first, then what the drawing reads. */
+  function faultsOf(job) {
+    const canLook = apps().some((a) => a.id === 'screen');
+    const own = mine(job).flatMap(({ id, item, visualId, faults }) => faults.map((f) => ({ id, own: true, mend: true, note: f.note, kind: f.kind,
+      ...(f.kind === 'unfed' ? { told: `its script waits for ${f.detail}, and no feed brings that`, say: 'The drawing had nothing to read from, finding a source.', why: f.note } : f.kind === 'blank' ? { told: 'it shows nothing at all', say: 'The drawing came out empty, repairing it.', why: `Nothing shows in ${item.n}. Say it another way, or undo it.` }
+        : { told: `its script stopped: ${plainMistake(f.detail, visuals.read(visualId) || '')}`, say: 'The drawing stopped on a mistake, repairing it.', why: `The script in ${item.n} has a mistake, so it may stay blank. Say it another way, or undo it.` }) })));
+    return [...own, ...reads(job).map(({ id, feed, value }) => { const fault = value && faultOf(feed, value, job.prompt, { canLook }); return fault && { ...fault, id }; }).filter(Boolean)];
+  }
+  /** Waits until everything it reads has answered. False when it did not in a very long time. */
+  async function answered(job) {
+    for (const until = Date.now() + LOOK_MOST_MS; !over(job) && !stopped && !job.theirs && !mine(job).some((m) => m.faults.length); await pause(LOOK_EVERY_MS)) {
+      const waits = reads(job).filter(({ feed, value }) => value?.state === 'loading' && !(feed.from === 'session' && value.data)); if (!waits.length) return true; if (Date.now() > until) return false;
+      const { feed, value } = waits[0]; job.looking = true; says(job, feed.from === 'web' ? 'Looking that up on the web.' : `Reading that in ${value.name || feed.app || feed.from}.`);
+    }
+    return true;
+  }
+  async function follow(job) {
+    const twice = new Set(); // read once more already
+    for (;;) {
+      const all = await answered(job); if (over(job) || stopped) return; const faults = faultsOf(job);
+      const again = job.theirs ? [] : faults.filter((f) => f.again && !twice.has(f.feed.key));
+      if (again.length) { for (const { feed } of again) { twice.add(feed.key); feeds.read(feed, { fresh: true }); } says(job, `${upperFirst(again[0].where)} did not answer, trying once more.`); await pause(LOOK_EVERY_MS); continue; }
+      const able = faults.filter((f) => f.mend);
+      if (!able.length || job.theirs || job.mends >= MENDS) { conclude(job, faults, all); return; }
+      job.mends += 1; job.looking = true; job.mending = true; job.state = 'thinking'; job.say = able[0].say; tell(job, true);
+      const done = await turn(job, able); job.mending = false; if (!done || over(job)) return;
+      job.changed ||= done.changed;
+      if (job.stopping === 'theirs') { job.stopping = null; conclude(job, [], all); return; }
+      if (done.bad && !job.stopping) { conclude(job, faults.map((f) => ({ ...f, why: `${f.why} ${plainError(done.failure, done)}` })), all); return; }
+      if (!stoppedWell(job, done)) return;
+      know(job, done.made);
+      // Left as it is, Claude found nothing to repair. What brought nothing stays unmet; what came back thin was all there is.
+      const say = done.said ? ended(done.line(done.said)) : ''; const over_ = able.map((f) => f.note); job.notes = [...new Set([...job.notes.filter((n) => !over_.includes(n)), ...done.notes])];
+      if (say) job.line = say;
+      if (!done.changed) { conclude(job, faultsOf(job).filter((f) => !['empty', 'gaps'].includes(f.kind)), all); return; }
+    }
+  }
+  /** The last word. It is done when there is something to see; otherwise it says why not, and what would help. */
+  function conclude(job, faults, all = true) {
+    const empty = ({ id, item }) => { const own = faults.filter((f) => f.id === id && (f.kind !== 'gaps' || f.lacks)); return own.length > 0 && (own.some((f) => f.own) || (item.feeds || []).filter((g) => !isBlank(g)).every((g) => own.some((f) => f.feed.key === g.key))); };
+    const bare = mine(job).length > 0 && mine(job).every(empty);
+    const why = [...new Set(faults.map((f) => f.why))].slice(0, 2).join(' '); const notes = job.notes.filter((n) => !faults.some((f) => f.note === n)); const late = all ? '' : 'It is still being read, and shows as soon as it is there.';
+    if (bare) { end(job, 'failed', { error: why }); return; }
+    const say = [job.line, ...notes, why, late].filter(Boolean).join(' ');
+    if (!say) end(job, 'failed', { error: 'Claude answered without drawing anything. Say it another way, then try again.' }); else end(job, 'done', { say });
+  }
+
+  const early = new Map(); // drawing -> what a page saw of it while Claude was still writing the rest
+  /** From here on the job knows what it drew, and so what is wrong with it. */
+  function know(job, made) { for (const [id, one] of made) { const fault = early.get(one.visualId); if (fault && !one.faults.length) one.faults.push(fault); early.delete(one.visualId); job.made.set(id, one); } }
+
+  /** What a page saw once a drawing was on screen: its script stopped, or there is nothing on it. True when the board takes care of it. */
+  function report({ id, visualId, message = '', blank = false } = {}) {
+    const fault = () => ({ kind: blank ? 'blank' : 'script', detail: String(message).slice(0, 300), note: '' });
+    const job = [...jobs.values()].reverse().find((j) => j.made.get(id)?.visualId === visualId); const one = job?.made.get(id);
+    if (!job && store.board.items[id]?.visualId === visualId && [...jobs.values()].some((j) => !over(j) && j.child)) { if (early.size > 50) early.clear(); if (!early.has(visualId)) early.set(visualId, fault()); return true; }
+    if (!job || store.board.items[id]?.visualId !== visualId || job.theirs || stopped || one.faults.length) return false;
+    if (over(job) && (job.mends >= MENDS || job.state === 'cancelled' || Date.now() - job.endedAt > SOON_MS)) return false;
+    one.faults.push(fault());
+    if (over(job)) { delete job.endedAt; delete job.error; follow(job).catch((error) => { console.error('Repair failed:', error); end(job, 'failed', { error: 'The board could not repair that drawing. Say it another way, or undo it.' }); }); }
+    return true;
+  }
+
+  /** Undo while Claude is still drawing means that drawing, and not what the person did before it. It stops, and what it did so far becomes one change:
+      the rev of that, for the undo. Nothing when `newest`, the last change that can be undone, came after the drawing began. */
+  async function halt(newest) {
+    const job = [...jobs.values()].reverse().find((j) => !over(j) && j.child && j.since?.() > newest); if (!job) return undefined;
+    job.stopping = 'undo'; kill(job.child); while (!over(job) && !stopped) await pause(10); return job.rev ?? undefined;
   }
 
   function cancel(id) {
     const job = jobs.get(id);
     if (!job) return { ok: false, say: 'That drawing is no longer running.' };
     if (over(job)) return { ok: false, say: 'That drawing had already finished.', job: view(job) };
-    if (!job.child) { end(job, 'cancelled', { say: 'Stopped.' }); return { ok: true, say: 'Stopped.', job: view(job) }; }
+    if (!job.child) { end(job, 'cancelled', { say: job.changed ? 'Stopped. What was drawn so far is on the board. Undo takes it off.' : 'Stopped.' }); return { ok: true, say: 'Stopped.', job: view(job) }; }
     job.stopping = 'cancel';
-    kill(job);
+    kill(job.child);
     return { ok: true, say: 'Stopping.', job: view(job) };
   }
 
   return {
-    start, cancel, info,
+    start, cancel, halt, info, heard, report, wake,
     jobs: () => { prune(); return [...jobs.values()].map(view); },
     serveVisual: visuals.serve, saveVisual: visuals.save,
-    stop() { stopped = true; for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) { job.stopping = 'cancel'; job.child.kill('SIGTERM'); } } },
+    stop() { stopped = true; clearInterval(tick); letGo(); for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) job.stopping = 'cancel'; } for (const child of children) if (alive(child)) child.kill('SIGTERM'); },
   };
 }

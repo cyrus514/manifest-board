@@ -4,6 +4,7 @@ import { boundsOf, numbered, sayMoved } from '../shared/ops.js';
 import { nameOf } from './words.js';
 import { parseAll, touched } from './parse.js';
 import { suggest } from './suggest.js';
+import { showVideos } from './video.js';
 
 const MODEL_KEY = 'manifest.model';
 const LABELS = ['Fast', 'Balanced', 'Best'];
@@ -54,17 +55,20 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   root.append(dock);
 
   /* ---- The answer line ---- */
-  const shown = { text: '', tone: 'info', buttons: [], job: null, moved: new Map(), gone: new Set() };
+  const shown = { text: '', tone: 'info', buttons: [], job: null, last: null, of: [], moved: new Map(), gone: new Set() };
   /** With `changes`, it takes back those. Without, the newest one on the board, whoever made it. */
-  const UNDO = (...changes) => ['Undo', 'undo-2', () => (changes.length ? takeBack(changes) : press('undo'))]; const REDO = () => ['Redo', 'redo-2', () => press('redo')];
-  function show(text, { tone = 'info', buttons = [], job = null } = {}) {
-    Object.assign(shown, { text: sentence(text), tone, buttons, job, moved: new Map(), gone: new Set() }); draw();
+  const UNDO = (...changes) => ['Undo', 'undo-2', () => (changes.length ? takeBack(changes) : press('undo')), changes]; const REDO = () => ['Redo', 'redo-2', () => press('redo')];
+  function show(text, { tone = 'info', buttons = [], job = null, of = [] } = {}) {
+    // `of`: the changes these words are about, those behind the buttons included.
+    Object.assign(shown, { text: sentence(text), tone, buttons, job, last: null, of: [...of, ...buttons.flatMap((b) => b[3] || [])], moved: new Map(), gone: new Set() }); draw();
   }
   /** Somebody else's change moved numbers that are in the line, or in what is being typed. The words stay, and what became of those numbers is said after them. */
   function since() {
     const said = new Set(`${shown.text} ${input.value}`.match(/\d+/g)?.map(Number)); const moved = [...shown.moved.values()].filter(([from, to]) => from !== to && said.has(from)); const gone = [...shown.gone].filter((n) => said.has(n));
     return [gone.length && `${gone.join(' and ')} ${gone.length > 1 ? 'were' : 'was'} removed.`, sayMoved(moved)].filter(Boolean).join(' ');
   }
+  // "Cleared everything. Undo brings them back." is no longer true once another page did that.
+  client.on('step', ({ verb, of, say }) => { if (shown.of.some((c) => c.rev === of)) show(say, { of: [{ rev: of }], buttons: verb === 'undo' ? [UNDO(), REDO()] : [UNDO()] }); });
   function draw() {
     const jobs = client.jobs.filter(running); const own = jobs.find((j) => j.id === shown.job);
     const news = own ? '' : since(); const text = own ? sentence(own.say) || (own.state === 'drawing' ? 'Claude is drawing' : 'Claude is thinking about it') : news && shown.text ? `${ended(shown.text)} ${news}` : news || shown.text;
@@ -74,7 +78,11 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     time.hidden = !jobs.length;
     const rows = [...shown.buttons, ...(jobs.length ? [[jobs.length > 1 ? 'Stop all' : 'Stop', 'x', () => press('stop')]] : [])];
     const key = rows.map((r) => r[0]).join('|');
-    if (actions.dataset.key !== key) { actions.dataset.key = key; actions.replaceChildren(); for (const [label, glyph] of rows) actions.append(button('cmd-action', label, glyph)); }
+    if (actions.dataset.key !== key) {
+      const held = actions.contains(document.activeElement) && document.activeElement.textContent; // the button just pressed keeps the keyboard
+      actions.dataset.key = key; actions.replaceChildren(...rows.map(([label, glyph]) => button('cmd-action', label, glyph)));
+      if (held) { const next = [...actions.children].find((b) => b.textContent === held) || actions.firstElementChild; if (next) next.focus({ preventScroll: true }); else refocus(); }
+    }
     [...actions.children].forEach((el, i) => { el.onclick = rows[i][2]; });
     tick();
   }
@@ -86,29 +94,36 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     time.textContent = jobs.length > 1 ? `${jobs.length} drawings, ${since}` : jobs[0].id === shown.job ? since : `Drawing, ${since}`;
     if (!clock) clock = setInterval(tick, 1000);
   }
-  /** What another part of the page wants said. A change made a moment ago can be taken back from here. */
-  function status(text, tone = 'info') {
-    const mine = tone !== 'problem' && performance.now() - changedAt < 400 && client.last;
-    show(text, { tone, buttons: /^Undid/.test(text) ? [UNDO(), REDO()] : /^Redid/.test(text) ? [UNDO()] : mine ? [UNDO(mine)] : [] });
+  /** What another part of the page wants said. The change it names, or one made a moment ago, can be taken back from here. */
+  function status(text, tone = 'info', change = null) {
+    const mine = change || (tone !== 'problem' && performance.now() - changedAt < 400 && client.last);
+    show(text, { tone, buttons: mine ? [UNDO(mine)] : [] });
   }
 
   /* ---- Carrying out a command ---- */
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, viewport: board.viewport() });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, viewport: board.viewport(), video: board.video, busy: client.jobs.some(running) });
 
   async function step(which, times) {
-    let result = null; let n = 0;
-    for (; n < times; n += 1) { const next = await client[which](); if (!next.ok) { result ||= next; break; } result = next; }
+    let result = null; let n = 0; const of = [];
+    for (; n < times; n += 1) { const next = await client[which](); if (!next.ok) { result ||= next; break; } result = next; of.push({ rev: next.of }); }
     recent = [];
-    return { say: n > 1 ? `${which === 'undo' ? 'Undid' : 'Redid'} ${n} changes` : result.say, buttons: !n ? [] : which === 'undo' ? [UNDO(), REDO()] : [UNDO()] };
+    return { of, say: n > 1 ? `${which === 'undo' ? 'Undid' : 'Redid'} ${n} changes` : result.say, buttons: !n ? [] : which === 'undo' ? [UNDO(), REDO()] : [UNDO()] };
   }
   async function takeBack(changes) {
     const taken = [];
     try { for (const change of [...changes].reverse()) taken.push(await client.undo(change)); } catch (error) { show(`That did not work: ${error.message}`, { tone: 'problem' }); return; }
     recent = []; const good = taken.filter((r) => r.ok);
-    show(good.length > 1 ? `Undid ${good.length} changes` : (good[0] || taken[0]).say, { buttons: good.length ? [UNDO(), REDO()] : [] });
+    show(good.length > 1 ? `Undid ${good.length} changes` : (good[0] || taken[0]).say, { of: good.map((r) => ({ rev: r.of })), buttons: good.length ? [UNDO(), REDO()] : [] });
+    return good.map((r) => r.rev);
+  }
+  /** What was said turned out to mean something else: takes back what it did, and does this in its place. "It" goes on meaning the same. */
+  async function instead(changes, text, options) {
+    const about = recent; const seen = new Set(); const off = client.on('board', ({ rev }) => seen.add(rev)); const back = changes.length ? await takeBack(changes) || [] : [];
+    for (let i = 0; i < 40 && back.some((rev) => !seen.has(rev)); i += 1) await new Promise((ok) => setTimeout(ok, 25)); // the numbers are right again once the news of it is there
+    off(); recent = about.filter((id) => client.board.items[id]); return run(text, options);
   }
   const VIEW = {
     undo: ({ times }) => step('undo', times), redo: ({ times }) => step('redo', times),
@@ -148,7 +163,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     async ready({ name, added, near, ...more }) {
       // Beside the card it is about, or in the middle of the view.
       const v = board.viewport(); const card = near && boundsOf(client.board, [near]); const spot = card ? { x: card.x + card.w + 360, y: card.y + 360 } : { x: v.x + v.w / 2, y: v.y + v.h / 2 };
-      const { applied, rev } = await client.addReady(name, spot, more); const { id, n } = applied[0].item;
+      const { applied, rev } = await client.addReady(name, spot, { ...more, said: history.at(-1) }); const { id, n } = applied[0].item;
       for (let i = 0; i < 40 && !client.board.items[id]; i += 1) await new Promise((ok) => setTimeout(ok, 50)); // it comes back with the next change
       recent = [id]; if (client.board.items[id]) board.reveal([id]);
       return { say: `${added}. It is number ${n}.`, buttons: [UNDO({ rev })] };
@@ -171,6 +186,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       } catch (error) { if (/^Manifest may not look/.test(error.message)) openPanel('apps'); return { say: sentence(error.message), tone: 'problem' }; }
     },
     say: () => null,
+    video: showVideos({ client, board, show, UNDO, panel: openPanel, about: (id) => { recent = [id]; } }),
   };
   let goOn = null; // stops waiting for the person to allow something
 
@@ -184,27 +200,27 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     }
     const steps = parseAll(words, context());
     if (steps[0].kind === 'ai') { if (fromBar) refocus(); return ask(steps[0]); }
-    const said = []; const changes = []; let tone = 'info'; let buttons = []; let focus = true;
+    const said = []; const changes = []; const of = []; let tone = 'info'; let buttons = []; let focus = true;
     for (const part of steps) {
       let done = null;
       try {
         if (part.kind === 'problem') { said.push(part.say); if (part.tone !== 'info') { tone = 'problem'; if (words) buttons = [['Edit', 'pencil', () => prefill(words)]]; } continue; }
         if (part.kind === 'ops') {
-          if (client.dispatch(part.ops, part.label).length) changes.push(client.last);
+          if (client.dispatch(part.ops, part.label, words).length) changes.push(client.last);
           buttons = changes.length ? [UNDO(...changes)] : [];
           if (part.scene) scene = part.scene;
           if (part.fit) board.fit(); else if (part.reveal?.length) board.reveal(part.reveal);
         } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
-        if (done?.tone) tone = done.tone;
+        if (done?.tone) tone = done.tone; if (done?.of) of.push(...done.of);
         if (done?.focus === false) focus = false;
         said.push(done?.say || part.say);
       } catch (error) { said.push(`That did not work: ${error.message}`); tone = 'problem'; break; }
     }
     const say = said.length > 1 ? said.filter(Boolean).map(ended).join(' ') : said[0] || '';
-    show(say, { tone, buttons });
+    show(say, { tone, buttons, of });
     if (fromBar && focus) refocus();
-    return { ok: tone !== 'problem', say };
+    return { ok: tone !== 'problem', say, changes: buttons.flatMap((b) => b[3] || []) };
   }
   const press = (text) => run(text, { keep: true });
 
@@ -212,7 +228,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const asked = new Map(); // job id to { request, camera } for what this page asked for
   const watching = new Set();
   async function ask(part, again) {
-    if (client.ai && client.ai.available === false) { const text = `Drawing is off: ${sentence(client.ai.reason || 'Claude Code was not found')}. Commands such as "${example()}" still work.`; show(text, { tone: 'problem' }); return { ok: false, say: text }; }
+    if (client.ai && client.ai.available === false) { const text = `Drawing is off: ${ended(client.ai.reason || 'Claude Code was not found')} Commands such as "tidy up" still work.`; show(text, { tone: 'problem' }); return { ok: false, say: text }; }
     const { x, y, w, h } = board.viewport();
     // Trying again later: what was 4 then may be 3 now.
     if (again) for (const [id, n] of again.plates) { const now = client.board.items[id]?.n; if (now && now !== n) again = { ...again, prompt: again.prompt.replace(new RegExp(`(?<![\\w.])${n}(?![\\w%])`), `\u0000${now}`) }; }
@@ -224,20 +240,23 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera() });
       const latest = client.jobs.find((j) => j.id === job.id); watching.add(job.id);
       if (running(latest)) show('', { job: job.id }); else finish(latest);
-      return { ok: true, say: line.textContent };
+      return { ok: true, say: line.textContent, job: job.id };
     } catch (error) {
       const text = client.online ? `Claude could not start: ${error.message}` : 'The board is offline, so nothing was drawn.';
       show(text, { tone: 'problem', buttons: [['Try again', 'refresh-cw', () => ask(null, { ...request, plates })]] }); return { ok: false, say: text };
     }
   }
-  function finish(job) {
+  function finish(job) { tellEnd(job); shown.last = job.id; }
+  function tellEnd(job) {
     watching.delete(job.id);
     const mine = asked.get(job.id); asked.delete(job.id);
     const made = (job.items || []).filter((id) => client.board.items[id]); const plates = made.map((id) => client.board.items[id]).filter((i) => i.n);
-    if (job.state === 'failed') { show(job.error || 'Claude could not draw that', { tone: 'problem', buttons: mine ? [['Try again', 'refresh-cw', () => ask(null, mine.request)]] : [] }); return; }
-    const buttons = job.items?.length ? [UNDO()] : [];
+    // Also when it only took things off, or stopped half way: whatever it changed can be taken back.
+    const buttons = job.items?.length || job.changed ? [UNDO(...(job.rev ? [{ rev: job.rev }] : []))] : [];
+    if (job.state === 'failed') { show(job.error || 'Claude could not draw that', { tone: 'problem', buttons: [...buttons, ...(mine ? [['Try again', 'refresh-cw', () => ask(null, mine.request)]] : [])] }); return; }
     if (job.state === 'cancelled') { show(job.say || 'Stopped', { buttons }); return; }
     if (made.length) recent = made;
+    const film = made.map((id) => client.board.items[id]).filter((i) => i.type === 'video'); if (mine && film.length === 1 && film[0].video.ask?.play) board.video.play(film[0].id);
     const where = plates.length === 1 ? `It is number ${plates[0].n}.` : plates.length > 1 && plates.length <= 5 ? `They are ${nameOf(plates.map((i) => i.id), client.board)}.` : plates.length ? `${plates.length} items were drawn or changed.` : '';
     const words = sentence(job.say); 
     // "Drawing the chart" was true while it ran. Once it is done, only what follows is still news.
@@ -247,7 +266,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     show(made.length || !about ? ['Done.', where, about].filter(Boolean).join(' ') : job.say, { buttons });
   }
   client.on('jobs', (job) => {
-    if (job && running(job)) { watching.add(job.id); if (!shown.job && !asked.has(job.id) && !shown.text) show('', { job: job.id }); }
+    if (job && running(job)) { watching.add(job.id); if (!shown.job && (shown.last === job.id || (!asked.has(job.id) && !shown.text))) show('', { job: job.id }); } // the board repairs what it had called done
     // The last items of a drawing can arrive just after the word that it is done.
     if (job && !running(job) && watching.has(job.id)) { setTimeout(() => { if (watching.has(job.id)) finish(job); }, 60); return; }
     if (!job) for (const j of client.jobs) if (running(j)) { watching.add(j.id); if (!shown.text) show('', { job: j.id }); }
@@ -292,13 +311,13 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   dock.addEventListener('focusout', (event) => { if (!dock.contains(event.relatedTarget)) suggesting(false); });
 
   /* ---- The input ---- */
-  const history = []; let at = 0; let draft = ''; let quiet = false;
+  const history = []; let at = 0; let draft = ''; let quiet = false; let typed = false;
   let ahead = null; // "Change 3: ", put there by the board itself, and the item it means
   /** An example with numbers that are there. */
   const example = () => { const n = numbered(client.board).length; return n > 4 ? 'connect 3 to 5' : n > 1 ? 'connect 1 to 2' : n ? 'zoom to 1' : 'add a note saying ship on Friday'; };
   const hint = () => { input.placeholder = `For example: ${example()}`; };
   function size() { input.style.height = 'auto'; const one = parseFloat(getComputedStyle(input).lineHeight) || 20; input.style.height = `${Math.min(input.scrollHeight, one * LINES)}px`; bar.toggleAttribute('data-tall', input.scrollHeight > one * 1.5); }
-  function fill(text) { input.value = text; size(); }
+  function fill(text) { input.value = text; typed = false; size(); }
   function refocus() { quiet = true; input.focus({ preventScroll: true }); quiet = false; }
   /** `about` is the item the words start with, so that its number can be kept right while the rest is typed. */
   function prefill(text, about = null) { ahead = about && { id: about, text }; fill(text); input.focus({ preventScroll: true }); input.setSelectionRange(text.length, text.length); suggesting(false); }
@@ -309,12 +328,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   }
   input.addEventListener('focus', () => { if (!quiet) suggesting(true); });
   field.addEventListener('click', () => { if (document.activeElement === input) suggesting(true); });
-  input.addEventListener('input', () => { at = history.length; size(); suggesting(true); });
+  input.addEventListener('input', () => { at = history.length; typed = true; size(); suggesting(true); });
   input.addEventListener('keydown', (event) => {
     event.stopPropagation(); // Letters typed here are never board shortcuts.
     if (event.isComposing) return;
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submit(); return; }
     if (event.key === 'Escape') { suggesting(false); return; }
+    // Right after a command the caret is still here, and Command+Z means the board: there is no typing to take back.
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z' && !typed && !input.value) { event.preventDefault(); press(event.shiftKey ? 'redo' : 'undo'); return; }
     if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || input.selectionStart !== input.selectionEnd) return;
     const caret = input.selectionStart; const recalled = at < history.length && input.value === history[at];
     if (event.key === 'ArrowUp' && (caret === 0 || (recalled && caret === input.value.length))) { event.preventDefault(); recall(-1); }
@@ -325,7 +346,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
 
   const refresh = () => { drawAbout(); hint(); if (!sheet.hidden) suggesting(true); };
   board.on('selection', refresh);
-  client.on('board', ({ origin }) => { if (origin === client.origin) changedAt = performance.now(); keepAhead(); refresh(); });
+  client.on('board', ({ origin, rev }) => { const own = origin === client.origin; if (own) changedAt = performance.now(); keepAhead(own ? client.last : rev && { rev }); refresh(); });
   client.on('numbers', ({ moved, gone, own }) => {
     keepAhead(); refresh(); if (own) return;
     for (const { id, from, to } of moved) shown.moved.set(id, [shown.moved.get(id)?.[0] ?? from, to]);
@@ -333,13 +354,15 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     draw();
   });
   client.on('reset', () => { drawModels(); keepAhead(); refresh(); draw(); });
-  /** "Change 3: make it blue" goes on meaning the same drawing when 3 becomes 2. Without that drawing the words stay, but no longer point at another one. */
-  function keepAhead() {
-    if (!ahead || !input.value.startsWith(ahead.text)) { ahead = null; return; }
-    const { n } = client.board.items[ahead.id] || {}; const text = n ? ahead.text.replace(/\d+/, n) : ''; if (text === ahead.text) return;
-    const rest = input.value.slice(ahead.text.length); const [from, to] = [input.selectionStart, input.selectionEnd].map((i) => Math.max(0, i + text.length - ahead.text.length));
+  /** "Change 3: make it blue" goes on meaning the same drawing when 3 becomes 2. Without that drawing the words stay, but no longer point at another one until it is back. */
+  function keepAhead(change) {
+    if (!ahead || !(ahead.rest ? input.value === ahead.rest : input.value.startsWith(ahead.text))) { ahead = null; return; }
+    const { n } = client.board.items[ahead.id] || {}; const was = ahead.rest ? '' : ahead.text; const text = n ? ahead.text.replace(/\d+/, n) : ''; if (text === was) return;
+    const rest = input.value.slice(was.length); const [from, to] = [input.selectionStart, input.selectionEnd].map((i) => Math.max(0, i + text.length - was.length));
     fill(text + rest); if (document.activeElement === input) input.setSelectionRange(from, to);
-    if (n) ahead.text = text; else { ahead = null; show('The drawing you were changing was removed. Undo brings it back', { buttons: [UNDO()] }); }
+    if (n) { ahead = { id: ahead.id, text }; return; }
+    if (rest) ahead.rest = rest; else ahead = null;
+    show(`The drawing you were changing was removed.${change ? ' Undo brings it back' : ''}`, { buttons: change ? [UNDO(change)] : [] });
   }
   new ResizeObserver(() => size()).observe(field);
   drawModels(); drawAbout(); hint(); draw(); size();
@@ -348,8 +371,9 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   async function steps(sessionId, card) {
     if (card) { run(`show what ${card.n} did`); return; }
     const title = `What ${client.session(sessionId)?.title || 'this session'} did`;
-    try { show((await VIEW.ready({ name: 'session-steps', of: sessionId, title, added: 'Added what it did' })).say, { buttons: [UNDO()] }); } catch (error) { show(`That did not work: ${error.message}`, { tone: 'problem' }); }
+    try { const { say, buttons } = await VIEW.ready({ name: 'session-steps', of: sessionId, title, added: 'Added what it did' }); show(say, { buttons }); } catch (error) { show(`That did not work: ${error.message}`, { tone: 'problem' }); }
   }
 
-  return { focus() { input.focus({ preventScroll: true }); }, run, status, prefill, steps };
+  // `read`: what the board makes of some words, without doing it.
+  return { focus() { input.focus({ preventScroll: true }); }, run, status, prefill, steps, show, takeBack, instead, read: (text) => parseAll(text, context()), clear() { fill(''); } };
 }

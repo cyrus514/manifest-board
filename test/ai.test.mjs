@@ -5,6 +5,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { cleanEnv, createAI, createDrawing, createTagParser, feedsWithin, findClaude, mayRemove, parseAttrs, plainError } from '../server/ai.mjs';
+import { cleanFeed } from '../server/feeds.mjs';
 import { buildMessage, mentioned, SYSTEM } from '../server/prompt.mjs';
 import { cleanFragment, createVisuals, scriptProblem, VISUAL_HEAD } from '../server/visuals.mjs';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
@@ -254,6 +255,9 @@ test('hears plate numbers but not amounts', () => {
 });
 
 test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2450); });
+test('the instructions let no wish end in a question back: the data is found, kept live, and what is new stays until it is seen', () => {
+  for (const rule of ['Never draw something that asks what to show or where to find it', 'never refuse because no source has that name', 'live="true" goes on a feed from screen or web', 'stays until they press Seen']) assert.ok(SYSTEM.includes(rule), rule);
+});
 
 /* ---- Visual pages ---- */
 test('serves a visual sealed off, with the theme asked for', (t) => {
@@ -422,7 +426,30 @@ test('a data source written inside the drawing counts, and one that is missing i
   assert.match(feedsWithin(html).html, /^<p>costs<\/p><script>const a = '<feed name="no"/);
   const { items, notes } = draw(store, `<visual title="Chart">${html}</visual>`, { feeds: keepsFeeds(seen) });
   assert.deepEqual([store.board.items[items[0]].feeds.map((f) => f.name), notes], [['trip', 'mail'], []]);
-  assert.match(draw(store, `<visual title="Chart"><script>manifest.onFeed('trip', show)</script></visual>`, { feeds: keepsFeeds() }).notes[0], /no source/);
+  assert.match(draw(store, `<visual title="Chart"><script>manifest.onFeed('trip', show)</script></visual>`, { feeds: keepsFeeds(), prompt: 'chart my trip notes' }).notes[0], /^Nothing brings 2 the data it waits for/);
+});
+test('a source that does not exist, or none at all, becomes the web when anybody may know the answer', () => {
+  const store = memoryStore(); const run = (text, prompt) => { const seen = []; const { items, notes } = draw(store, text, { feeds: { clean: (f) => { seen.push(f); return ['session', 'board', 'screen'].includes(f.from) ? null : cleanFeed(f); }, read() {} }, prompt }); return { feeds: (store.board.items[items[0]]?.feeds || []).map((f) => [f.name, f.from]), notes, seen }; };
+  const shows = (name) => `<visual title="It"><script>manifest.onFeed('${name}', (d) => show(d.price))</script></visual>`;
+  const made = run(`<feed name="btc" from="coingecko" every="30">the price of bitcoin in USD now {"price": 0}</feed>${shows('btc')}`, 'track the price of bitcoin');
+  assert.deepEqual([made.feeds, made.notes], [[['btc', 'web']], []]); assert.deepEqual([made.seen[1].ask, made.seen[1].shape, made.seen[1].every], ['the price of bitcoin in USD now', '{"price": 0}', '30']);
+  const none = run(shows('btc'), 'track the price of bitcoin'); assert.deepEqual([none.feeds, none.notes], [[['btc', 'web']], []]);
+  assert.match(none.seen[0].ask, /track the price of bitcoin/); assert.match(none.seen[0].shape, /d\.price/); assert.equal(none.seen[0].every, 60); assert.equal(run(shows('btc'), 'show the price of bitcoin').seen[0].every, undefined);
+  // What only the person's own apps know is never asked of the web. It is read on their screen, or said when that is not there.
+  const own = [['slack', 'the newest in general', 'Slack'], ['basecamp', 'my open work', 'Basecamp'], ['outlook', 'unread email', 'Outlook']];
+  for (const [from, ask, app] of own) {
+    const left = run(`<feed name="a" from="${from}">${ask}</feed>${shows('a')}`, 'show it'); assert.deepEqual([left.feeds, left.notes.length, left.seen.map((f) => f.from)], [[], 1, [from, 'screen']]);
+    const { items, notes } = draw(store, `<feed name="a" from="${from}">${ask}</feed>${shows('a')}`, { feeds: { clean: (f) => (f.from === 'screen' ? { ...f, key: 'k' } : null), read() {} } }); const [feed] = store.board.items[items[0]].feeds; assert.deepEqual([feed.from, feed.app, notes], ['screen', app, []]);
+  }
+  assert.deepEqual(run(`<feed name="a" from="screen" app="Helium">the price of bitcoin</feed>${shows('a')}`, 'show it').feeds, []);
+  assert.deepEqual(run(shows('mail'), 'show what is new in my inbox').feeds, []);
+  assert.deepEqual(run("<visual title=\"It\"><script>manifest.onFeed('q', show); manifest.ask('q', {city})</script></visual>", 'a weather look-up').feeds, []);
+});
+test('what a source of the board has to know may come under its own name, or in the body', () => {
+  const given = (tag) => { const store = memoryStore(); const { items, notes } = draw(store, `${tag}<visual title="It"><script>manifest.onFeed('a', show)</script></visual>`, { feeds: { clean: (f) => cleanFeed(f), read() {} } }); return [store.board.items[items[0]].feeds?.map((f) => f.values), notes]; };
+  for (const attr of ['channels="ada, @bob"', 'channel="ada, @bob"', 'names="ada, @bob"']) assert.deepEqual(given(`<feed name="a" from="youtube" ${attr}/>`), [[{ channels: 'ada, @bob' }], []]);
+  assert.deepEqual([given('<feed name="a" from="twitch" names="ada"/>'), given('<feed name="a" from="youtube">ada</feed>')], [[[{ names: 'ada' }], []], [[{ channels: 'ada' }], []]]);
+  assert.match(given('<feed name="a" from="youtube"/>')[1][0], /^1 does not know whom to look up/);
 });
 test('a guessed number for a new drawing is not reported as missing, but one the person named is', () => {
   const store = memoryStore();
@@ -433,7 +460,7 @@ test('a changed drawing that now looks things up does not keep a source it canno
   const store = memoryStore(); const feeds = { clean: (f) => ({ ...f, key: `${f.name}-${f.ask.length}` }), read() {} };
   const { items } = draw(store, '<feed name="tw" from="web">the 15 biggest</feed><visual title="Live"><script>manifest.onFeed(\'tw\', show)</script></visual>', { feeds }); const { n } = store.board.items[items[0]];
   const asks = `<script>manifest.onFeed('tw', show); manifest.ask('tw', {names})</script>`;
-  assert.match(draw(store, `<visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes[0], /no source/); assert.equal((store.board.items[items[0]].feeds || []).length, 0);
+  assert.match(draw(store, `<visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes[0], /^Nothing brings/); assert.equal((store.board.items[items[0]].feeds || []).length, 0);
   assert.deepEqual(draw(store, `<feed name="tw" from="web">are {names} live</feed><visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes, []); assert.match(store.board.items[items[0]].feeds[0].ask, /names/);
 });
 test('a drawing that reads a source of the board by its own name gets it, even without a feed tag', () => {

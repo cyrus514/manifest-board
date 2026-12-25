@@ -60,10 +60,27 @@
   const feeds = {}; // name -> { state, data, at, error, app }
   const feedReaders = new Map(); // name -> Map of reader to the time of the data it last saw
   const seen = (name) => { const f = feeds[name]; return Boolean(f && f.data !== undefined && f.data !== null); };
+  /** Most drawings write their list anew for every update, and a live one can get one every second. Whoever scrolls, tabs or types in it stays where they were. */
+  function inPlace(write) {
+    const body = document.body; if (!body) { write(); return; }
+    const pathOf = (el) => { const path = []; for (; el && el !== body && el.parentElement; el = el.parentElement) path.unshift([...el.parentElement.children].indexOf(el)); return path; };
+    const at = (path) => path.reduce((el, i) => el && el.children[i], body);
+    const typing = (el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    const sign = (el) => [el.tagName, el.id, el.getAttribute('aria-label'), el.placeholder, typing(el) ? '' : el.textContent].join('|');
+    const moved = [...body.querySelectorAll('*')].filter((el) => el.scrollTop || el.scrollLeft).map((el) => [el, pathOf(el), el.scrollTop, el.scrollLeft]);
+    const had = document.activeElement; const held = had && had !== body && body.contains(had) ? { path: pathOf(had), sign: sign(had), value: had.value, from: had.selectionStart, to: had.selectionEnd } : null;
+    write();
+    for (const [old, path, top, left] of moved) { const el = old.isConnected ? old : at(path); if (el) { el.scrollTop = top; el.scrollLeft = left; } }
+    if (!held || had.isConnected) return;
+    // It may be on another line now, and what is on its old line may be something else.
+    const el = [at(held.path), ...body.querySelectorAll(had.tagName)].find((other) => other && sign(other) === held.sign); if (!el) return;
+    if (typing(el) && el.type !== 'file') el.value = held.value;
+    el.focus({ preventScroll: true }); if (typeof held.from === 'number') el.setSelectionRange(held.from, held.to);
+  }
   function tellFeed(name) {
     if (!seen(name)) return;
     const { data: value, at } = feeds[name];
-    for (const [fn, last] of feedReaders.get(name) || []) if (last !== at) { feedReaders.get(name).set(fn, at); guarded(fn)(value, { at }); }
+    for (const [fn, last] of feedReaders.get(name) || []) if (last !== at) { feedReaders.get(name).set(fn, at); inPlace(() => guarded(fn)(value, { at })); }
     setTimeout(measure, 200); // how much there is to show is only known now
   }
   function receiveFeeds(next) {
@@ -137,7 +154,7 @@
     const show = () => {
       if (!names.length || names.some(seen) || names.some((n) => feeds[n] && (feeds[n].state === 'blank' || feeds[n].asked))) { if (cover) { cover.remove(); cover = null; } if (grumble) { grumble = false; note(''); } return; }
       const failed = names.map((n) => feeds[n]).find((f) => f && f.state === 'failed'); const loading = names.map((n) => feeds[n]).find((f) => f && f.state === 'loading'); const sourceless = page && names.some((n) => !feeds[n]);
-      const why = failed ? `${failed.error}${/[.!?]$/.test(failed.error) ? '' : '.'} Press Refresh to try again.` : 'This drawing asks for data it has no source for. Choose Change and say what it should show.';
+      const why = failed ? `${failed.error}${/[.!?]$/.test(failed.error) ? '' : '.'} Press Refresh to try again.` : 'Nothing brings this drawing its data yet. Choose Change and say which app or site has it.';
       // A drawing people use stays usable when one thing in it could not be read. It says so at the foot.
       if (!loading && (failed || sourceless) && (keepers.size || document.querySelector('input, textarea, select, button'))) { if (cover) { cover.remove(); cover = null; } grumble = true; note(why); return; }
       if (!cover) { cover = document.createElement('p'); cover.className = 'manifest-wait'; cover.setAttribute('role', 'status'); document.body.append(cover); }
@@ -556,14 +573,15 @@
   });
 
   /* ---- A drawing taller than its frame asks the page for more room, and gives back what it does not need; the page may ignore it ---- */
-  let asked = 0;
+  let asked = 0; let told = false;
+  const bare = () => !cover && !shown && !document.body.innerText.trim() && !document.querySelector('svg *, canvas, img, input, button, select, textarea');
   const measure = () => {
     const hidden = Math.max(0, ...[...document.querySelectorAll('.manifest-scroll, .manifest-span-body, .manifest-steps')].map((el) => el.scrollHeight - el.clientHeight));
     const list = document.querySelector('.manifest-steps'); const spare = list && !hidden ? Math.max(0, list.parentElement.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom) : 0;
     const tall = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight); const need = Math.min(2200, Math.ceil(tall > innerHeight ? tall : innerHeight + hidden - spare));
     if (Math.abs(need - innerHeight) > 8 && Math.abs(need - asked) > 8) { asked = need; post({ type: 'manifest:size', h: need }); }
   };
-  addEventListener('load', () => { setTimeout(measure, 300); setTimeout(measure, 1500); });
+  addEventListener('load', () => { setTimeout(measure, 300); setTimeout(measure, 1500); setTimeout(() => { if (page && data && !told && bare()) { told = true; post({ type: 'manifest:error', message: 'it shows nothing', blank: true }); } }, 2500); });
   addEventListener('message', (event) => { if (event.source === parent && event.data?.type === 'manifest:data' && event.data.feeds) setTimeout(measure, 400); });
 
   post({ type: 'manifest:ready' });

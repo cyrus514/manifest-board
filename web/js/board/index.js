@@ -1,5 +1,6 @@
 // The board: puts the camera, the items, the pointer and the keys together and gives app.js one small surface.
-import { findSpace, isDrawn, lowestFreeNumber, newId, sayClosedUp } from '../shared/ops.js';
+import { icon } from '../shared/icons.js';
+import { canBeLive, findSpace, isDrawn, isNumbered, lowestFreeNumber, newId, sayClosedUp } from '../shared/ops.js';
 import { createCamera } from './camera.js';
 import { createConnect } from './connect.js';
 import { createEditor } from './editor.js';
@@ -9,6 +10,7 @@ import { createItems, draw, kindOf, make } from './items.js';
 import { createJobs } from './jobs.js';
 import { createKeys } from './keys.js';
 import { createOverlay } from './overlay.js';
+import { createVideos } from './video.js';
 import { createVisuals } from './visuals.js';
 
 const TOOLS = ['select', 'hand', 'note', 'text', 'box', 'ellipse', 'diamond', 'arrow', 'pen', 'frame'];
@@ -16,10 +18,10 @@ const COLOR_WORD = { ink: 'black', cobalt: 'blue', red: 'red', green: 'green', a
 
 /**
  * root: an empty positioned element. renderers: { session, agent }, each { mount(el, item), update(el, item), unmount?(el) }.
- * onOpen(item): a session or agent card was opened (from a visual: { type, sessionId } only). onStatus(text): one visible line.
- * onChange(item): "Change" was pressed on a visual, so the command bar can start "Change 7: ".
+ * onOpen(item): a session or agent card was opened (from a visual: { type, sessionId } only). onStatus(text, tone, change): one visible line, with Undo for that change.
+ * onChange(item): "Change" was pressed on a visual, so the command bar can start "Change 7: ". onUndo(): the way back on an empty board.
  */
-export function createBoard({ root, client, renderers = {}, onOpen, onStatus, onChange }) {
+export function createBoard({ root, client, renderers = {}, onOpen, onStatus, onChange, onUndo }) {
   root.classList.add('is-board');
   root.dataset.tool = 'select';
   const grid = draw('svg', 'board-grid'); grid.setAttribute('aria-hidden', 'true');
@@ -28,7 +30,8 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
   const stage = make('div', 'board-stage'); stage.tabIndex = -1;
   const before = make('span', 'board-edge'); before.tabIndex = -1; const after = make('span', 'board-edge'); after.tabIndex = -1;
   const layer = make('div', 'board-layer'); const overlay = make('div', 'board-overlay');
-  const message = make('p', 'board-message'); message.setAttribute('role', 'status');
+  const message = make('div', 'board-message'); const words = make('p'); words.setAttribute('role', 'status');
+  const wayBack = make('button', 'btn board-back'); wayBack.type = 'button'; wayBack.innerHTML = icon('undo-2'); wayBack.append(make('span')); wayBack.addEventListener('click', () => { stage.focus({ preventScroll: true }); onUndo?.(); }); message.append(words, wayBack);
   const live = make('p', 'visually-hidden'); live.setAttribute('aria-live', 'polite');
   stage.append(before, layer, after, overlay);
   root.append(grid, message, stage, live);
@@ -39,15 +42,16 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
   const ctx = {
     root, stage, layer, over: overlay, before, after, client, renderers, onOpen, onChange,
     drafts: new Map(), previews: new Map(), selection: new Set(), tool: 'select', ink: { mark: 'ink', note: 'amber' },
-    say: (text) => onStatus?.(text),
+    say: (text, change) => onStatus?.(text, 'info', change),
     changed: () => ctx.overlay.update(),
     select, announce, setTool, named, next: (text) => `${text} ${lowestFreeNumber(client.board)}`,
     commit, addDrafts, dropDrafts, saveDrafts, repaint, gather, cloneItems,
-    duplicate, removeSelected, bringForward, recolor, resizeText, activate, reveal, focusItem, message: showMessage,
+    duplicate, remove, removeSelected, keepChecking, bringForward, recolor, resizeText, activate, reveal, focusItem, message: showMessage,
   };
   let culledAt = 0; let started = false; let settled = false; let roving = null;
 
   ctx.visuals = createVisuals(ctx);
+  ctx.videos = createVideos(ctx);
   ctx.items = createItems(ctx);
   const { items } = ctx;
   ctx.camera = createCamera({
@@ -78,19 +82,23 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
   /* ---- Changing the board: one call, one undo step ---- */
   function commit(ops, label, { quiet = false } = {}) {
     ctx.keys.flush();
-    try { const applied = client.dispatch(ops, label); if (!quiet) ctx.say(label); return applied; } catch (error) { ctx.say(`That did not work: ${error.message}`); refresh(); return null; }
+    // A drag takes seconds, and meanwhile another page can remove one of the things in hand. The others still move.
+    const able = ops.filter((o) => !['update', 'order'].includes(o.op) || client.board.items[o.id]); if (!able.length) { ctx.say('That was removed meanwhile, so there is nothing to change'); return null; }
+    try { const applied = client.dispatch(able, label); if (!quiet && applied.length) ctx.say(label); return applied; } catch (error) { ctx.say(`That did not work: ${error.message}`); refresh(); return null; }
   }
 
   /* Drafts are drawn on the board like any item but are saved only when they are finished. */
   let draftLabel = null;
   function addDrafts(list, label) {
-    const used = new Set([...Object.values(client.board.items), ...ctx.drafts.values()].map((it) => it.n));
-    for (const it of list) {
-      if (it.type !== 'arrow' && it.type !== 'ink' && !it.n) { let n = 1; while (used.has(n)) n += 1; it.n = n; used.add(n); }
-      ctx.drafts.set(it.id, it);
-    }
-    draftLabel = label;
+    for (const it of list) ctx.drafts.set(it.id, it);
+    numberDrafts(); draftLabel = label;
     repaint(list.map((it) => it.id)); items.stack(); showMessage();
+  }
+  /** A draft shows the number it will get, which is another one when something comes or goes meanwhile. Returns the ids that changed. */
+  function numberDrafts() {
+    let n = lowestFreeNumber(client.board); const changed = [];
+    for (const it of ctx.drafts.values()) if (isNumbered(it.type)) { if (it.n !== n) { it.n = n; changed.push(it.id); } n += 1; }
+    return changed;
   }
   function dropDrafts() {
     const ids = [...ctx.drafts.keys()]; ctx.drafts.clear();
@@ -104,7 +112,8 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     for (const it of list) ctx.previews.delete(it.id);
     ctx.drafts.clear();
     const done = commit(list.map((item) => ({ op: 'add', item })), label);
-    if (!done) for (const it of list) if (!client.board.items[it.id]) items.drop(it.id);
+    for (const it of list) if (!client.board.items[it.id]) items.drop(it.id);
+    if (done && !done.length) ctx.say('What it should join is gone, so there is no arrow');
     return done;
   }
 
@@ -139,11 +148,20 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     const n = made.length === 1 && client.board.items[fresh[0]]?.n; ctx.say(n ? `${label}. The copy is ${n}` : label);
     return fresh;
   }
-  function removeSelected(verb = 'Removed') {
+  function removeSelected(verb) {
     const ids = [...ctx.selection].filter((id) => client.board.items[id]); if (!ids.length) { ctx.say('Select something to remove first'); return; }
-    const label = named(verb, ids); const now = sayClosedUp(client.board, ids);
-    if (commit([{ op: 'remove', ids }], label, { quiet: true })) ctx.say(`${label}. ${now && `${now} `}Undo brings ${ids.length > 1 ? 'them' : 'it'} back`);
-    stage.focus({ preventScroll: true });
+    remove(ids, verb); stage.focus({ preventScroll: true });
+  }
+  /** Says what went, and which numbers closed up behind it. */
+  function remove(ids, verb = 'Removed') {
+    const label = named(verb, ids, true); const now = sayClosedUp(client.board, ids);
+    if (commit([{ op: 'remove', ids }], label, { quiet: true })) ctx.say(`${label}. ${now && `${now} `}Undo brings ${ids.length > 1 ? 'them' : 'it'} back.`);
+  }
+  /** A live drawing keeps looking at its app or page until it is stopped. What it shows stays. */
+  function keepChecking(id, on) {
+    const it = client.board.items[id]; if (!it?.feeds) return;
+    const feeds = it.feeds.map((f) => ({ ...f, live: on && canBeLive(f) }));
+    if (commit([{ op: 'update', id, patch: { feeds } }], named(on ? 'Started checking' : 'Stopped checking', id), { quiet: true })) ctx.say(on ? `${it.n} now checks by itself while the board is open` : `${it.n} no longer checks by itself. Refresh still works`);
   }
   function bringForward() {
     const ids = client.board.order.filter((id) => ctx.selection.has(id)); if (!ids.length) return;
@@ -202,6 +220,7 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     const it = items.saved(id); if (!it) return;
     if (it.type === 'session' || it.type === 'agent') onOpen?.(it);
     else if (it.type === 'visual') ctx.visuals.use(id);
+    else if (it.type === 'video') ctx.videos.activate(id);
     else if (!editText(id)) ctx.say('There are no words to edit on this one');
   }
   function editText(id) {
@@ -243,22 +262,36 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
   function showMessage() {
     const empty = !client.board.order.some((id) => isDrawn(client.board.items[id].type)) && !ctx.drafts.size && !ctx.jobs?.count;
     message.hidden = client.ready && !empty;
-    const words = client.ready ? 'Nothing here yet. Your Claude sessions appear on their own. Say or type what you want to see.' : trouble ? 'The board did not load. Check that Manifest is still running, then reload this page.' : 'Loading the board';
-    if (message.textContent !== words) message.textContent = words;
+    // Empty because it was cleared is good news, and nothing is lost. "Nothing here yet" would be wrong then.
+    const back = client.ready && client.back; const text = back ? 'The board is clear.\nSay or type what you want to see.' : client.ready ? `${client.board.rev ? 'The board is empty. New' : 'Nothing here yet. Your'} Claude sessions appear on their own. Say or type what you want to see.` : trouble ? 'The board did not load. Check that Manifest is still running, then reload this page.' : 'Loading the board';
+    if (words.textContent !== text) words.textContent = text;
+    wayBack.hidden = !back; if (back) wayBack.lastChild.textContent = back > 1 ? `Bring ${back} items back` : 'Bring the last item back';
   }
+  client.on('history', showMessage);
+  window.addEventListener('pagehide', () => { ctx.editor.finish(); }); // or a reload would lose the words being written
 
   /* ---- Keeping up with the data ---- */
   function refresh() {
-    const { board } = client;
+    const { board } = client; numberDrafts();
+    if (ctx.editor.id && !items.saved(ctx.editor.id)) rescue(ctx.editor.finish());
     for (const id of [...items.views.keys()]) if (!board.items[id] && !ctx.drafts.has(id)) items.drop(id);
-    for (const id of board.order) items.paint(id);
+    for (const id of [...board.order, ...ctx.drafts.keys()]) items.paint(id);
     catchUp([...items.views.keys()]);
+  }
+  /** What was being written on is gone, by another page or by Claude. The words typed so far are not lost with it: they get an item of their own. */
+  function rescue(lost, change) {
+    if (!lost) return;
+    setTimeout(() => {
+      const { item, text } = lost; const kind = kindOf(item); const gone = `The ${kind} you were writing on was removed`;
+      if (!text) { ctx.say(change ? `${gone}. Undo brings it back` : gone, change); return; }
+      const id = newId(); if (commit([{ op: 'add', item: { ...item, id, n: undefined, text, createdAt: Date.now() } }], `Kept your words in a new ${kind}`, { quiet: true })) { select([id], true); ctx.say(`${gone}. Your words are in a new one, ${client.board.items[id].n}`); }
+    }, 0);
   }
   function catchUp(ids) {
     const gone = [...ctx.selection].filter((id) => !items.views.has(id));
     items.stack(); const grown = items.measure(); items.reroute([...ids, ...grown]); items.cull(camera.viewport()); roveFirst(); showMessage();
     if (gone.length) { for (const id of gone) ctx.selection.delete(id); emit('selection', [...ctx.selection]); }
-    ctx.overlay.update();
+    ctx.gestures.checkArrow(); ctx.editor.relabel(); ctx.overlay.update();
   }
 
   client.on('reset', () => {
@@ -269,17 +302,18 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     const seen = last && { x: -last.x / last.z, y: -last.y / last.z, w: camera.size.w / last.z, h: camera.size.h / last.z };
     if (last && (!box || touches(seen, box))) { settled = true; camera.jump(last); } else { fit(null, true); settled = false; }
   });
-  client.on('board', ({ ops, origin }) => {
+  client.on('board', ({ ops, origin, rev }) => {
     const touched = new Set(); const arrived = []; const removed = [];
     for (const op of ops) {
       if (op.op === 'add') { touched.add(op.item.id); if (origin !== client.origin) arrived.push(op.item.id); }
       else if (op.op === 'update') touched.add(op.id);
-      else if (op.op === 'number') Object.keys(op.of).forEach((id) => touched.add(id));
+      else if (op.op === 'number') for (const id of [...Object.keys(op.of), ...items.arrowsOf(Object.keys(op.of))]) touched.add(id); // an arrow is called after the numbers it joins
       else if (op.op === 'remove') removed.push(...op.ids);
     }
-    if (ctx.editor.id && removed.includes(ctx.editor.id) && !client.board.items[ctx.editor.id]) ctx.editor.finish();
+    if (ctx.editor.id && removed.includes(ctx.editor.id) && !client.board.items[ctx.editor.id]) rescue(ctx.editor.finish(), rev && { rev });
     for (const id of removed) if (!client.board.items[id]) items.drop(id);
-    for (const id of touched) if (client.board.items[id]) items.paint(id);
+    for (const id of numberDrafts()) touched.add(id);
+    for (const id of touched) if (items.saved(id)) items.paint(id);
     for (const id of arrived) items.views.get(id)?.el.classList.add('is-new');
     catchUp([...touched]);
     if (arrived.length && !settled && !contains(camera.clear(), bounds())) { fit(); settled = false; }
@@ -299,6 +333,6 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     viewport: camera.viewport,
     on(name, fn) { if (!listeners[name]) throw new Error(`The board has no event called ${name}`); listeners[name].add(fn); return () => listeners[name].delete(fn); },
     refresh(type) { for (const view of items.views.values()) if (!type || view.type === type) items.paint(view.id); catchUp([]); },
-    duplicate, removeSelected: () => removeSelected(), editText,
+    duplicate, removeSelected: () => removeSelected(), editText, video: ctx.videos,
   };
 }

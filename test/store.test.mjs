@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createStore } from '../server/store.mjs';
@@ -88,6 +88,11 @@ test('a scene is saved and undone like anything else, but takes no number and no
   assert.deepEqual(findSpace(s.board, 100, 100, { x: 600, y: 600 }), { x: 560, y: 560 });
   s.undo();
   assert.equal(scenesOf(s.board).length, 0);
+});
+
+test('a disk that is full does not stop the board: it says so and saves as soon as it can', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] }); const d = dir(); const s = createStore({ dataDir: d }); const said = []; s.on('unsaved', (say) => said.push(say)); const quiet = console.error; console.error = () => {}; t.after(() => { console.error = quiet; });
+  mkdirSync(join(d, 'board.json.tmp')); s.commit([note('a')]); t.mock.timers.tick(500); assert.match(said[0], /could not be saved/); rmdirSync(join(d, 'board.json.tmp')); t.mock.timers.tick(10_000); assert.ok(JSON.parse(readFileSync(join(d, 'board.json'), 'utf8')).items.a); assert.equal(said.length, 1);
 });
 
 test('findSpace never overlaps what is there', () => {

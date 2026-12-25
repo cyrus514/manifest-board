@@ -43,7 +43,7 @@ test('tells a change to the board from something to draw, through slips and loos
       'more charts about my usage', 'what needs me', 'turn 3 into a table', 'color theory wheel', 'move semantics in Rust explained', 'make a checklist to clear my desk', 'zoom out'],
   };
   for (const [want, all] of Object.entries(heard)) for (const text of all) assert.equal(String(wishOf(text)), want, text);
-  for (const text of ['remvoe 3', 'claer the notes', 'hide 4', 'i only want the usage on here', 'disconnect ada from vahid', "I don't need 4 anymore"]) assert.ok(mayRemove(text), text);
+  for (const text of ['remvoe 3', 'claer the notes', 'hide 4', 'i only want the usage on here', 'disconnect ada from rosa', "I don't need 4 anymore"]) assert.ok(mayRemove(text), text);
   for (const text of ['remote work stats', 'chart my usage', 'add a note about memory']) assert.ok(!mayRemove(text), text);
 });
 
@@ -151,7 +151,7 @@ function artist(t, store) {
 
 test('a request that waited means the numbers its person saw', async (t) => {
   const store = boardOf(t, [note('A'), note('B'), note('C'), note('D')]);
-  const claude = fakeClaude(t, `if (input.includes('slow')) await wait(400); else { fs.writeFileSync(process.argv[1] + '.seen', input); say('<say>Turned 3 green.</say><edit item="3" color="green"/>'); }`);
+  const claude = fakeClaude(t, `if (/<request>\\s*slow/.test(input)) await wait(400); else { fs.writeFileSync(process.argv[1] + '.seen', input); say('<say>Turned 3 green.</say><edit item="3" color="green"/>'); }`);
   const { ai, ended } = artist(t, store); for (let i = 0; i < 3; i += 1) ai.start({ prompt: `slow ${i}` });
   const { id } = ai.start({ prompt: 'colour the third one, 3, green' });
   store.commit([{ op: 'remove', ids: [at(store, 'A').id] }]); store.commit([{ op: 'add', item: note('New') }]);

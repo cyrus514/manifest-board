@@ -1,6 +1,6 @@
 # Manifest
 
-A whiteboard for Mac that tracks your Claude Code sessions, shows what they did step by step, reads your other apps, and draws what you ask for: charts, tables and small apps you can use on the board. You can type to it, or talk to it with Skydive.
+A whiteboard for Mac that tracks your Claude Code sessions, shows what they did step by step, reads your other apps, and draws what you ask for: charts, tables and small apps you can use on the board. You can type to it, or press Talk and say what you want.
 
 ## Open it
 
@@ -12,7 +12,17 @@ You can also use the board in a browser: double-click **Start Manifest.command**
 
 It needs Node.js 22 or newer, and the `claude` command signed in. Without `claude`, everything works except drawing and reading most apps.
 
-## Talk to it with Skydive
+## Talk to it
+
+Press **Talk** next to the command bar and say what you want, or hold the **right Option** key while you talk. Your words appear as you say them, and the board acts when you pause. It keeps listening until you press **Stop** or say "stop listening".
+
+- The first time, macOS asks for the microphone and for speech recognition. After an update it asks again.
+- Your Mac turns the sound into words by itself. Nothing you say is sent away unless you choose that.
+- "No, I meant 4" and "never mind" take back or change the last thing. If a word was heard wrong, press **Correct** and type it.
+- The microphone is off when the board is hidden, covered or not in front. A video on the board is silent while it listens.
+- Talking needs the Manifest app. In a browser, type instead.
+
+## Or with Skydive
 
 Press **Skydive** on the board, copy the instructions, and paste them into Skydive's Custom instructions (ChatGPT app, Settings, Skydive). Then press Control+Space and talk.
 
@@ -37,7 +47,10 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | See data from an app | show my calendar for this week; show my unread email from today |
 | Read it again | refresh 7; refresh everything |
 | See who is live | who's live on Twitch; is ada live on Twitch |
+| Keep an eye on something | keep an eye on my orders on Amazon; tell me when a new video is out; make 3 live; stop checking 2 |
 | Get something out of any app or signed-in site | go to Usage in T3 Code and show every plan; list my last orders from Amazon in Helium; chart who writes most in my Discord |
+| Watch a video on the board | get me a video about fixing a bike chain; play the newest video from (a channel); play the video I have open in my browser; paste a link |
+| Control it | pause; skip 30 seconds; louder; mute; next one |
 | Fill the Twitch list from your browser | show my pinned streamers on Twitch |
 | See which apps it can read | show my apps |
 | Add and join things | add a note next to 3 saying call Sam; connect 3 to 5 |
@@ -78,19 +91,28 @@ Say what you want and name the app. The board reads it and draws it. It only rea
 | Apps connected to Claude, such as Gmail, Notion and Spotify | by Claude, with that app's reading tools only | a little of your Claude plan |
 | Any app on this Mac, and sites you are signed in to in your browser | by going to the right page and reading it, once you allow it (below) | a little of your Claude plan |
 
-Press **Apps** on the board to see what is connected. To add an app, connect it at https://claude.ai/settings/connectors and press Check again. Drawings that Claude reads for are read once, and again when you refresh. To keep one up to date, say how often: "show my calendar for today, every 30 minutes".
+Press **Apps** on the board to see what is connected. To add an app, connect it at https://claude.ai/settings/connectors and press Check again. Drawings that Claude reads for are read once, and again when you refresh. For an app connected to Claude, say how often to read it again: "show my calendar for today, every 30 minutes". Apps on this Mac and web pages can be live (below).
 
 ### Going into your apps
 
-The board can go into any app on your Mac, and into your browser with the sign-ins you already have there. Say what you want and where it is: "go to Usage in T3 Code and show every plan". It opens the app if it is closed, presses its way to the page, searches or scrolls if it has to, reads, and goes back when the app has a Back button. You allow this once: press **Apps**, then **Turn on**. macOS asks you, and you switch on **Manifest Reader** in System Settings, Privacy & Security, Accessibility.
+The board can go into any app on your Mac, and into your browser with the sign-ins you already have there. Say what you want and where it is: "go to Usage in T3 Code and show every plan". It opens the app if it is closed, presses its way to the page, searches or scrolls if it has to, reads, and goes back to where the app was when it can. You allow this once: press **Apps**, then **Turn on**. macOS asks you, and you switch on **Manifest Reader** in System Settings, Privacy & Security, Accessibility.
 
 - It works in the background. The mouse does not move and no keys are pressed. A small label shows what it is doing. Only when a covered window does not draw itself does it come to the front for a moment.
 - It is made to look things up. It presses only things that lead somewhere, and refuses names such as Send, Reply, Buy, Pay, Delete, Save, Follow, Join, Approve or Sign out, links to another website, tick boxes and switches. It types only in search boxes. This works on English names, and it never presses a button that has no name.
 - Opening a chat or an email can mark it as read, as when you open it yourself.
-- It does this when you ask or press Refresh, never on a timer or when the board opens. It never presses anything in System Settings or a terminal.
+- It does this when you ask, when you press Refresh, and for drawings that are live (below). It never presses anything in System Settings or a terminal.
 - Password boxes, password managers, Keychain and private windows are never read. Keys and long card numbers are taken out before anything is sent.
 - The words it finds go to Claude, on your plan, once for every page it looks at. It remembers the way, so the next time takes one. Your browser's cookies, saved passwords and files are not touched.
 - To stop: press **Turn off**, or switch Manifest Reader off in System Settings.
+
+### Live drawings
+
+Say "live", "keep an eye on", "track" or "tell me when", and the drawing keeps checking by itself while the board is open. Claude finds the page and learns how to read it once. After that the board checks it without Claude: an app about every second, a public web page about every half minute.
+
+- The drawing says **Live**, when it last looked, or why it is not looking. Press **Stop** on it, or say "stop checking 2".
+- An app stays on the page that is being followed. If you go somewhere else in it, the drawing says so, and the board goes back after that app has not been in front for a minute. Two live drawings on different pages of one app take turns.
+- When a page changes so much that the board cannot read it any more, Claude looks again, a few times an hour at most, and at most 120 times a day for the whole board. That uses a little of your Claude plan.
+- Some sites ask programs not to check their pages. The board respects that and says so. Ask for the page in your browser instead.
 
 macOS ties the permission to one exact build of Manifest Reader. Most updates of the board leave it as it is. After one that changes it, press **Ask again** once. While it is allowed, another program on this Mac could also start Manifest Reader. The label would show then too, so turn it off in System Settings if you ever see it without asking.
 

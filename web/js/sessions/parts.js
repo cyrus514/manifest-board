@@ -6,7 +6,7 @@ import { STATES, activityAt, ago, count, duration, money, nowOf, number, plural,
 export function stateStrip(states = STATES) {
   const word = h('span', { class: 'state-word' });
   const when = h('span', { class: 'state-when' });
-  const node = h('p', { class: 'state-strip' }, h('span', { class: 'state-mark' }), word, when);
+  const node = h('p', { class: 'state-strip' }, h('span', { class: 'state-mark' }), word, ' ', when);
   return { node, set(state, whenText = '') { attr(node, 'data-state', state); put(word, states[state] || state); put(when, whenText); show(when, Boolean(whenText)); } };
 }
 

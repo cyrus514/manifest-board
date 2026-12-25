@@ -3,7 +3,7 @@
 import { DEFAULT_SIZE, newId } from '../shared/ops.js';
 import { connectedPlace } from './geometry.js';
 import { icon } from '../shared/icons.js';
-import { make } from './items.js';
+import { kindOf, make } from './items.js';
 
 const CONNECTS = new Set(['shape', 'note', 'text', 'visual', 'image', 'session']);
 const SIDES = { up: 'top', right: 'right', down: 'bottom', left: 'left' };
@@ -43,7 +43,7 @@ export function createConnect(ctx) {
     }
     const next = { ...like, id: newId(), by: 'you', createdAt: Date.now(), text: '', x: Math.round(place.x), y: Math.round(place.y) };
     const arrow = { id: newId(), type: 'arrow', from: { id }, to: { id: next.id }, color: it.type === 'shape' || it.type === 'text' ? it.color || 'ink' : 'ink', by: 'you', createdAt: Date.now() };
-    ctx.addDrafts([next, arrow], (list) => `Added ${list[0].type === 'shape' ? { rect: 'box', ellipse: 'ellipse', diamond: 'diamond' }[list[0].shape] : list[0].type} ${list[0].n}, connected from ${it.n}`);
+    ctx.addDrafts([next, arrow], (list) => { const from = items.saved(id)?.n; return `Added ${kindOf(list[0])} ${list[0].n}${from ? `, connected from ${from}` : ''}`; });
     ctx.select([next.id], true); ctx.reveal([next.id], { quiet: true });
     ctx.editor.start(next.id, { hold: direction === 'left' ? 'right' : direction === 'right' ? 'left' : 'middle' });
     return true;

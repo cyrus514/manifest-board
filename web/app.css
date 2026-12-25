@@ -42,12 +42,14 @@ body { font-size: var(--text-sm); line-height: 1.45; font-variant-numeric: tabul
 
 .zoom { position: absolute; left: var(--edge-gap); bottom: var(--edge-gap); display: grid; width: 52px; padding: var(--space-2xs); gap: var(--space-3xs); border-radius: 26px; z-index: var(--z-sticky); }
 .zoom button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 22px; background: transparent; color: var(--color-ink); font-size: var(--text-xs); font-weight: 600; cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
+.zoom button[aria-disabled="true"] { color: var(--color-muted); background: transparent; cursor: default; } .zoom button[aria-disabled="true"] .icon { opacity: 0.5; }
 .zoom hr { width: 24px; height: 1px; margin: 2px auto; border: 0; background: var(--edge); }
 .glass :focus-visible { outline-offset: -2px; }
 
 .command { position: absolute; bottom: var(--edge-gap); left: 84px; right: 84px; display: flex; justify-content: center; pointer-events: none; z-index: var(--z-sticky); }
 .command > * { pointer-events: auto; }
 .stage.has-panel .command { right: calc(var(--panel-w) + var(--edge-gap) * 2); }
+.stage.has-panel .board-message { right: calc(var(--panel-w) + var(--edge-gap)); }
 
 .panel { position: absolute; top: calc(var(--edge-gap) * 1.75 + var(--top-h)); right: var(--edge-gap); bottom: var(--edge-gap); width: var(--panel-w); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--edge-strong) transparent; z-index: var(--z-sticky-nav); }
 .panel.glass { position: absolute; }

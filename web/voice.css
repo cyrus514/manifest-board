@@ -1,0 +1,37 @@
+/* Talking to the board: the Talk button, the words in the bar, and the line around the window while the microphone is on. */
+.voice-talk { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2xs); min-width: 92px; height: 40px; padding: 0 var(--space-md) 0 var(--space-sm); border: 0; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-ink); font-weight: 600; cursor: pointer; transition: background-color var(--dur-micro) var(--ease-out); }
+.voice-talk:hover { background: color-mix(in oklab, var(--color-accent-soft) 88%, var(--color-ink)); }
+.voice-talk[aria-pressed="true"] { background: var(--color-accent); color: var(--color-accent-ink); }
+.voice-talk[aria-pressed="true"]:focus-visible { outline-color: var(--color-accent-ink); }
+
+/* Four bars that follow the voice. */
+.voice-mark { display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 20px; height: 20px; }
+.voice-mark i { display: none; width: 3px; height: 18px; border-radius: 2px; background: currentColor; transform: scaleY(calc(0.22 + var(--level, 0) * var(--share))); transition: transform 110ms linear; }
+.voice-mark i:nth-of-type(1) { --share: 0.4; } .voice-mark i:nth-of-type(2) { --share: 0.78; } .voice-mark i:nth-of-type(3) { --share: 0.6; } .voice-mark i:nth-of-type(4) { --share: 0.3; }
+@media (prefers-reduced-motion: no-preference) { [aria-pressed="true"] > .voice-mark .icon { display: none; } [aria-pressed="true"] > .voice-mark i { display: block; } }
+
+/* The words take the place of the box to type in, which stays there for the keyboard. */
+.voice-state, .voice-words { display: none; }
+.cmd-field[data-voice] { position: relative; }
+.cmd-field[data-voice] .cmd-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.cmd-field[data-voice] .cmd-input { position: absolute; inset: 0; height: 100% !important; opacity: 0; }
+.cmd-field[data-voice] .voice-state { display: block; font-size: var(--text-xs); line-height: 16px; font-weight: 500; color: var(--color-ink-2); }
+.cmd-bar[data-listening] .voice-state { color: var(--color-ink); font-weight: 600; }
+.cmd-field[data-voice] .voice-words { display: block; max-height: 66px; overflow: hidden; color: var(--color-ink); font-size: var(--text-md); line-height: 22px; overflow-wrap: anywhere; }
+.voice-words[data-kind="live"] { font-weight: 500; }
+.voice-words[data-kind="hint"] { color: var(--color-muted); }
+.voice-fix { flex: none; }
+/* "Do it" ends the sentence at once. Without one there is nothing for it to do. */
+.cmd-bar[data-listening] .cmd-field[data-voice] ~ .cmd-go { display: none; } .cmd-bar[data-live] .cmd-field[data-voice] ~ .cmd-go { display: inline-flex; }
+.cmd-bar[data-listening] .cmd-models, .cmd-bar:has(.voice-fix:not([hidden])) .cmd-models { display: none; }
+
+.voice-next { display: flex; align-items: center; gap: var(--space-sm); max-width: 100%; min-height: 48px; padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) 20px; border-radius: 24px; }
+.voice-next > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* On every side of the window, so it is seen wherever they look, also when a panel covers the bar. */
+.voice-edge { display: none; position: absolute; inset: 0; border: 4px solid var(--color-accent); border-radius: 10px; z-index: var(--z-toast); pointer-events: none; }
+.voice-edge[data-listening] { display: block; }
+
+@container (max-width: 600px) { .voice-talk { order: 1; } .cmd-go { order: 3; margin-left: auto; } .cmd-models { order: 2; } .voice-fix { order: 2; } }
+/* In a narrow window the buttons go under the words, or these would stand one below the other. */
+@container (max-width: 600px) { .cmd-answer[data-tone="problem"] { flex-wrap: wrap; } .cmd-answer[data-tone="problem"] .cmd-line { flex-basis: 100%; max-height: none; } }

@@ -23,9 +23,8 @@ const TIME = new RegExp(`^(?:${SHOW} )?(?:what (?:(?:has|was) )?(?:happened|got 
 const timeOf = (text) => { const t = String(text || '').trim().toLowerCase(); return !t ? null : t === 'today' || t === 'yesterday' ? t : 'week'; };
 const TITLE = { today: 'What got done today', yesterday: 'What got done yesterday', week: 'What got done in the last 7 days' };
 
-function show(of, title, ctx, near = null) {
+function show(of, title, ctx, near = null, about = title.replace(/^W/, 'w')) {
   const old = seen(ctx.board).find((i) => i.type === 'visual' && i.by === 'board' && i.feeds?.some((f) => f.from === 'session' && !f.ask && f.of === of));
-  const about = title.replace(/^W/, 'w');
   if (old) return view('refresh', { ids: [old.id], show: true }, `Number ${old.n} shows ${about}`);
   return view('ready', { name: 'session-steps', of, title, near, added: `Added ${about}` }, `Added ${about}`);
 }
@@ -41,7 +40,9 @@ function steps(cmd, ctx) {
     const cards = found.ids.map((id) => ctx.board.items[id]);
     if (!cards.length || !cards.every((i) => i.type === 'session')) return null;
     if (cards.length > 8) return null;
-    return show([...new Set(cards.map((i) => i.sessionId))].join(','), `What ${cards.length > 1 ? 'sessions' : 'session'} ${listed(cards.map((i) => i.n))} did`, ctx, cards[0].id);
+    // The title stays when numbers close up, so it goes by name.
+    const ids = [...new Set(cards.map((i) => i.sessionId))]; const name = ctx.sessions.find((s) => s.id === ids[0])?.title;
+    return show(ids.join(','), ids.length > 1 ? `What ${ids.length} sessions did` : name ? `What ${name.length > 60 ? `${name.slice(0, 59)}…` : name} did` : 'What the session did', ctx, cards[0].id, `what ${cards.length > 1 ? 'sessions' : 'session'} ${listed(cards.map((i) => i.n))} did`);
   }
   return null;
 }
@@ -83,7 +84,7 @@ const MEND = new Map(DOUBLED.map((w) => [collapse(w), w]).filter(([bad, good]) =
 // A slip of the finger in the words that change the board: "clear evrything", "delte 3", "conect". Real words that look like them stay.
 const SPELLED = 'everything except delete remove connect disconnect duplicate rename refresh select arrange organize between beside bigger smaller number usage whiteboard background together another column resize align swap group'.split(' ');
 const REAL = new Set('excepts expect accept accepts deleted deletes removed removes remover remote connects connected renamed renames refreshed selects selected arranged arranges organized organizes organizer beside besides numbers numbered bigger biggest smaller usages duplicated duplicates whiteboards backgrounds columns columnist resized resizes aligned aligns malign groups grouped grope croup swamp swaps'.split(' '));
-const SLIPS = { claer: 'clear', cler: 'clear', clera: 'clear', celar: 'clear', clar: 'clear', clearr: 'clear', evything: 'everything', evrthing: 'everything', everyhting: 'everything', everthing: 'everything', eveyrthing: 'everything', evreything: 'everything', bord: 'board', baord: 'board', borad: 'board', unod: 'undo', udno: 'undo', zoon: 'zoom', moev: 'move', delet: 'delete', delte: 'delete', remov: 'remove', nxt: 'next', nex: 'next', neext: 'next', tidey: 'tidy', backround: 'background', colum: 'column', colums: 'columns', togther: 'together', togeather: 'together', eachother: 'each other', udo: 'undo', redoo: 'redo', reame: 'rename', mov: 'move', moove: 'move', mve: 'move', mak: 'make', mke: 'make', swich: 'switch', swith: 'switch', themselfs: 'themselves' };
+const SLIPS = { teh: 'the', hte: 'the', adn: 'and', nad: 'and', tdy: 'tidy', undoo: 'undo', otu: 'out', rezise: 'resize', rezize: 'resize', darkmode: 'dark mode', lightmode: 'light mode', nightmode: 'night mode', lineup: 'line up', scooch: 'scoot', claer: 'clear', cler: 'clear', clera: 'clear', celar: 'clear', clar: 'clear', clearr: 'clear', evything: 'everything', evrthing: 'everything', everyhting: 'everything', everthing: 'everything', eveyrthing: 'everything', evreything: 'everything', bord: 'board', baord: 'board', borad: 'board', unod: 'undo', udno: 'undo', zoon: 'zoom', moev: 'move', delet: 'delete', delte: 'delete', remov: 'remove', nxt: 'next', nex: 'next', neext: 'next', tidey: 'tidy', backround: 'background', colum: 'column', colums: 'columns', togther: 'together', togeather: 'together', eachother: 'each other', udo: 'undo', redoo: 'redo', reame: 'rename', mov: 'move', moove: 'move', mve: 'move', mak: 'make', mke: 'make', swich: 'switch', swith: 'switch', themselfs: 'themselves' };
 // Short words are only read through two letters that changed places: "mvoe", "sawp". One letter off would often be another word.
 const SWAPPED = 'move make undo redo zoom swap copy tidy next show dark find link side size left down group more'.split(' ');
 const turned = (a, b) => a.length === b.length && a !== b && oneOff(a, b) && [...a].sort().join('') === [...b].sort().join('');
@@ -93,5 +94,7 @@ const OWN_WORDS = /\b(?:saying|says?|cal+ed|named|titled|label+ed)\b|:|"/i;
 /** The same sentence with the board's own words spelled out. What a note should say, or a name, is left exactly as it is. */
 export function mend(text) {
   const at = text.search(OWN_WORDS); const head = at < 0 ? text : text.slice(0, at); const tail = at < 0 ? '' : text.slice(at).replace(/^(?:caled|labeled)\b/i, (w) => (/^c/i.test(w) ? 'called' : 'labelled'));
-  return head.replace(/[a-z]+/gi, (w) => { const good = MEND.get(w.toLowerCase()) || spelled(w.toLowerCase()); return good ? (/^[A-Z]/.test(w) ? upper(good) : good) : w; }) + tail;
+  // "Move1 next to 2", "put 1and 2 side by side".
+  const apart = head.replace(/\b(move|put|place|make|zoom|next|to|and|with|connect|select|swap|resize|card|number|under|above|below|beside)(?=\d)/gi, '$1 ').replace(/(\d)(?=(?:and|to|with|next|under|above|below|beside)\b)/gi, '$1 ').replace(/\bzoom o[tu]t?$/i, 'zoom out');
+  return apart.replace(/[a-z]+/gi, (w) => { const good = MEND.get(w.toLowerCase()) || spelled(w.toLowerCase()); return good ? (/^[A-Z]/.test(w) ? upper(good) : good) : w; }) + tail;
 }

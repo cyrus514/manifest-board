@@ -101,7 +101,7 @@ table('remove', [
   ['delete 3, 4 and 5', 'c d e ar'], ['remove 3 to 5', 'c d e ar'], ['remove all arrows', 'ar'], ['delete the red note', 'd'], ['clear the board', 'a b c d e f g h i ar'], ['delete everything', 'a b c d e f g h i ar'], ['clear everything on this board out', 'a b c d e f g h i ar'], ['clear this board', 'a b c d e f g h i ar'], ['clear the drawings', 'c d e f g h ar'],
 ], (text, gone) => { const b = board(); const { items } = ops(text, { selection: ['c'] }).board; assert.deepEqual(b.order.filter((id) => !items[id]).sort(), gone.split(' ').sort()); });
 test('bulk removal says how many and that Undo works, and scenes stay', () => {
-  assert.equal(ops('delete all notes').say, 'Removed 2 notes: 3 and 4. The numbers after it closed up. Undo brings them back.');
+  assert.equal(ops('delete all notes').say, 'Removed 2 notes: 3 and 4. 5 to 9 are now 3 to 7. Undo brings them back.');
   const r = ops('clear the drawings'); assert.match(r.say, /Session cards stay\..* Undo brings them back/); assert.equal(scenesOf(r.board).length, 2);
   assert.match(ops('remove 1').say, /session itself is not affected/);
   assert.equal(run('remove for').kind === 'ops', false); assert.equal(run('delete').kind, 'problem'); assert.equal(run('clear').kind, 'ops');

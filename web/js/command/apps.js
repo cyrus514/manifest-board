@@ -1,5 +1,5 @@
 // The words for data from other apps: the panel of apps, reading a drawing's data again, and the ready-made AI usage. Pure, no DOM.
-import { counted, listed, nameOf, Problem, refs, seen } from './words.js';
+import { appsIn, counted, listed, nameOf, Problem, refs, seen } from './words.js';
 
 const view = (action, args = {}, say = '') => ({ kind: 'view', action, args, say });
 const fed = (item) => item.type === 'visual' && item.feeds?.length > 0;
@@ -24,6 +24,7 @@ function again(cmd, ctx) {
     const found = mine?.length ? { ids: mine.map((i) => i.id) } : refs(what, ctx, { names: 'all', loose: 'all' });
     if (found) items = found.ids.map((id) => ctx.board.items[id]).filter(fed);
     else { const words = what.toLowerCase().replace(/^(?:the|my) /, ''); items = all.filter((i) => `${i.title || ''} ${i.feeds.map((f) => f.from.replace(/-/g, ' ')).join(' ')}`.toLowerCase().includes(words)); if (!items.length && !sure) return null; }
+    if (!items.length && !found && !appsIn(what, ctx.sources).length) return null; // "refresh my resume" is a wish, not a drawing here
     if (!items.length) throw new Problem(found ? `${nameOf(found.ids, ctx.board)} ${found.ids.length === 1 ? 'does not read' : 'do not read'} from another app, so there is nothing to refresh` : `Nothing on the board shows data from "${what}"`, 'info');
   }
   const ids = items.map((i) => i.id);
@@ -50,11 +51,13 @@ function usage(cmd, ctx) {
 const ASK = "(?:(?:show|tell|give|get|check|see|track|find(?: out)?|let me know|make|add|put up|open)(?: me)?(?: (?:a|the|my))?(?: (?:list|table|board) (?:of|with))? )?";
 const PEOPLE = "(?:(?:of )?(?:my |the )?(?:favou?rite |pinned |followed )?(?:streamers?|channels?|people|streams?)(?: (?:i (?:follow|have pinned|like|pinned)|that|who))*)";
 const WHO = new RegExp(`^${ASK}(?:(?:who(?:'?s| is| are)?|which|what)(?: ${PEOPLE})?(?: (?:is|are))?(?: currently| now)? (?:live|streaming|online)|live (?:streams?|streamers?|channels?)|${PEOPLE}(?: (?:is|are))? (?:live|streaming|online)|live)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight| at the moment)?$`, 'i');
-const THEM = [/^(?:(?:tell me|check|see|find out|let me know|show me)(?: if| whether)? )?(?:is|are)? ?(.+?) (?:is |are )?(?:live|streaming|online)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight)?$/i, /^(?:track|follow|watch|add) (.+?) (?:on|to|from) (?:my )?twitch(?: list)?$/i];
+// Without "is" or "tell me" the first word may be a wish: "keep live on twitch", "copy live on twitch".
+const THEM = [/^(?=.*\b(?:is|are)\b|tell|check|see|find out|let|show)(?:(?:tell me|check|see|find out|let me know|show me)(?: if| whether)? )?(?:is|are)? ?(.+?) (?:is |are )?(?:live|streaming|online)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight)?$/i, /^(?:track|follow|watch|add) (.+?) (?:on|to|from) (?:my )?twitch(?: list)?$/i];
 /** What is pinned is only in their browser. The Mac app can read it there once they allow it; a board without it opens the list and says how. */
 const PINS = /\b(?:pinned|pins?|follow(?:ing|ed)?|favou?rites?|browser|side ?bar)\b/i;
 function twitch(cmd, ctx) {
-  if (!/\btwitch\b/i.test(cmd)) return null;
+  // A drawing called "Live on Twitch" can be named in a wish to change it.
+  if (!/\btwitch\b/i.test(cmd) || /^(?:remove|delete|clear|erase|hide|close|get rid|take|move|rename)\b/i.test(cmd)) return null;
   const old = seen(ctx.board).find((i) => fed(i) && i.by === 'board' && i.feeds.some((f) => f.from === 'twitch'));
   const pins = PINS.test(cmd) && !/^(?:track|follow|watch|add)\b/i.test(cmd) && /\b(?:live|streaming|online|streamers?|channels?|ones|who(?:m|ever)?|people)\b/i.test(cmd);
   if (pins && ctx.sources?.some((s) => s.id === 'screen')) return view('pins', { said: cmd });

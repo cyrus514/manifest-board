@@ -9,6 +9,8 @@ import { createCommand } from './command/index.js';
 import { renderSkydive } from './command/skydive.js';
 import { renderApps } from './apps.js';
 import { createScenes } from './scenes.js';
+import { createVoice } from './voice.js';
+import { quiet } from './board/video.js';
 
 const $ = (id) => document.getElementById(id);
 const client = createClient();
@@ -17,7 +19,7 @@ const stage = document.querySelector('.stage');
 let open = null; // { name, args } of the panel on screen
 let closePanelContent = null;
 let command = null;
-const status = (text, tone) => command && command.status(text, tone);
+const status = (text, tone, change) => command && command.status(text, tone, change);
 
 /* ---- Theme ---- */
 const systemNight = matchMedia('(prefers-color-scheme: dark)');
@@ -93,9 +95,11 @@ function revealSession(sessionId) {
 const SWARM_MAX = 12;
 /** Lays a session's subagents out in a frame beside its card, joined by one arrow. */
 async function showSwarm(item) {
-  const name = item.n ? `session ${item.n}` : 'that session';
-  let detail;
+  let detail; let name = item.n ? `session ${item.n}` : 'that session';
   try { detail = await client.detail(item.sessionId); } catch (error) { status(`Could not read the subagents: ${error.message}`, 'problem'); return; }
+  // Reading takes a moment. The card can have another number by now, or be gone.
+  item = client.board.items[item.id]; if (!item) { status(`The card of ${name} was removed meanwhile`); return; }
+  name = `session ${item.n}`;
   if (!detail.agents.length) { status(`Nothing to show: ${name} has no subagents`); return; }
   const onBoard = Object.values(client.board.items).filter((i) => i.type === 'agent' && i.sessionId === item.sessionId);
   const seated = new Set(onBoard.map((i) => i.agentId));
@@ -126,9 +130,10 @@ const views = createSessionViews({ client, onOpen: (item) => openSession(item.se
 const board = createBoard({
   root: $('board'), client, renderers: views.renderers, onStatus: status,
   onOpen: (item) => openSession(item.sessionId),
-  onChange: (item) => command.prefill(`Change ${item.n}: `, item.id),
+  onChange: (item) => command.prefill(`Change ${item.n}: `, item.id), onUndo: () => step('undo'),
 });
 command = createCommand({ root: $('command'), client, board, openSession, openPanel, closePanel, onSwarm: showSwarm, setTheme });
+const voice = createVoice({ root: $('command'), client, board, command, onListen: quiet });
 
 /* ---- Tool rail ---- */
 const TOOLS = [
@@ -151,9 +156,8 @@ board.on('tool', markTool);
 markTool();
 
 /* ---- Zoom and undo ---- */
-async function step(which) {
-  try { status((await client[which]()).say); } catch (error) { status(error.message, 'problem'); }
-}
+/** The same as saying it, and what is being typed stays. */
+function step(which) { return command.run(which, { keep: true }); }
 const zoomLabel = document.createElement('span');
 for (const [label, glyph, run] of [
   ['Undo', 'undo-2', () => step('undo')], ['Redo', 'redo-2', () => step('redo')], null,
@@ -163,11 +167,14 @@ for (const [label, glyph, run] of [
   const button = document.createElement('button');
   button.type = 'button';
   button.setAttribute('aria-label', label);
-  button.title = label;
+  button.title = label; button.dataset.step = label.toLowerCase();
   if (typeof glyph === 'string') button.innerHTML = icon(glyph); else button.append(glyph);
   button.addEventListener('click', run);
   $('zoom').append(button);
 }
+/** Greyed when there is nothing to take back or put back. They still answer a press, with words, and keep the focus. */
+const markSteps = () => { for (const which of ['undo', 'redo']) $('zoom').querySelector(`[data-step="${which}"]`).setAttribute('aria-disabled', String(!client.can[which])); };
+client.on('history', markSteps); markSteps();
 $('open-scenes').innerHTML = `${icon('layout-grid')}<span>Scenes</span>`;
 $('open-scenes').setAttribute('aria-label', 'Scenes');
 createScenes({ button: $('open-scenes'), menu: $('scenes'), client, board, onStatus: status });
@@ -180,7 +187,7 @@ $('open-sessions').innerHTML = `${icon('list')}<span>Sessions</span>`;
 $('open-sessions').setAttribute('aria-label', 'Sessions');
 $('open-apps').innerHTML = `${icon('blocks')}<span>Apps</span>`;
 $('open-apps').setAttribute('aria-label', 'Apps the board can read');
-$('open-skydive').innerHTML = `${icon('mic')}<span>Skydive</span>`;
+$('open-skydive').innerHTML = `${icon(voice ? 'laptop' : 'mic')}<span>Skydive</span>`;
 $('open-skydive').setAttribute('aria-label', 'Talk to the board with Skydive');
 $('open-sessions').addEventListener('click', () => togglePanel('sessions'));
 $('open-apps').addEventListener('click', () => togglePanel('apps'));

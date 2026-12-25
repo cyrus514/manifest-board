@@ -1,5 +1,6 @@
 // The session card: a sign with its number, its state, what it is doing now and the figures that matter.
 import { icon } from '../shared/icons.js';
+import { sayClosedUp } from '../shared/ops.js';
 import { attr, button, h, put, shield, show } from './dom.js';
 import { count, isUntitled, model, title } from './format.js';
 import { activityStrip, figures, nowLine, prLinks, stateStrip, whenText } from './parts.js';
@@ -21,9 +22,9 @@ export function createSessionCards({ client, clock, onOpen, onSwarm, onStatus })
     view.swarm = button('Swarm', { iconName: 'bot', className: 'card-button', onClick: () => onSwarm?.(view.item) });
     view.open = button('Open', { iconName: 'eye', className: 'card-button', onClick: () => onOpen?.(view.item) });
     view.remove = button('Remove card', { iconName: 'trash-2', className: 'card-button', onClick: () => {
-      const { n } = view.item;
-      client.dispatch([{ op: 'remove', ids: [view.item.id] }], `Removed card ${n}`);
-      onStatus?.(`Card ${n} removed. Undo brings it back.`);
+      const { id, n } = view.item; const now = sayClosedUp(client.board, [id]);
+      client.dispatch([{ op: 'remove', ids: [id] }], `Removed card ${n}`);
+      onStatus?.(`Removed card ${n}. ${now && `${now} `}Undo brings it back.`);
     } });
     view.live = [
       h('div', { class: 'card-plate' }, h('div', { class: 'card-plate-rows' }, view.now.node, view.figures.node, view.strip.node)),

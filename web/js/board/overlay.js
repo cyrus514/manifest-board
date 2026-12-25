@@ -1,5 +1,5 @@
 // What lies over the items and never scales with them: handles, guides, the marquee and the toolbar.
-import { COLORS } from '../shared/ops.js';
+import { COLORS, canBeLive, isLive } from '../shared/ops.js';
 import { CLEARANCE } from './connect.js';
 import { boxToScreen, placeBar, toScreen, union } from './geometry.js';
 import { draw, make } from './items.js';
@@ -31,7 +31,7 @@ export function createOverlay(ctx) {
 
   /** Recompute what is selected: called when the selection or a selected item changes, not while the camera moves. */
   function update() {
-    const ids = [...ctx.selection].filter((id) => ctx.items.views.has(id));
+    const ids = [...ctx.selection].filter((id) => ctx.items.views.has(id) && ctx.items.saved(id)); // removed by another page a moment ago: its element goes next
     const views = ids.map((id) => ctx.items.views.get(id));
     const only = views.length === 1 ? views[0] : null;
     const it = only && ctx.items.item(only.id);
@@ -87,13 +87,16 @@ export function createOverlay(ctx) {
   }
   function action(iconName, text, run, className = 'bar-action') { const button = labelled(className, iconName, text); button.addEventListener('click', run); return button; }
 
+  const canFollow = (it) => (isLive(it) ? 'stop' : it?.feeds?.some(canBeLive) ? 'start' : null);
+
   function renderBar(views, it, writing) {
     const pen = ctx.tool === 'pen';
     const items = views.map((view) => ctx.items.item(view.id));
     const colored = items.length && items.every((i) => COLORED.has(i.type)) ? (items.every((i) => i.type === 'note') ? 'note' : 'mark') : null;
     const colors = [...new Set(items.map((i) => i.color || (i.type === 'note' ? 'amber' : 'ink')))];
     const far = camera.cam.z < 0.7;
-    const key = pen ? `pen ${ctx.ink.mark}` : !views.length || writing ? '' : JSON.stringify([items.length, items.map((i) => i.type).filter((t, i, all) => all.indexOf(t) === i), colored, colors, it?.size, it?.style, far && it?.type === 'visual', it?.id]);
+    const key = pen ? `pen ${ctx.ink.mark}` : !views.length || writing ? '' : JSON.stringify([items.length, items.map((i) => i.type).filter((t, i, all) => all.indexOf(t) === i), colored, colors, it?.size, it?.style, far && it?.type === 'visual', canFollow(it), it?.id]);
+    if (key && !pen) bar.setAttribute('aria-label', items.length > 1 ? `${items.length} selected items` : ctx.items.nameOf(it));
     if (key === barKey) return;
     barKey = key;
     const held = bar.contains(document.activeElement) ? document.activeElement.textContent : null;
@@ -104,7 +107,6 @@ export function createOverlay(ctx) {
       bar.setAttribute('aria-label', 'Pen'); bar.dataset.pinned = '';
     } else {
       delete bar.dataset.pinned;
-      bar.setAttribute('aria-label', items.length > 1 ? `${items.length} selected items` : ctx.items.nameOf(it));
       if (colored) parts.push(swatches(colored, colors.length === 1 ? colors[0] : null, (color) => ctx.recolor(color)), divider());
       if (it?.type === 'text') {
         const at = TEXT_SIZES.indexOf(it.size || 'm');
@@ -113,6 +115,8 @@ export function createOverlay(ctx) {
         parts.push(smaller, bigger, divider());
       }
       if (it?.type === 'visual' && far) parts.push(action('pencil', 'Change', () => ctx.onChange?.(ctx.items.saved(it.id))), divider());
+      const follow = canFollow(it); // Close by, a live drawing has Stop checking in its own head.
+      if (follow === 'start') parts.push(action('play', 'Keep checking', () => ctx.keepChecking(it.id, true)), divider()); else if (follow && far) parts.push(action('pause', 'Stop checking', () => ctx.keepChecking(it.id, false)), divider());
       parts.push(action('copy', 'Copy', () => ctx.duplicate()), action('bring-to-front', 'Bring forward', () => ctx.bringForward()), action('trash-2', 'Remove', () => ctx.removeSelected()));
     }
     bar.replaceChildren(...parts);

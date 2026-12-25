@@ -11,6 +11,7 @@ import { createSessions } from './sessions.mjs';
 import { cleanEnv, createAI } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
 import { READY } from './ready.mjs';
+import { createVideos } from './video.mjs';
 import { VISUAL_HEAD } from './visuals.mjs';
 import { boxOf, findSpace, DEFAULT_SIZE } from '../web/js/shared/ops.js';
 
@@ -34,11 +35,14 @@ const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsaf
 const store = createStore({ dataDir: DATA });
 const sessions = createSessions({ claudeDir: CLAUDE, cacheDir: join(DATA, 'cache') });
 const streams = new Set();
-const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) res.write(text); };
+const MOST_WAITING = 32 * 1048576; // for a page that stopped listening, such as one that sleeps. It loads the board anew when it wakes up
+const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) if (res.writableLength > MOST_WAITING) res.destroy(); else res.write(text); };
 const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0 });
-const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds });
+const videos = createVideos({ store, feeds });
+const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0 });
 
 store.on('board', (change) => broadcast('board', change));
+store.on('unsaved', (say) => broadcast('unsaved', { say }));
 
 /* ---- Session cards arrive on the board by themselves ---- */
 function seatSessions(list, { rows = false } = {}) {
@@ -80,11 +84,11 @@ async function readJson(req) {
 }
 
 /** Only this Mac's own pages and tools may talk to the board: blocks other websites and DNS rebinding. */
-function guard(req) {
+function guard(req, path) {
   if (!HOSTS.has(req.headers.host)) throw new HttpError(403, 'Open the board at 127.0.0.1 or localhost');
   const { origin } = req.headers;
   if (origin !== undefined && !ORIGINS.has(origin)) throw new HttpError(403, 'Requests from other pages are not allowed');
-  if (req.headers['sec-fetch-site'] === 'cross-site' && req.headers['sec-fetch-mode'] !== 'navigate') throw new HttpError(403, 'Requests from other pages are not allowed');
+  if (req.headers['sec-fetch-site'] === 'cross-site' && (req.headers['sec-fetch-mode'] !== 'navigate' || path !== '/')) throw new HttpError(403, 'Requests from other pages are not allowed');
 }
 
 const sniff = (b) => {
@@ -141,15 +145,15 @@ async function route(req, res) {
   try { path = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'That address is not valid'); }
   // Fonts are public files. Visuals run in a sandbox with no origin of its own, so a font needs this header to load there.
   if (req.method === 'GET' && path.startsWith('/fonts/') && HOSTS.has(req.headers.host)) return sendFile(res, WEB, path.slice(1), { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' });
-  guard(req);
+  guard(req, path);
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
-    streams.add(res); feeds.lookIfOld(); feeds.tend();
+    streams.add(res); feeds.lookIfOld(); feeds.tend(); ai.wake();
     const beat = setInterval(() => res.write(': here\n\n'), 20000);
     req.on('close', () => { clearInterval(beat); streams.delete(res); });
     return undefined;
@@ -162,9 +166,10 @@ async function route(req, res) {
     try { result = store.commit(body.ops, { label: String(body.label || 'Change').slice(0, 120), origin: String(body.origin || 'cli').slice(0, 40) }); } catch (error) { throw new HttpError(400, error.message); }
     if (removed.length) store.dismiss(removed);
     if (added.length) store.undismiss(added);
+    if (body.said) ai.heard({ said: body.said, did: body.label, ops: result.applied });
     return json(res, 200, result);
   }
-  if (key === 'POST /api/undo') { const { rev } = await readJson(req); return json(res, 200, store.undo(Number.isInteger(rev) ? rev : undefined)); }
+  if (key === 'POST /api/undo') { const { rev } = await readJson(req); return json(res, 200, store.undo(Number.isInteger(rev) ? rev : await ai.halt(store.newest))); }
   if (key === 'POST /api/redo') return json(res, 200, store.redo());
   if (key === 'POST /api/ai') {
     const body = await readJson(req);
@@ -194,7 +199,12 @@ async function route(req, res) {
     const id = old?.id || result.applied[0].item.id;
     return json(res, 200, { id, rev: result.rev, n: store.board.items[id].n, names: found.names, pinned: found.pinned, app: found.app, added: !old });
   }
-  if (key === 'POST /api/ready') return json(res, 200, addReady(await readJson(req)));
+  if (key === 'POST /api/ready') { const body = await readJson(req); const result = addReady(body); if (body.said) ai.heard({ said: body.said, ops: result.applied }); return json(res, 200, result); }
+  if (path.startsWith('/video/') || path.startsWith('/api/video')) {
+    const { w, h } = DEFAULT_SIZE.video; const place = (at) => findSpace(store.board, w, h, Number.isFinite(at?.x) && Number.isFinite(at?.y) ? { x: at.x, y: at.y } : undefined);
+    if (await videos.handle(req, res, url, { body: () => readJson(req), place, json })) return undefined;
+  }
+  if (key === 'POST /api/visual-problem') { const { id, visualId, message, blank } = await readJson(req); return json(res, 200, { repairing: ai.report({ id, visualId, message, blank: blank === true }) }); }
   if (key === 'POST /api/visual-height') { const { id, visualId, h } = await readJson(req); return json(res, 200, { h: makeRoom(id, visualId, h) }); }
   let match = path.match(/^\/api\/ai\/([\w-]+)\/cancel$/);
   if (match && req.method === 'POST') return json(res, 200, ai.cancel(match[1]));

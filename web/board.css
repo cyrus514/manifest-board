@@ -9,7 +9,10 @@
 .board-layer.is-moving { will-change: transform; }
 .board-edge { position: absolute; top: 0; left: 0; outline: 0; }
 .board-overlay { position: absolute; inset: 0; z-index: var(--z-raised); pointer-events: none; }
-.board-message { position: absolute; inset: 0 0 var(--space-2xl); display: grid; place-content: center; max-width: 30ch; margin-inline: auto; padding: var(--space-lg); text-align: center; text-wrap: balance; font-family: var(--font-hand); font-size: var(--text-2xl); line-height: 1.35; color: var(--color-muted); pointer-events: none; }
+.board-message { position: absolute; inset: 0 0 var(--space-2xl); z-index: var(--z-base); display: grid; place-content: center; justify-items: center; gap: var(--space-lg); padding: var(--space-lg); text-align: center; color: var(--color-muted); pointer-events: none; }
+.board-message p { max-width: 34ch; white-space: pre-line; font-family: var(--font-hand); font-size: var(--text-2xl); line-height: 1.35; text-wrap: balance; }
+.board-back { min-height: 48px; padding-inline: 20px; background: var(--color-paper-3); box-shadow: var(--shadow-card); font-size: var(--text-md); pointer-events: auto; }
+.board-back:hover { background: var(--color-paper-2); }
 
 /* ---- Marker colours ---- */
 .item { --mark: var(--mark-ink); --fill: var(--color-paper-3); }
@@ -128,15 +131,27 @@
 .visual-button::before { content: ""; position: absolute; inset: 5px 2px; z-index: -1; border-radius: inherit; }
 .visual-fresh { flex: none; padding-inline: var(--space-xs) 0; font-size: var(--text-xs); color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .visual-fresh.is-failed { color: var(--color-error); }
+/* Steady: a mark that pulsed on every live drawing would never let the eye rest. */
+.live-mark { display: none; flex: none; width: 8px; height: 8px; margin-right: 6px; border-radius: var(--radius-pill); background: var(--color-accent); }
+.visual-fresh:is([data-live="on"], [data-live="held"]) { display: flex; align-items: center; flex: 0 1 auto; min-width: 44px; }
+.visual-fresh[data-live="on"] { flex-shrink: 0; color: var(--color-ink); }
+.visual-fresh:is([data-live="on"], [data-live="held"]) .live-mark { display: block; }
+.visual-fresh[data-live="held"] .live-mark { border: 2px solid var(--color-muted); background: transparent; }
+.visual-age { overflow: hidden; text-overflow: ellipsis; }
 .visual-button:disabled { opacity: 0.45; cursor: default; } .visual-button:disabled::before { background: transparent; }
 .visual-head { container: visual-head / inline-size; }
+@container visual-head (max-width: 760px) { .visual-more { display: none; } }
 @container visual-head (max-width: 540px) { .visual-refresh span { display: none; } }
-@container visual-head (max-width: 470px) { .visual-fresh:not(.is-failed) { display: none; } }
+/* The title is what a small card is known by: its buttons keep their icons, and their words move to the hover title. */
+@container visual-head (max-width: 540px) { .visual-lead { display: none; } .visual-age::first-letter { text-transform: uppercase; } }
+@container visual-head (max-width: 470px) { .item--visual .visual-button:has(> svg) { padding-inline: 9px; } .item--visual:not(.is-using) .visual-button > svg + span, .item--visual .visual-button:not(.visual-use) > svg + span { display: none; } .visual-fresh:is([data-live="on"], [data-live="held"]) { padding-right: 2px; } }
+@container visual-head (max-width: 470px) { .visual-fresh:not(.is-failed, [data-live="on"], [data-live="held"]) { display: none; } }
 .visual-button:hover::before { background: var(--glass-hover); }
 .visual-button:focus-visible { outline-offset: -4px; }
 .is-using .visual-use { color: var(--color-accent-ink); font-weight: 600; }
 .is-using .visual-use::before { background: var(--color-accent); }
-[data-far] :is(.visual-button, .visual-fresh) { display: none; }
+[data-far] :is(.visual-button, .visual-age, .visual-fresh:not([data-live="on"], [data-live="held"])) { display: none; }
+[data-far] .visual-fresh { min-width: 0; }
 .visual-stage { position: absolute; inset: 42px 0 0; transform: translateY(calc((var(--grow) - 1) * 42px)) scale(calc((var(--h, 440) - 42 * var(--grow)) / (var(--h, 440) - 42))); transform-origin: 50% 0; }
 .visual-frame { display: block; width: 100%; height: 100%; border: 0; opacity: 0; color-scheme: normal; }
 .visual-stage.is-ready .visual-frame { opacity: 1; }

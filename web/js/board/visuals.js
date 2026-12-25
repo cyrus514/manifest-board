@@ -1,10 +1,12 @@
 // Visuals: small pages Claude drew, each in a sandboxed iframe. This is the only place the board talks to them.
 import { icon } from '../shared/icons.js';
 import { make } from './items.js';
-import { asksOut, gapsIn, isBlank } from '../shared/ops.js';
+import { asksOut, canBeLive, gapsIn, isBlank, isLive } from '../shared/ops.js';
+import { freshness } from './fresh.js';
 
 const SAY_NOTHING_MS = 8000;
 const SAVE_AFTER_MS = 400;
+const AGES_MS = 5000; // how often "Checked 20 s ago" is worked out again
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const day = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });
 const when = (at) => (new Date(at).toDateString() === new Date().toDateString() || Date.now() - at < 12 * 3600000 ? clock.format(at) : day.format(at));
@@ -27,14 +29,18 @@ export function createVisuals(ctx) {
     const head = make('div', 'visual-head');
     view.words = make('span', 'visual-title');
     view.problem = make('span', 'visual-problem'); view.problem.setAttribute('role', 'status'); view.problem.hidden = true;
-    view.fresh = make('span', 'visual-fresh'); view.fresh.hidden = true;
+    view.age = make('span', 'visual-age');
+    view.fresh = make('span', 'visual-fresh'); view.fresh.hidden = true; view.fresh.append(make('span', 'live-mark'), view.age);
     view.again = labelled('visual-button visual-refresh', 'refresh-cw', 'Refresh'); view.again.hidden = true;
-    view.again.addEventListener('click', () => { client.refresh([view.id]).catch((error) => ctx.say(`Could not refresh: ${error.message}`)); });
+    view.again.addEventListener('click', () => { view.asked = true; client.refresh([view.id]).catch((error) => ctx.say(`Could not refresh: ${error.message}`)); });
+    view.stop = labelled('visual-button visual-stop', 'pause', 'Stop'); view.stop.lastChild.append(make('span', 'visual-more', ' checking')); view.stop.hidden = true;
+    view.stop.addEventListener('click', () => { ctx.keepChecking(view.id, false); (view.again.hidden ? view.use : view.again).focus({ preventScroll: true }); });
     view.use = labelled('visual-button visual-use', 'mouse-pointer-2', 'Use');
     view.change = labelled('visual-button', 'pencil', 'Change');
     view.use.addEventListener('click', () => use(view.id, using !== view.id));
     view.change.addEventListener('click', () => ctx.onChange?.(ctx.items.saved(view.id)));
-    head.append(view.plate, view.words, view.problem, view.fresh, view.again, view.use, view.change);
+    view.stop.title = 'Stop checking'; view.use.title = 'Use'; view.change.title = 'Change'; // A small card shows icons only.
+    head.append(view.plate, view.words, view.problem, view.fresh, view.again, view.stop, view.use, view.change);
     const stage = make('div', 'visual-stage');
     view.waiting = make('p', 'visual-waiting', 'Loading this visual');
     view.shield = make('div', 'visual-shield');
@@ -82,25 +88,48 @@ export function createVisuals(ctx) {
   const appOf = (feed) => valueOf(feed)?.name || client.sources.list.find((s) => s.id === feed.from)?.name || feed.from;
   /** Says in the header how old the data is, and why when it could not be read again. */
   function fresh(view, it) {
-    const list = feedsOf(it); view.again.hidden = view.fresh.hidden = !list.length; view.el.classList.toggle('has-feeds', Boolean(list.length));
-    if (!list.length) return;
-    const waits = list.filter(isBlank); view.again.hidden = waits.length === list.length; if (view.again.hidden) { view.fresh.textContent = 'Nothing looked up yet'; view.fresh.classList.remove('is-failed'); view.fresh.title = ''; return; }
-    const reading = list.filter((f) => !waits.includes(f) && (!valueOf(f) || valueOf(f).state === 'loading')); const failed = list.find((f) => valueOf(f)?.state === 'failed');
-    const ages = list.map((f) => valueOf(f)?.at).filter(Boolean); const old = ages.length ? when(Math.min(...ages)) : '';
-    const text = reading.length ? `Reading ${appOf(reading[0])}` : failed && list.some((f) => valueOf(f)?.state === 'ready') ? `${appOf(failed)} was not read` : failed ? (old ? `Not updated since ${old}` : 'Could not be read') : `Updated ${old}`;
-    view.fresh.textContent = text; view.fresh.title = failed && !reading.length ? valueOf(failed).error : ''; view.fresh.classList.toggle('is-failed', Boolean(failed) && !reading.length);
-    view.again.disabled = Boolean(reading.length); view.again.setAttribute('aria-label', `Refresh ${it.n || ''} ${it.title || 'Visual'}. ${text}`);
+    const list = feedsOf(it); view.fresh.hidden = !list.length; view.el.classList.toggle('has-feeds', Boolean(list.length));
+    const live = isLive(it); view.stop.hidden = !live; view.again.hidden = !list.length; if (!list.length) return;
+    const { text, title, mark, failed, reading, blank } = freshness(list, { valueOf, appOf, when });
+    // Every second something can have come in, and mostly nothing here is new. Only what is, is touched.
+    if (view.age.textContent !== text) { const [, lead, rest] = text.match(/^(Checked )(.+)$/) || [null, null, text]; view.age.replaceChildren(...(lead ? [make('span', 'visual-lead', lead)] : []), rest); } // A small card leaves out "Checked".
+    set(view.fresh, 'title', title); view.fresh.classList.toggle('is-failed', failed);
+    if (view.fresh.dataset.live !== (mark || '')) view.fresh.dataset.live = mark || '';
+    // What looks by itself needs no Refresh, only what no longer does.
+    view.again.hidden = blank || (live && !failed && mark === 'on'); view.again.disabled = reading;
+    label(view.again, `Refresh ${it.n || ''} ${it.title || 'Visual'}. ${text}`); label(view.stop, `Stop checking ${it.n || ''} ${it.title || 'Visual'}`);
+    if (live && !ages) ages = setInterval(tellAges, AGES_MS);
+  }
+  const set = (el, what, value) => { if (el[what] !== value) el[what] = value; }; const label = (el, text) => { if (el.getAttribute('aria-label') !== text) el.setAttribute('aria-label', text); };
+  let ages = null;
+  function tellAges() {
+    const live = [...frames.values()].filter((view) => isLive(ctx.items.saved(view.id))); if (!live.length) { clearInterval(ages); ages = null; }
+    for (const view of live) fresh(view, ctx.items.saved(view.id));
   }
   client.on('feed', (key) => {
     for (const view of frames.values()) {
       const it = ctx.items.saved(view.id); if (!feedsOf(it).some((f) => f.key === key)) continue;
-      fresh(view, it); if (view.ready) send(view, { type: 'manifest:data', feeds: feedValues(it) });
+      fresh(view, it); hand(view, it);
+      // Whoever pressed Refresh is told why it did not work, also without pointing at the small words.
+      const now = client.feeds[key]; if (!view.asked || !now || now.state === 'loading') continue;
+      view.asked = false; if (now.state === 'failed' && now.error) ctx.say(now.error);
     }
   });
-  const feedValues = (it) => Object.fromEntries(feedsOf(it).map((f) => { const { state = isBlank(f) ? 'blank' : 'loading', data: value = null, at = null, error = null } = valueOf(f) || {}; return [f.name, { key: f.key, state, data: value, at, error, app: appOf(f), asked: gapsIn(f.ask).length > 0 }]; }));
+  /** A drawing hears of its feeds when there is something new in them, and only while it is near the view. Being looked at again is nothing new. */
+  function hand(view, it) {
+    if (!view.ready) return;
+    if (!view.near) { view.owed = true; return; }
+    const feeds = feedValues(it); const told = JSON.stringify(Object.values(feeds).map((f) => [f.key, f.state, f.at, f.error])); view.owed = false;
+    if (told !== view.told) { view.told = told; send(view, { type: 'manifest:data', feeds }); }
+  }
+  const feedValues = (it) => Object.fromEntries(feedsOf(it).map((f) => {
+    const value = valueOf(f) || {}; const { data = null, error = null } = value; const again = f.live && value.live && data !== null; // read over and over: the last answer stands meanwhile
+    const state = again && value.state === 'loading' ? 'ready' : value.state || (isBlank(f) ? 'blank' : 'loading');
+    return [f.name, { key: f.key, state, data, at: (again && value.changedAt) || value.at || null, error, app: appOf(f), asked: gapsIn(f.ask).length > 0 }];
+  }));
 
   /** Loaded the first time it comes near the view, then kept. */
-  function near(view, isNear) { if (isNear && (!view.frame || view.stale)) load(view); }
+  function near(view, isNear) { if (isNear && (!view.frame || view.stale)) load(view); else if (isNear && view.owed) hand(view, ctx.items.saved(view.id)); }
 
   function load(view) {
     flush(view); view.ready = false; view.stale = false;
@@ -135,7 +164,7 @@ export function createVisuals(ctx) {
     if (!view || !message || typeof message !== 'object') return;
     if (message.type === 'manifest:ready') {
       view.ready = true; clearTimeout(view.timer); view.waiting.hidden = true; view.stage.classList.add('is-ready');
-      const it = ctx.items.saved(view.id); view.kept = kept(it); view.keys = keys(it);
+      const it = ctx.items.saved(view.id); view.kept = kept(it); view.keys = keys(it); view.told = null;
       send(view, { ...data(view), saved: it?.saved ?? null });
     } else if (message.type === 'manifest:save') {
       if (message.value && typeof message.value === 'object') keep(view, message.value);
@@ -148,9 +177,12 @@ export function createVisuals(ctx) {
       const id = typeof message.id === 'string' ? message.id : '';
       if (client.session(id)) ctx.onOpen?.({ type: 'session', sessionId: id });
     } else if (message.type === 'manifest:size') {
-      const it = ctx.items.saved(view.id); if ((feedsOf(it).length || it?.saved) && Number.isFinite(message.h)) client.needsHeight(view.id, view.visualId, message.h).catch(() => {}); // it scrolls instead
+      const it = ctx.items.saved(view.id); if (isLive(it) && message.h <= view.frame.offsetHeight) return; // a live list gets longer and shorter, and the card would go up and down with it
+      if ((feedsOf(it).length || it?.saved) && Number.isFinite(message.h)) client.needsHeight(view.id, view.visualId, message.h).catch(() => {}); // it scrolls instead
     } else if (message.type === 'manifest:error') {
-      problem(view, `Problem: ${String(message.message || 'the visual stopped').slice(0, 160)}`);
+      // One that fails in a timer says so many times a second. Once is enough.
+      if (view.failing !== view.visualId) client.report(view.id, view.visualId, { message: String(message.message || '').slice(0, 300), blank: message.blank === true }).catch(() => {});
+      view.failing = view.visualId; problem(view, `Problem: ${String(message.message || 'the visual stopped').slice(0, 160)}`);
     }
   });
 

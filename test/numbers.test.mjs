@@ -88,6 +88,16 @@ test('the Undo beside a line takes back that change, also when another page did 
   s.undo(mine.rev); assert.equal(s.undo().label, 'Added note 4'); assert.equal(line(s.board), 'a b c d');
 });
 
+test('a number in the words of an old change that means something else by now is explained', (t) => {
+  const s = shop(t); const wrote = s.commit([{ op: 'update', id: 'd', patch: { text: 'milk' } }], { label: 'Wrote on 4' }); s.commit(remove('b'), { label: 'Removed 2' });
+  assert.equal(s.undo(wrote.rev).numbers, '4 is now 3.'); assert.equal(s.undo().numbers, '2 and 3 are now 3 and 4.');
+});
+
+test('undoing a clear says how much came back, and the board knows whether there is anything to undo or redo', (t) => {
+  const s = shop(t); assert.deepEqual(s.can, { undo: false, redo: false }); s.commit(remove(...s.board.order), { label: 'Cleared everything' }); assert.deepEqual(s.can, { undo: true, redo: false });
+  const { say, numbers } = s.undo(); assert.equal(`${say}. ${numbers}`, 'Undid: Cleared everything. 4 items are back.'); assert.deepEqual(s.can, { undo: false, redo: true });
+});
+
 test('undo passes over a change of which nothing is left, and redo brings back what an undo took along', (t) => {
   const s = shop(t, 'a'); const add = s.commit([note('x')], { label: 'Added note 2' }); s.commit([{ op: 'add', item: { id: 'r', type: 'arrow', from: { id: 'a' }, to: { id: 'x' } } }], { label: 'Connected 1 to 2' });
   s.undo(add.rev); assert.deepEqual(s.board.order, ['a']); s.redo(); assert.deepEqual(s.board.order, ['a', 'x', 'r'], 'the arrow comes back with its note');
@@ -118,6 +128,11 @@ test('a drawing that arrives in pieces keeps its own items while the person remo
   assert.equal(line(s.board), 'a d p q'); s.undo(); assert.equal(line(s.board), 'a d'); s.undo(); assert.equal(line(s.board), 'a b c d'); s.redo(); s.redo(); assert.equal(line(s.board), 'a d p q');
 });
 
+test('the Undo beside what Claude drew takes back that drawing and not what came after it', (t) => {
+  const s = shop(t, 'a b'); const gone = s.commit(remove('a'), { undoable: false }); const rev = s.record('Claude, tidy up', gone.applied, gone.inverse); assert.ok(rev > gone.rev); assert.equal(s.record('Claude, nothing', [], []), null);
+  s.commit([note('x')], { label: 'Added note 2' }); assert.equal(s.undo(rev).label, 'Claude, tidy up'); assert.equal(line(s.board), 'a b x');
+});
+
 /* ---- Pages: the real client against the real store, with a slow and uneven line between them ---- */
 function world(t, { seed = 1, slow = 6 } = {}) {
   let r = seed; const random = () => { r = (r * 1103515245 + 12345) % 2147483648; return r / 2147483648; };
@@ -127,7 +142,7 @@ function world(t, { seed = 1, slow = 6 } = {}) {
   globalThis.fetch = async (path, { body } = {}) => {
     await late(); const sent = body ? JSON.parse(body) : {}; let answer;
     try {
-      answer = path === '/api/state' ? { board: store.board, back: store.back, sessions: [], jobs: [] } : path === '/api/ops' ? store.commit(sent.ops, sent) : path === '/api/undo' ? store.undo(sent.rev) : path === '/api/redo' ? store.redo()
+      answer = path === '/api/state' ? { board: store.board, back: store.back, can: store.can, sessions: [], jobs: [] } : path === '/api/ops' ? store.commit(sent.ops, sent) : path === '/api/undo' ? store.undo(sent.rev) : path === '/api/redo' ? store.redo()
         : path === '/api/saved' ? store.commit([{ op: 'update', id: sent.id, patch: { saved: sent.saved } }], { origin: sent.origin, undoable: false }) : assert.fail(path);
       answer = { ok: true, status: 200, text: JSON.stringify(answer) };
     } catch (error) { answer = { ok: false, status: 400, text: JSON.stringify({ error: error.message }) }; }
@@ -157,6 +172,20 @@ test('undo right after a change of this page takes back that change, whatever ca
   const w = world(t); const a = await w.page(); const b = await w.page(); a.dispatch('a b c d'.split(' ').map((id) => note(id)), 'Added'); await w.quiet();
   a.dispatch(remove('b'), 'Removed 2'); const mine = a.last; await w.quiet(); b.dispatch([note('x')], 'Added note 4'); await w.quiet();
   assert.equal((await a.undo(mine)).say, 'Undid: Removed 2. 2 to 4 are now 3 to 5.'); await w.quiet(); assert.equal(line(w.store.board), 'a b c d x'); agree(w, a, b);
+});
+
+test('an undo is news on the other pages, with the change it was about, and undo and redo look the same everywhere', async (t) => {
+  const w = world(t); const a = await w.page(); const b = await w.page(); const news = { a: [], b: [] }; a.on('step', (s) => news.a.push(s)); b.on('step', (s) => news.b.push(s));
+  a.dispatch('a b c'.split(' ').map((id) => note(id)), 'Added'); await w.quiet(); a.dispatch(remove('a', 'b', 'c'), 'Cleared everything'); assert.equal(a.back, 3, 'at once, before the server has answered'); const cleared = a.last; await w.quiet();
+  for (const p of [a, b]) { assert.equal(p.back, 3); assert.deepEqual(p.can, { undo: true, redo: false }); }
+  await b.undo(); await w.quiet(); assert.deepEqual(news.b, []); assert.deepEqual(news.a, [{ verb: 'undo', of: cleared.rev, say: 'Undid: Cleared everything. 3 items are back.', numbers: '3 items are back.' }]);
+  for (const p of [a, b]) { assert.equal(p.back, 0); assert.deepEqual(p.can, { undo: true, redo: true }); }
+});
+
+test('the Undo of a change that was never saved leaves what others did alone', async (t) => {
+  const w = world(t); const a = await w.page(); const b = await w.page(); a.dispatch('a b'.split(' ').map((id) => note(id)), 'Added'); await w.quiet();
+  b.dispatch(remove('b'), 'Removed 2'); a.dispatch([{ op: 'update', id: 'b', patch: { text: 'typed too late' } }], 'Wrote on 2'); const late = a.last; await w.quiet();
+  assert.equal(late.rev, null); assert.match((await a.undo(late)).say, /was not saved/); await w.quiet(); assert.equal(line(w.store.board), 'a'); agree(w, a, b);
 });
 
 test('a page edits what another one just removed: the removal wins, and undo has the item as it was', async (t) => {

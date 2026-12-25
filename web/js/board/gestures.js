@@ -1,5 +1,5 @@
 // The pointer: selecting, moving, resizing, drawing. One gesture previews live and saves once, so it is one undo step.
-import { DEFAULT_SIZE, newId } from '../shared/ops.js';
+import { DEFAULT_SIZE, newId, videoSize } from '../shared/ops.js';
 import { boxFrom, guidesAt, inflate, resizeBox, scaleInto, simplify, snapMove, snapPoint, touches, union } from './geometry.js';
 import { MIN_SIZE } from './items.js';
 
@@ -135,7 +135,7 @@ export function createGestures(ctx) {
       move(p, e) {
         let q = { x: p.x - from.x, y: p.y - from.y };
         const edge = { x: handle.includes('e') ? whole.x + whole.w : whole.x, y: handle.includes('s') ? whole.y + whole.h : whole.y };
-        const picture = !one || one.it.type === 'image' || one.it.type === 'ink';
+        const picture = !one || ['image', 'ink', 'video'].includes(one.it.type);
         const ratio = across && down && (picture ? !e.shiftKey : e.shiftKey);
         if (!e.metaKey && !e.ctrlKey && !ratio) { const at = snapPoint({ x: edge.x + q.x, y: edge.y + q.y }, others, SNAP / camera.cam.z, { x: across, y: down }); q = { x: at.x - edge.x, y: at.y - edge.y }; }
         const raw = resizeBox(whole, handle, q.x, q.y, { minW, minH, ratio, centre: e.altKey });
@@ -149,12 +149,12 @@ export function createGestures(ctx) {
             ctx.previews.set(id, { x: box.x, y: box.y, points: s.it.points.map(([x, y]) => [Math.round((x - ox) * kx * 10) / 10, Math.round((y - oy) * ky * 10) / 10]) });
             view.drawn = null;
           } else if (s.it.type === 'text') ctx.previews.set(id, { x: box.x, w: box.w, y: s.it.y + (one ? 0 : box.y - s.box.y) });
-          else ctx.previews.set(id, { x: box.x, y: box.y, w: box.w, h: box.h });
+          else ctx.previews.set(id, { x: box.x, y: box.y, w: box.w, h: box.h, ...(s.it.type === 'video' && videoSize(box, s.box)) });
           if (['note', 'text', 'shape'].includes(view.type)) items.unmeasured.add(view);
           items.place(view);
         }
         items.measure();
-        if (one && handle.includes('n')) { const view = items.views.get(ids[0]); const held = whole.y + whole.h; if (view.type !== 'ink' && view.type !== 'text' && !e.altKey && view.box.y + view.box.h > held + 1) { ctx.previews.set(ids[0], { ...ctx.previews.get(ids[0]), y: held - view.box.h }); items.place(view); } }
+        if (one && handle.includes('n')) { const view = items.views.get(ids[0]); const held = whole.y + whole.h; if (view && view.type !== 'ink' && view.type !== 'text' && !e.altKey && view.box.y + view.box.h > held + 1) { ctx.previews.set(ids[0], { ...ctx.previews.get(ids[0]), y: held - view.box.h }); items.place(view); } }
         for (const id of arrows) { const view = items.views.get(id); if (view) items.place(view); }
         ctx.overlay.showGuides(e.metaKey || e.ctrlKey || ratio ? [] : edgeGuides(to, others, handle)); ctx.overlay.sync();
       },
@@ -259,6 +259,8 @@ export function createGestures(ctx) {
     ctx.setTool('select'); ctx.saveDrafts(); ctx.select([draft.id], true);
   }
   function dropArrow() { if (!pending) return false; pending = null; aim(null); ctx.dropDrafts(); return true; }
+  /** Another page removed the item an arrow was being drawn from: there is nothing left to hold it. */
+  function checkArrow() { if (pending?.from && !items.saved(pending.from)) { dropArrow(); ctx.say('What the arrow started from was removed. Click another item to start again'); } }
   function arrow(event) {
     const p = camera.world(event); const id = items.targetAt(p);
     if (pending) { track(event, { click: (e) => { const q = camera.world(e); endArrow(q, items.targetAt(q)); }, end: (q) => endArrow(q, items.targetAt(q)), move: stretch, cancel: dropArrow }); return; }
@@ -351,7 +353,7 @@ export function createGestures(ctx) {
   root.addEventListener('gesturechange', (event) => { event.preventDefault(); camera.zoom(camera.point(event), pinchFrom * event.scale); });
 
   return {
-    follow, writeAt, dropArrow, pick, travellers, preview, hint: (tool) => HINT[tool],
+    follow, writeAt, dropArrow, checkArrow, pick, travellers, preview, hint: (tool) => HINT[tool],
     cancel() { if (gesture?.live) { onCancel(); return true; } return dropArrow(); },
     get busy() { return Boolean(gesture?.live); },
     get pointer() { return pointer; },

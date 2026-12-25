@@ -11,7 +11,7 @@ export function elsewhere(text, sources = []) {
 // Apps people name although nothing on this Mac has told the board about them.
 const KNOWN = ['discord', 'slack', 'youtube', 'reddit', 'instagram', 'whatsapp', 'telegram', 'facebook', 'tiktok', 'netflix', 'amazon', 'google', 'gmail', 'outlook', 'github', 'figma', 'jira', 'trello', 'notion', 'spotify', 'safari', 'chrome', 'firefox', 'finder', 'photoshop', 'excel', 'powerpoint', 'xcode', 'vs code', 't3 code', 't3 chat', 'chatgpt'];
 const spaced = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `;
-function appsIn(text, sources) {
+export function appsIn(text, sources) {
   const names = (sources || []).flatMap((s) => (s.id === 'screen' ? (s.open || []).map((n) => n.replace(/ \(.*\)$/, '')) : ['session', 'web', 'mac'].includes(s.id) ? [] : [s.name]));
   const low = spaced(text); return [...new Set([...names.filter(Boolean).map((n) => spaced(n).trim()), ...KNOWN])].filter((n) => n && low.includes(` ${n} `));
 }
@@ -20,14 +20,14 @@ function insideApp(text, sources) {
   const low = spaced(text); return elsewhere(text) || appsIn(text, sources).some((n) => new RegExp(`\\S (?:in|on|from|inside|at|via) (?:the |my )?${n.replace(/\./g, '\\.')} `).test(low));
 }
 
-/** Thrown by the grammar when a command is clear but cannot be done. `parse` turns it into {kind:'problem'}. */
+/** Thrown by the grammar when a command is clear but cannot be done. `parse` turns it into {kind:'problem'}. `about` holds the ids it is about, for the "them" that may follow. */
 export class Problem extends Error {
-  constructor(say, tone = 'problem') { super(say); this.tone = tone; }
+  constructor(say, tone = 'problem', about = null) { super(say); this.tone = tone; this.about = about; }
 }
 
 /* ---- Filler ---- */
-const LEAD = /^(?:(?:ok(?:ay)?|so|like|u+h*m+|u+h+|er+m?|hm+|hey|hi|yo|well|now|please|just|alright|all right|and|then|also|manifest|claude|actually|basically|yeah|yep|yes|great|cool|nice|perfect|maybe|go ahead and|go and|(?:can|could|would|will) you|(?:can|could|may) i|(?:can|could) we|you (?:can|could|should)|we (?:should|need to|have to)|i(?: would|'d)? (?:like|love) (?:you )?to|i (?:want|need|have) (?:you )?to|i (?:wanna|gotta)|i'?m trying to|is it possible to|are you able to|let's|lets|let us|let me)(?=[\s,.!?:;-]|$)[\s,.!?:;-]*)+/i;
-const TAIL = /[\s,.!?;:]*(?:(?<=[\s,.!?;:])(?:please|(?:and )?(?:thanks|thank you)(?: (?:so|very) much| a lot)?|now|right now|for me|okay|ok|will you|would you|if (?:you can|you could|possible|you don'?t mind)|real quick|quickly|instead|as well|or something|or whatever|you know)|(?<=,\s?)(?:claude|manifest|man|bro|dude|buddy|mate))?[\s,.!?;:]*$/i;
+const LEAD = /^(?:(?:ok(?:ay)?|so|like|pl[sz]|no(?=,|,? (?:undo|go|put|move|bring|make|not|i|that)\b)|u+h*m+|u+h+|er+m?|hm+|hey|hi|yo|well|now|please|just(?! (?:keep|leave)\b)|alright|all right|and|then|also|manifest|claude|actually|basically|yeah|yep|yes|great|cool|nice|perfect|maybe|go ahead and|go and|(?:can|could|would|will) (?:you|u|ya)|(?:can|could|may) i|(?:can|could) we|you (?:can|could|should)|we (?:should|need to|have to)|i(?: would|'?d)? (?:like|love) (?:(?:you|u) )?to|i (?:want|need|have) (?:(?:you|u) )?to|i (?:wanna|gotta)|i'?m trying to|(?:is|would) it (?:be )?possible (?:for you )?to|i was (?:wondering|hoping) (?:if )?(?:you|we|i) (?:could|can|would)|is there (?:a|any) way to|are you able to|let's|lets|let us|let me)(?=[\s,.!?:;-]|$)[\s,.!?:;-]*)+/i;
+const TAIL = /[\s,.!?;:]*(?:(?<=[\s,.!?;:])(?:please|pl[sz]|(?:and )?(?:thanks|thank you|thx|ty)(?: (?:so|very) much| a lot)?|now|already|right now|for me|okay|ok|lol|will you|would you|if (?:you can|you could|possible|you don'?t mind)|real quick|quickly|instead|as well|or something|or whatever|you know)|(?<=,\s?)(?:claude|manifest|man|bro|dude|buddy|mate))?[\s,.!?;:]*$/i;
 
 export const straighten = (text) => String(text ?? '').replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").replace(/→|->/g, ' to ').replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').trim();
 export const stripLead = (text) => text.replace(LEAD, '').trim();
@@ -136,8 +136,9 @@ const KINDS = [
   ['texts?|headings?|titles?', 'text', (i) => i.type === 'text'],
   ['arrows?|lines?|connections?|connectors?|links?', 'arrow', (i) => i.type === 'arrow'],
   ['pen strokes?|pen marks?|scribbles?|doodles?|ink', 'pen mark', (i) => i.type === 'ink'],
-  ['charts?|graphs?|visuals?|diagrams?|visualizations?|visualisations?', 'drawing', (i) => i.type === 'visual'],
+  ['charts?|graphs?|visuals?|diagrams?|drawings?|visualizations?|visualisations?', 'drawing', (i) => i.type === 'visual'],
   ['images?|pictures?|photos?|screenshots?', 'picture', (i) => i.type === 'image'],
+  ['videos?|clips?|vids?|movies?|trailers?', 'video', (i) => i.type === 'video'],
   ['frames?|groups?', 'frame', (i) => i.type === 'frame'],
   ['cards?', 'card', (i) => i.type === 'session' || i.type === 'agent'],
   ['items?|things?|ones?', 'item', () => true],
@@ -150,8 +151,8 @@ export const STATE_WORD = Object.keys(STATES).join('|');
 /** A card whose session is no longer listed has ended. */
 export const stateOf = (item, sessions) => sessions.find((s) => s.id === item.sessionId)?.state || 'ended';
 
-const PRONOUN = /^(?:this|it|that|these|those|them|both|both of (?:them|these|those)|(?:them|these|those) (?:both|all)|all of (?:these|those|them)|(?:the |my |this )?(?:current )?selection|(?:the )?selected (?:items?|things?|ones?|cards?|notes?)|(?:what(?:'s| is)|everything|all) selected|(?:this|that) (?:one|card|note|item|box|chart|session|frame|shape|text|drawing|picture)|(?:these|those) (?:ones|cards|notes|items|boxes|charts|sessions|things|shapes|two|three|four))$/;
-const SEVERAL = /^(?:these|those|them|both|all)\b/;
+const PRONOUN = /^(?:this|it|that|these|those|them|both|both of (?:them|these|those)|(?:them|these|those) (?:both|all)|all of (?:these|those|them)|(?:the |my |this )?(?:current )?selection|(?:the )?selected (?:items?|things?|ones?|cards?|notes?)|(?:what(?:'s| is)|everything|all) selected|(?:this|that) (?:one|card|note|item|box|chart|session|frame|shape|text|drawing|picture)|(?:these|those) (?:ones|cards|notes|items|boxes|charts|sessions|things|shapes|two|three|four)|the (?:new )?cop(?:y|ies))$/;
+const SEVERAL = /^(?:these|those|them|both|all|the (?:new )?copies)\b/;
 const EVERYTHING = /^(?:(?:every ?(?:thing|single thing)|all|all of it|all(?: of)?(?: (?:the|my|this|these))? (?:items|things|stuff)|it all|the whole thing)(?: (?:on|in) (?:the|this|my) (?:whole )?(?:board|screen))?|the (?:whole )?board|the lot)$/;
 const EXCEPT = /^(.+?),? (?:except(?: for)?|but(?: not)?|besides|apart from|other than) (.+)$/;
 const REST = /^(?:everything else|(?:all )?the (?:rest|others|other ones)|all the others?)$/;
@@ -230,7 +231,8 @@ function standing(word, all, ctx) {
 export function refs(phrase, ctx, options = {}) {
   const text = phrase.trim().toLowerCase().replace(/[.!?,;:]+$/, '').replace(/\s+/g, ' ').replace(/ (?:&|\+|plus) /g, ' and ');
   if (!text) return null;
-  const live = (ids) => (ids || []).filter((id) => ctx.board.items[id]); const meant = live(ctx.selection).length ? live(ctx.selection) : live(ctx.recent);
+  const live = (ids) => (ids || []).filter((id) => ctx.board.items[id]); const meant = SEVERAL.test(text) && live(ctx.both).length > 1 ? live(ctx.both) : live(ctx.selection).length ? live(ctx.selection) : live(ctx.recent); // `both`: what the commands before it in the same sentence were about
+  if (!listOf(ctx).length && (PRONOUN.test(text) || (options.everything !== false && EVERYTHING.test(text)))) throw new Problem('The board is empty', 'info');
   if (PRONOUN.test(text)) {
     const plates = listOf(ctx).filter((i) => i.n).map((i) => i.id); const several = SEVERAL.test(text);
     if (meant.length > (several && options.loose === 'all' ? 1 : 0)) return { ids: meant };
@@ -249,22 +251,26 @@ export function refs(phrase, ctx, options = {}) {
   const numbers = numbersIn(text, options);
   if (numbers) return { ids: idsOfNumbers(numbers, ctx) };
 
-  const many = text.match(new RegExp(`^(?:(?:all|every|each)(?: of)? )?(?:the |my |those |these )?(?:(${STATE_WORD}) |(${COLOR}) )?(.+)$`));
+  const many = text.match(new RegExp(`^(?:(?:all|every|each|both)(?: of)? )?(?:the |my |those |these )?(?:(${STATE_WORD}) |(${COLOR}) )?(.+)$`));
   const kind = many && kindOf(many[3]);
-  const sweeping = /^(?:all|every|each)\b/.test(text);
+  const sweeping = /^(?:all|every|each|both)\b/.test(text);
   if (kind && (sweeping || PLURAL.test(many[3]))) {
     const color = many[2] ? colorOf(many[2]) : null;
     const found = listOf(ctx).filter((i) => kind.test(i) && (!color || i.color === color.token) && (!many[1] || ((i.type === 'session') && stateOf(i, ctx.sessions) === STATES[many[1]])));
     const name = [many[1], color?.word, kind.name].filter(Boolean).join(' ');
     if (many[1] && !['session', 'card'].includes(kind.name)) return null;
-    if (!found.length && name === 'card' && listOf(ctx).some((i) => i.n)) return { ids: listOf(ctx).filter((i) => i.n).map((i) => i.id) }; // no session cards: people mean what is there
+    if (found.length < (options.loose === 'all' || (options.loose && options.several && sweeping) ? 2 : 1) && name === 'card' && listOf(ctx).some((i) => i.n)) return { ids: listOf(ctx).filter((i) => i.n).map((i) => i.id), everything: options.loose === 'all' }; // hardly any session cards: people mean what is there
+    if (!found.length && name === 'video' && /\bmy\b/.test(text)) return null; // their own videos are somewhere else
     if (!found.length) throw new Problem(`There are no ${plural(name)} on the board`);
+    if (/^both\b/.test(text) && found.length !== 2) throw found.length > 2 ? whichOne(found) : new Problem(`There is only one ${name} on the board: ${found[0].n || 'an arrow'}`);
     return { ids: found.map((i) => i.id), kind: name };
   }
 
   const run = text.match(new RegExp(`^(?:the |my )?(first|last) (?:(couple)|(${NUMBER}))(?: (?:of them|ones|cards|things|items|charts|drawings))?$`));
   if (run) { const list = listOf(ctx).filter((i) => i.n).sort((a, b) => a.n - b.n); const n = run[2] ? 2 : wordToNumber(run[3]); if (n > 0 && n <= list.length) return { ids: (run[1] === 'first' ? list.slice(0, n) : list.slice(-n)).map((i) => i.id) }; }
 
+  // "Move session next to usage": the little word gets lost, and then only one thing may fit.
+  const bare = options.names && !text.includes(' ') && kindOf(text) && !/^(?:one|thing|item|title|group)$/.test(text) ? listOf(ctx).filter(kindOf(text).test) : []; if (bare.length === 1) return { ids: [bare[0].id] };
   const one = oneNamed(text.replace(/^(?:the |that )?(one|card|thing|chart|note|box) (?:that's |that is )?(?:on|at|in|to)(?: the)? ((?:far |top |bottom )?(?:left|right|top|bottom|middle|cent(?:er|re)))(?: (?:side|corner))?$/, 'the $2 $1'), ctx);
   if (one) return { ids: [one.id] };
 
@@ -278,11 +284,22 @@ export function refs(phrase, ctx, options = {}) {
     const sides = text.split(/,? and |, /).filter(Boolean);
     if (sides.length > 1 && sides.length < 12) {
       const parts = sides.map((side) => refs(side, ctx, options));
+      // "Usage twitch and the parser": no comma is heard between two names.
+      if (options.names) parts.forEach((part, i) => { parts[i] ||= inARow(sides[i], ctx); });
       if (parts.every(Boolean)) return { ids: [...new Set(parts.flatMap((p) => p.ids))] };
     }
   }
   const fits = options.names ? named(text, ctx) : []; if (fits.length > 1 && options.names !== 'all') throw whichOne(fits, text.replace(/^(?:the|my) /, ''));
   return fits.length ? { ids: fits.map((i) => i.id) } : null;
+}
+/** Names said one after the other, each of which fits one thing. */
+function inARow(text, ctx) {
+  const words = text.split(' '); const ids = [];
+  for (let i = 0; i < words.length;) {
+    let n = words.length - i; let found = []; for (; n > 0 && found.length !== 1; n -= 1) found = named(words.slice(i, i + n).join(' '), ctx);
+    if (found.length !== 1) return null; ids.push(found[0].id); i += n + 1;
+  }
+  return ids.length > 1 ? { ids } : null;
 }
 /** Several references a command needs at once: null when one of them is none, so "put my usage next to my calendar" is not asked about before it is known to be a move. */
 export function refsOf(phrases, ctx, options = {}) {
@@ -308,7 +325,8 @@ function oneNamed(text, ctx) {
     found = color ? all.filter((i) => i.color === color.token) : all.filter((i) => mentions(wordsOfItem(i, ctx.sessions), words));
     if (!found.length && !color) found = named(name, ctx, all);
   }
-  if (found.length > 1) throw whichOne(found);
+  // Right after "connect 6 to 1", "the arrow" is the new one.
+  if (found.length > 1) { const fresh = found.filter((i) => ctx.made?.includes(i.id)); if (fresh.length === 1) return fresh[0]; throw whichOne(found); }
   return found[0] || null;
 }
 

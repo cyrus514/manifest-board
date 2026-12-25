@@ -43,4 +43,5 @@ test('more names go into the list that is there, in one step that can be undone'
   const board = emptyBoard(); applyOps(board, [{ op: 'add', item: { id: 'tw', type: 'visual', visualId: 'v1', title: 'Live on Twitch', by: 'board', x: 0, y: 0, createdAt: 1, saved: { names: ['ada'] }, feeds: [{ name: 'live', from: 'twitch', key: 'k', ask: '{names}', values: { names: 'ada' } }] } }]);
   const r = parse('track ada, bob and cleo on twitch', { board }); assert.equal(r.kind, 'ops'); assert.deepEqual(r.ops[0].patch.saved.names, ['ada', 'bob', 'cleo']); assert.match(r.say, /Added bob and cleo to your Twitch list, number 1/);
   assert.match(parse('track ada on twitch', { board }).say, /already has ada/);
+  for (const text of ['remove live on twitch', 'keep live on twitch']) { const said = parse(text, { board }); assert.ok(said.kind !== 'ops' || !said.ops.some((o) => o.patch?.saved), text); }
 });

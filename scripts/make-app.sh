@@ -8,7 +8,9 @@ if [ -e "$APP" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' 
 
 BUILD="$(mktemp -d)"; trap 'rm -rf "$BUILD"' EXIT
 NEW="$BUILD/Manifest.app"; mkdir -p "$NEW/Contents/MacOS" "$NEW/Contents/Resources/board"
-swiftc -O -swift-version 5 -o "$NEW/Contents/MacOS/Manifest" app/Manifest.swift
+# With more than one file, Swift runs loose lines only from a file called main.swift.
+cp app/Manifest.swift "$BUILD/main.swift"
+swiftc -O -swift-version 5 -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift
 cp app/Manifest.icns "$NEW/Contents/Resources/"
 cp -R server web docs bin package.json "$NEW/Contents/Resources/board/"
 cat > "$NEW/Contents/Info.plist" <<PLIST
@@ -25,6 +27,8 @@ cat > "$NEW/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>So that you can tell the board what to do by talking. The microphone is on only while the board shows that it listens.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>So that what you say to the board becomes words. Manifest does this on this Mac: your voice is not sent away unless you choose that yourself.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
@@ -47,5 +51,7 @@ codesign --force --sign - "$NEW" 2>/dev/null
 KEEP="$HOME/Library/Application Support/Manifest"
 if [ ! -e "$KEEP/board.json" ] && [ -e data/board.json ]; then mkdir -p "$KEEP"; cp -R data/ "$KEEP/"; echo "Copied your board to $KEEP"; fi
 mkdir -p "$WHERE"; rm -rf "$APP"; mv "$NEW" "$APP"
+# The permission to listen belongs to one exact build. An answer left from the build before would only get in the way, so macOS asks again.
+if [ "$WHERE" = "$HOME/Applications" ]; then for WHAT in Microphone SpeechRecognition; do tccutil reset $WHAT "$ID" >/dev/null 2>&1 || true; done; fi
 echo "Built $APP"
 pgrep -qf "$APP/Contents/MacOS/Manifest" && echo "Quit and reopen Manifest to use the new version." || true

@@ -1,6 +1,6 @@
 // The board's data model. Pure, no DOM and no Node APIs: the server and the page both run this file.
 
-export const TYPES = ['session', 'agent', 'note', 'text', 'shape', 'arrow', 'ink', 'visual', 'image', 'frame', 'scene'];
+export const TYPES = ['session', 'agent', 'note', 'text', 'shape', 'arrow', 'ink', 'visual', 'image', 'video', 'frame', 'scene'];
 
 // A scene is a saved view with a name, as in Freeform. It has a box but nothing is drawn for it.
 export const isDrawn = (type) => type !== 'scene';
@@ -19,11 +19,17 @@ export const DEFAULT_SIZE = {
   shape: { w: 200, h: 112 },
   visual: { w: 640, h: 440 },
   image: { w: 400, h: 300 },
+  video: { w: 640, h: 403 },
   frame: { w: 800, h: 560 },
   scene: { w: 1200, h: 800 },
   arrow: { w: 0, h: 0 },
   ink: { w: 0, h: 0 },
 };
+
+/* A video keeps the shape of its picture, 16 to 9, under a head of 42 and inside an edge of 1. */
+const VIDEO_TOP = 44; const highFor = (w) => Math.round(((w - 2) * 9) / 16) + VIDEO_TOP; const wideFor = (h) => Math.round(((h - VIDEO_TOP) * 16) / 9) + 2;
+/** The size nearest to what was asked for. The side that changed most decides the other. */
+export function videoSize({ w, h }, was = DEFAULT_SIZE.video) { if (Math.abs(h - highFor(w)) <= 2) return { w, h }; const wider = Math.abs(w / was.w - 1) >= Math.abs(h / was.h - 1); return wider || h <= VIDEO_TOP ? { w, h: highFor(w) } : { w: wideFor(h), h }; }
 
 const LIMIT = { coord: 1e6, size: 8000, text: 8000, title: 200, points: 4000, ops: 5000, items: 2000, saved: 200_000 };
 
@@ -85,6 +91,8 @@ function end(v, name) {
   return fail(`${name} must be an item or a point`);
 }
 
+const VIDEO_ID = { youtube: /^[\w-]{11}$/, vimeo: /^\d{5,12}(?:\/[0-9a-f]{6,20})?$/, twitch: /^[a-z0-9_]{2,25}$/, 'twitch-video': /^\d{5,15}$/, file: null, page: null };
+
 // One checker per field. A field that is not listed here never reaches the board.
 const FIELD = {
   x: (v) => num(v, 'x', LIMIT.coord),
@@ -112,7 +120,7 @@ const FIELD = {
   // What a drawing reads from other apps: a name for its script, where it comes from, and what to ask for.
   feeds: (v) => {
     if (!Array.isArray(v) || v.length > 6) fail('feeds must be a list of up to 6');
-    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))), ...(f.of && { of: /^[\w,-]{1,400}$/.test(f.of) ? f.of : fail('feed of is not valid') }), ...(f.app && { app: str(f.app, 'feed app', 60) }), ...(f.open && { open: /^https:\/\/[^\s"'<>]{4,200}$/.test(f.open) ? f.open : fail('feed open must be a web address') }), ...(f.values && { values: words(f.values) }) }));
+    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))), ...(f.of && { of: /^[\w,-]{1,400}$/.test(f.of) ? f.of : fail('feed of is not valid') }), ...(f.app && { app: str(f.app, 'feed app', 60) }), ...(f.open && { open: /^https:\/\/[^\s"'<>]{4,200}$/.test(f.open) ? f.open : fail('feed open must be a web address') }), ...(f.values && { values: words(f.values) }), ...(f.live === true && { live: true }) }));
   },
   // What a mini-app keeps: the rows of a table, a list, a score. Any plain data, nothing that runs.
   saved: (v) => {
@@ -120,6 +128,19 @@ const FIELD = {
     if (text === undefined || typeof v !== 'object') fail('saved must be a list or an object');
     if (text.length > LIMIT.saved) fail(`saved is over the limit of ${LIMIT.saved / 1000} KB`);
     return JSON.parse(text);
+  },
+  // What a video card plays: an id at a site with a player of its own, or the address of a file. Never HTML, so nothing from outside can run by it.
+  video: (v) => {
+    if (!v || typeof v !== 'object') fail('video must be an object');
+    const web = (u) => (typeof u === 'string' && u.length <= 2000 && /^https:\/\/[a-z0-9._-]+(?:[/?#][^\s"'<>\\]*)?$/i.test(u) ? u : fail('a video address must be a plain web address'));
+    const source = (o) => { const from = oneOf(o.from, 'video from', Object.keys(VIDEO_ID)); const id = VIDEO_ID[from]; if (id && !(typeof o.id === 'string' && id.test(o.id))) fail('that is not a video id'); return { from, ...(id ? { id: o.id } : { url: web(o.url) }) }; };
+    const about = (o) => ({ ...(o.by && { by: str(o.by, 'video by', 100) }), ...(o.length && { length: str(o.length, 'video length', 12) }), ...(o.live === true && { live: true }) });
+    const state = oneOf(v.state, 'video state', ['looking', 'ready', 'missing', 'closed', 'offline']); const { ask } = v;
+    return {
+      state, ...(v.from ? source(v) : state === 'ready' ? fail('a video needs a source') : {}), ...about(v), ...(v.start && { start: Math.min(359_999, Math.max(0, num(v.start, 'video start', 1e7))) }), ...(v.picture && { picture: web(v.picture) }), ...(v.note && { note: str(v.note, 'video note', 300) }),
+      ...(ask && typeof ask === 'object' && { ask: { ...(ask.url && { url: web(ask.url) }), ...(ask.find && { find: str(ask.find, 'video find', 200) }), ...(ask.newest && { newest: str(ask.newest, 'video newest', 100) }), ...(ask.exact === true && { exact: true }), ...(ask.play === true && { play: true }) } }),
+      ...(Array.isArray(v.others) && v.others.length && { others: v.others.slice(0, 6).map((o) => ({ ...source(o), title: str(o.title, 'video title', LIMIT.title), ...about(o) })) }),
+    };
   },
   points: (v) => {
     if (!Array.isArray(v) || v.length < 1 || v.length > LIMIT.points) fail(`points must hold 1 to ${LIMIT.points} pairs`);
@@ -132,13 +153,16 @@ export const BLANKS = /\{([a-z]\w{0,19})\}/gi;
 export const gapsIn = (ask) => [...new Set([...String(ask || '').matchAll(BLANKS)].map((m) => m[1]))].slice(0, 4);
 /** A question whose gaps are all empty waits for the person to type something. */
 export const isBlank = (feed) => { const gaps = gapsIn(feed.ask); return gaps.length > 0 && !gaps.some((g) => feed.values?.[g]); };
+/** What the board can keep looking at by itself: a window of another app, or a public page. */
+export const canBeLive = (feed) => ['screen', 'web'].includes(feed.from) && !isBlank(feed);
+export const isLive = (item) => Boolean(item?.feeds?.some((f) => f.live));
 /** A drawing that sends typed words to the web may hold nothing private, or its script could send that along. */
 export const isOutside = (feed) => feed.from === 'web' || feed.from === 'twitch' || feed.from === 'youtube';
 export const asksOut = (feeds) => (feeds || []).some((f) => isOutside(f) && gapsIn(f.ask).length > 0);
 
 const REQUIRED = {
   session: ['sessionId'], agent: ['sessionId', 'agentId'], note: [], text: [], shape: ['shape'],
-  arrow: ['from', 'to'], ink: ['points'], visual: ['visualId'], image: ['assetId'], frame: [], scene: ['title'],
+  arrow: ['from', 'to'], ink: ['points'], visual: ['visualId'], image: ['assetId'], video: ['video'], frame: [], scene: ['title'],
 };
 
 function cleanFields(source, allowNull) {
@@ -158,6 +182,7 @@ export function cleanItem(raw) {
   const item = { id: raw.id ? idText(raw.id, 'id') : newId(), type, x: 0, y: 0, ...DEFAULT_SIZE[type], ...cleanFields(raw, false) };
   if (isNumbered(type) && Number.isInteger(raw.n) && raw.n > 0 && raw.n < 1e5) item.n = raw.n;
   for (const key of REQUIRED[type]) if (item[key] === undefined) fail(`${type} needs ${key}`);
+  if (type === 'video') Object.assign(item, videoSize(item));
   if (type === 'note' && !item.color) item.color = 'amber';
   if (!item.by) item.by = 'you';
   if (!item.createdAt) item.createdAt = Date.now();
@@ -220,6 +245,7 @@ function applyOne(board, op, applied, inverse) {
       const item = itemAt(board, op.id);
       if (!item) fail('that item is no longer on the board');
       const patch = cleanFields(op.patch || {}, true);
+      if (item.type === 'video' && (patch.w || patch.h)) Object.assign(patch, videoSize({ w: patch.w || item.w, h: patch.h || item.h }, item));
       const before = {};
       for (const key of Object.keys(patch)) before[key] = item[key] === undefined ? null : item[key];
       if (!Object.keys(patch).length) return;
@@ -267,13 +293,13 @@ function applyOne(board, op, applied, inverse) {
   }
 }
 
-/** Saved views in the order they were made. */
 /** What a scene keeps of a view. A very wide view is larger than any item may be, so it is kept to what is on the board. */
 export function sceneBox(board, view) {
   const all = view.w > LIMIT.size || view.h > LIMIT.size ? boundsOf(board) || view : view;
   return { x: Math.round(all.x), y: Math.round(all.y), w: Math.round(Math.min(LIMIT.size, all.w)), h: Math.round(Math.min(LIMIT.size, all.h)) };
 }
 
+/** Saved views in the order they were made. */
 export const scenesOf = (board) => board.order.map((id) => board.items[id]).filter((item) => item.type === 'scene');
 
 /** The box an item covers, for arrows and ink too. */

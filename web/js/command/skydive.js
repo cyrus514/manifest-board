@@ -36,8 +36,12 @@ export function renderSkydive(panel, { client, run } = {}) {
   const says = make('div', { className: 'skydive-says' });
   const drawExamples = () => says.replaceChildren(...examples({ board: client?.board || { items: {}, order: [] }, sessions: client?.sessions, sources: client?.sources?.list }).map(([title, list]) => make('section', {}, make('h4', {}, title), make('ul', { className: 'skydive-list' }, ...list.map(({ text: words }) => make('li', {}, make('span', {}, words), run && Object.assign(button('Try it', null, () => run(words)), { ariaLabel: `Try it: ${words}` })))))));
   drawExamples();
-  // The examples use numbers that are on the board, and apps that are connected, so they follow both.
-  const off = [client?.on('reset', drawExamples), client?.on('sources', () => { if (!says.contains(document.activeElement)) drawExamples(); }), client?.on('board', () => { if (!says.contains(document.activeElement)) drawExamples(); })];
+  // The examples use numbers that are on the board, and apps that are connected, so they follow both. The button that was just pressed keeps the keyboard.
+  const follow = () => {
+    const at = [...says.querySelectorAll('button')].indexOf(document.activeElement); const top = panel.scrollTop; drawExamples();
+    if (at >= 0) says.querySelectorAll('button')[at]?.focus({ preventScroll: true }); panel.scrollTop = top;
+  };
+  const off = [...['reset', 'sources', 'board'].map((event) => client?.on(event, follow))];
 
   const close = button('Close', 'x', () => close.dispatchEvent(new CustomEvent('panel-close', { bubbles: true })), 'btn');
   const source = make('a', { className: 'btn', href: SOURCE, target: '_blank', rel: 'noreferrer' }); source.innerHTML = icon('external-link', 16); source.append(make('span', {}, 'Read OpenAI’s guide'));
@@ -46,7 +50,7 @@ export function renderSkydive(panel, { client, run } = {}) {
   panel.replaceChildren(
     make('div', { className: 'panel-head' }, make('h2', { tabIndex: -1 }, 'Talk to the board with Skydive'), close),
     make('div', { className: 'skydive' },
-      make('p', {}, 'Skydive is part of the ChatGPT app for Mac. It listens, watches the screen, then clicks and types for you. The board works the same by typing, without Skydive.'),
+      make('p', {}, 'Skydive is part of the ChatGPT app for Mac. It listens, watches the screen, then clicks and types for you. In the Manifest app you can also press Talk and do this without Skydive.'),
       make('ol', { className: 'skydive-steps' },
         step(1, 'Copy the instructions', box, copy, again, told),
         step(2, 'Paste them into Skydive', make('p', {}, 'In the ChatGPT app, open Settings, then Skydive. Press Edit next to Custom instructions, then paste.')),

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as g from '../web/js/board/geometry.js';
+import { freshness } from '../web/js/board/fresh.js';
+import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
 
 const near = (a, b, by = 0.01) => assert.ok(Math.abs(a - b) <= by, `${a} is not within ${by} of ${b}`);
 const box = (x, y, w, h) => ({ x, y, w, h });
@@ -151,4 +153,20 @@ test('a marquee touches lines only where they run', () => {
   const line = [{ x: 0, y: 0 }, { x: 100, y: 100 }];
   assert.ok(g.lineTouches(line, box(40, 40, 10, 10))); assert.ok(!g.lineTouches(line, box(70, 0, 20, 20)));
   assert.ok(g.lineTouches([{ x: 5, y: 5 }], box(0, 0, 10, 10)));
+});
+
+test('a drawing says live only while something keeps looking', () => {
+  const now = 1_000_000_000; const feed = (more) => ({ name: 'x', from: 'screen', key: 'k', ask: 'threads', live: true, ...more });
+  const say = (value, more = {}, others = []) => freshness([feed(more), ...others], { valueOf: (f) => (f.key === 'k' ? value && { state: 'ready', data: [], at: now - 1000, ...value } : { state: 'ready', data: [], at: now - 7200000 }), appOf: () => 'T3 Code', when: (at) => `${(now - at) / 1000}`, now });
+  const on = { state: 'on', every: 1, note: null }; const words = (...a) => { const { text, mark } = say(...a); return [text, mark]; };
+  assert.deepEqual(words({ live: on }), ['Live', 'on']); assert.deepEqual(words({ live: on, state: 'loading' }), ['Live', 'on'], 'reading again is no news');
+  assert.deepEqual(words({ live: on, at: now - 45000 }), ['Checked 40 s ago', 'held']); assert.deepEqual(words({ live: { ...on, every: 30 }, at: now - 25000 }), ['Checked 20 s ago', 'on']);
+  assert.deepEqual(words({ live: { state: 'away', every: 1, note: 'T3 Code is on another page.' } }), ['T3 Code is on another page', 'held']); assert.deepEqual(words({ live: { state: 'slow', every: 600 }, at: now - 240000 }), ['Slow, checked 4 min ago', 'held']);
+  assert.deepEqual(words({ live: { state: 'off', every: 0, note: null } }), ['Not checking right now', null]); assert.deepEqual(words({}), ['Updated 1', null], 'asked for, but nobody does it'); assert.deepEqual(words({ live: on }, { live: false }), ['Updated 1', null], 'stopped here');
+  assert.deepEqual(words({ live: on, state: 'failed', error: 'It is not open' }), ['Not updated since 1', null]); assert.deepEqual(words(null), ['Reading T3 Code', null]); assert.deepEqual(words({ live: on }, {}, [feed({ key: 'old', live: false })]), ['Partly live', 'on']);
+});
+
+test('a feed keeps that it is live, and only a plain yes counts', () => {
+  const b = emptyBoard(); const feeds = [true, 'true', false, undefined].map((live, i) => ({ name: `f${i}`, from: 'screen', key: `k${i}`, ask: 'threads', live }));
+  applyOps(b, [{ op: 'add', item: { id: 'v', type: 'visual', visualId: 'x', title: 'Threads', feeds } }]); assert.deepEqual(b.items.v.feeds.map((f) => f.live), [true, undefined, undefined, undefined]);
 });
