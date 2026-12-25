@@ -565,6 +565,6 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
     /** When the newest of these feeds first had something to show. */
     firstAt: (list) => Math.max(0, ...list.map((f) => values.get(f.key)?.firstAt || 0)),
     values() { const need = wanted(); return Object.fromEntries([...values].filter(([key]) => need.has(key))); },
-    stop() { stopped = true; clearInterval(tick); clearTimeout(followed); if (saving) { clearTimeout(saving); save(); } for (const child of children) child.kill('SIGKILL'); },
+    stop() { stopped = true; screen.stop(); clearInterval(tick); clearTimeout(followed); if (saving) { clearTimeout(saving); save(); } for (const child of children) child.kill('SIGKILL'); },
   };
 }

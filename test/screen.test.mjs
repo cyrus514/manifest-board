@@ -95,6 +95,14 @@ test('what goes wrong is said in plain words', async () => {
     const before = calls.length; await assert.rejects(screen.read({ app: 'Notes', open: 'https://a.com/' }), /not a browser/); await assert.rejects(screen.read({ app: 'Helium', open: 'https://a.com/logout' }), /not a web page the board may open/); assert.equal(calls.length, before);
   } finally { rmSync(room, { recursive: true, force: true }); }
 });
+test('while macOS asks nothing is read, and a late yes is still noticed', async () => {
+  let yes = false; let done; const room = mkdtempSync(join(tmpdir(), 'manifest-screen-')); const calls = [];
+  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS, again: 10, ask: async (_, __, args) => { calls.push(args[0]); return args[0] === 'ask' ? new Promise((ok) => { done = () => ok({ allowed: false }); }) : { allowed: yes }; } });
+  try {
+    await screen.turnOn(); assert.equal(screen.state().ready, false); await assert.rejects(screen.read({ app: 'Notes' }), /press Turn on/); assert.deepEqual([calls, screen.state().allowed], [['ask'], null]);
+    done(); await wait(() => calls.includes('check')); assert.equal(screen.state().ready, false); yes = true; await wait(() => screen.state().ready);
+  } finally { screen.stop(); rmSync(room, { recursive: true, force: true }); }
+});
 test('without the Mac app there is nothing to turn on', async () => {
   const room = mkdtempSync(join(tmpdir(), 'manifest-screen-')); const screen = createScreen({ dataDir: room, reader: null });
   try { assert.equal(screen.state().there, false); await assert.rejects(screen.turnOn(), /Manifest app/); } finally { rmSync(room, { recursive: true, force: true }); }

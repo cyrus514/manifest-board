@@ -104,20 +104,26 @@ async function launch(reader, room, args, timeout) {
 /** Which apps are open needs no permission. */
 const list = async (reader) => JSON.parse(await started(join(reader, 'Contents', 'MacOS', 'Manifest Reader'), ['list'], 8000)).apps;
 
-export function createScreen({ dataDir, reader = findReader(), ask = launch, apps = list, onChange = () => {} }) {
+export function createScreen({ dataDir, reader = findReader(), ask = launch, apps = list, onChange = () => {}, again = 5000 }) {
   const file = join(dataDir, 'screen.json'); const room = join(dataDir, 'reads'); mkdirSync(room, { recursive: true, mode: 0o700 });
   for (const old of readdirSync(room)) if (/^[\w-]{36}\.json$/.test(old)) rmSync(join(room, old), { force: true }); // left by a read that was cut off
   let on = (() => { try { return JSON.parse(readFileSync(file, 'utf8')).on === true; } catch { return false; } })();
-  let allowed = null; let asking = false; let open = []; let openAt = 0; let last = null; let line = Promise.resolve();
+  let allowed = null; let asking = false; let open = []; let openAt = 0; let last = null; let line = Promise.resolve(); let later = null;
   const change = (patch) => { const was = JSON.stringify(state()); if ('on' in patch) { on = patch.on; writeFileSync(file, JSON.stringify({ on }), { mode: 0o600 }); } if ('allowed' in patch) allowed = patch.allowed; if ('asking' in patch) asking = patch.asking; if (JSON.stringify(state()) !== was) onChange(state()); };
   /** `ready` is true when a read would work as far as anybody knows. */
-  function state() { return { there: Boolean(reader), on, asking, allowed, ready: Boolean(reader) && on && allowed !== false, last }; }
+  function state() { return { there: Boolean(reader), on, asking, allowed, ready: Boolean(reader) && on && !asking && allowed !== false, last }; }
   async function openApps(fresh = false) {
     if (!reader) return []; if (!fresh && Date.now() - openAt < 20_000) return open;
     try { open = (await apps(reader)).filter((a) => a.name && a.id); openAt = Date.now(); } catch (error) { console.error('Could not list the open apps:', error.message); }
     return open;
   }
   async function check() { if (reader && on && !asking) try { change({ allowed: (await ask(reader, room, ['check'], 15_000)).allowed === true }); } catch (error) { console.error('Could not check the permission:', error.message); } return state(); }
+
+  /** Finding the switch in System Settings can take a while. For a quarter of an hour the board keeps noticing by itself. */
+  function keepLooking(left = 180) {
+    clearTimeout(later); if (!on || allowed || left < 1) return;
+    later = setTimeout(async () => { if (on && !allowed) { await check(); keepLooking(left - 1); } }, again); later.unref?.();
+  }
 
   return {
     state, check, openApps,
@@ -127,14 +133,15 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, app
     async turnOn() {
       if (!reader) throw say('This works in the Manifest app on a Mac'); if (asking) return state();
       change({ on: true, asking: true });
-      ask(reader, room, ['ask'], 260_000).then((a) => a.allowed === true, (error) => { console.error('Could not ask for the permission:', error.message); return false; }).then((yes) => change({ asking: false, allowed: yes }));
+      ask(reader, room, ['ask'], 260_000).then((a) => a.allowed === true, (error) => { console.error('Could not ask for the permission:', error.message); return false; }).then((yes) => { change({ asking: false, allowed: yes }); keepLooking(); });
       return state();
     },
-    turnOff() { change({ on: false }); return state(); },
+    turnOff() { clearTimeout(later); change({ on: false }); return state(); },
+    stop() { clearTimeout(later); },
     /** One window at a time, so two reads never fight over which app is in front. */
     read({ app, open: address = null }) {
       const work = line.then(async () => {
-        if (!reader) throw say('Looking at your apps works in the Manifest app on a Mac'); if (!on) throw say(WHY['not allowed']);
+        if (!reader) throw say('Looking at your apps works in the Manifest app on a Mac'); if (!on || asking) throw say(WHY['not allowed']);
         const page = address ? pageOf(address) : null; if (address && !page) throw say('That is not a web page the board may open');
         const known = await openApps(true); const found = appNamed(app, known) || (page ? appNamed('browser', known) : null);
         if (!found) throw say(app && !/browser/i.test(app) ? `${tidy(app).slice(0, 40)} is not open. Open it first` : 'No browser is open. Open yours first');
