@@ -55,6 +55,7 @@ body { font-size: var(--text-sm); line-height: 1.45; font-variant-numeric: tabul
 .panel-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: 60px; padding: var(--space-sm) var(--space-sm) var(--space-xs) 20px; background: transparent; z-index: var(--z-raised); }
 .panel-head::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--glass-solid); opacity: 0.86; -webkit-mask: linear-gradient(black 70%, transparent); mask: linear-gradient(black 70%, transparent); }
 .panel-head h2 { font-size: var(--text-lg); line-height: 1.25; }
+.panel-problem { margin: 0; padding: 0 20px 20px; }
 
 .scenes { right: var(--edge-gap); top: calc(var(--edge-gap) * 1.75 + var(--top-h)); width: 320px; max-width: calc(100% - var(--edge-gap) * 2); max-height: calc(100% - 200px); overflow-y: auto; padding: 20px; border-radius: var(--radius-card); z-index: calc(var(--z-sticky-nav) + 1); }
 .scenes h2 { font-size: var(--text-md); margin-bottom: var(--space-xs); }

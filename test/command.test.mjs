@@ -281,3 +281,24 @@ test('cells from a spreadsheet, a file or Markdown become a table', () => {
   for (const text of ['', 'Hello\tthere', 'buy milk, eggs\nand bread, butter', 'one line']) assert.equal(tableFrom(text), null, text);
   const long = tableFrom(Array.from({ length: 5000 }, (_, i) => `${i}\tx`).join('\n')); assert.ok(long.left > 0 && JSON.stringify(long.table).length < 200_000);
 });
+
+/* ---- The Skydive panel ---- */
+test('the Skydive panel draws its instructions and examples from what the page holds', async () => {
+  // Just enough of a page to build the panel in: elements with children, text and listeners.
+  class El {
+    constructor(tag) { Object.assign(this, { tag, kids: [], className: '', innerHTML: '', hidden: false, disabled: false, tabIndex: 0, type: '', ariaLabel: '', href: '', target: '', rel: '', id: '' }); }
+    append(...kids) { this.kids.push(...kids); } replaceChildren(...kids) { this.kids = kids; } setAttribute() {} addEventListener() {} contains() { return false; }
+    set textContent(text) { this.kids = [text]; } get textContent() { return this.kids.map((k) => (typeof k === 'string' ? k : k.textContent)).join(' '); }
+  }
+  const before = [globalThis.document, globalThis.fetch]; globalThis.document = { createElement: (tag) => new El(tag), activeElement: null };
+  globalThis.fetch = async () => new Response(JSON.stringify({ instructions: 'Manifest is my whiteboard' }), { headers: { 'content-type': 'application/json' } });
+  try {
+    const { renderSkydive } = await import('../web/js/command/skydive.js');
+    // The page keeps its sources with the time they were looked at, not as a bare list.
+    const client = { board: { items: {}, order: [] }, sessions: [], sources: { list: [{ id: 'gmail', name: 'Gmail', state: 'ready', say: 'show my unread email from today' }], checkedAt: 1 }, on: () => () => {} };
+    for (const held of [client, { ...client, sources: { list: [] } }, undefined]) {
+      const panel = new El('aside'); const stop = renderSkydive(panel, { client: held, run() {} }); await new Promise((ok) => setTimeout(ok, 5));
+      assert.match(panel.textContent, /Copy the instructions[^]*Manifest is my whiteboard[^]*Things to say[^]*Tidy up/); assert.equal(/Show my unread email/.test(panel.textContent), held === client); stop();
+    }
+  } finally { [globalThis.document, globalThis.fetch] = before; }
+});

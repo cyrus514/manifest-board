@@ -50,8 +50,18 @@ function openPanel(name, args = {}) {
   panel.scrollTop = 0;
   stage.classList.add('has-panel');
   open = { name, args };
-  const cleanup = PANELS[name](args);
-  if (typeof cleanup === 'function') closePanelContent = cleanup;
+  // A panel that cannot be drawn says so. An empty one tells nobody anything.
+  try {
+    const cleanup = PANELS[name](args);
+    if (typeof cleanup === 'function') closePanelContent = cleanup;
+  } catch (error) {
+    console.error(error);
+    const head = document.createElement('div'); head.className = 'panel-head';
+    const title = document.createElement('h2'); title.textContent = 'This did not open';
+    const close = document.createElement('button'); close.type = 'button'; close.className = 'btn'; close.innerHTML = `${icon('x', 16)}<span>Close</span>`; close.addEventListener('click', closePanel);
+    const why = document.createElement('p'); why.className = 'panel-problem'; why.textContent = `Something in the app went wrong: ${error.message}. The board still works by typing in the bar.`;
+    head.append(title, close); panel.replaceChildren(head, why);
+  }
   markPanelButtons();
 }
 function closePanel() {

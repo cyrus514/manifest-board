@@ -34,10 +34,10 @@ export function renderSkydive(panel, { client, run } = {}) {
   const again = button('Try again', 'refresh-cw', load); again.hidden = true;
 
   const says = make('div', { className: 'skydive-says' });
-  const drawExamples = () => says.replaceChildren(...examples(client || { board: { items: {}, order: [] } }).map(([title, list]) => make('section', {}, make('h4', {}, title), make('ul', { className: 'skydive-list' }, ...list.map(({ text: words }) => make('li', {}, make('span', {}, words), run && Object.assign(button('Try it', null, () => run(words)), { ariaLabel: `Try it: ${words}` })))))));
+  const drawExamples = () => says.replaceChildren(...examples({ board: client?.board || { items: {}, order: [] }, sessions: client?.sessions, sources: client?.sources?.list }).map(([title, list]) => make('section', {}, make('h4', {}, title), make('ul', { className: 'skydive-list' }, ...list.map(({ text: words }) => make('li', {}, make('span', {}, words), run && Object.assign(button('Try it', null, () => run(words)), { ariaLabel: `Try it: ${words}` })))))));
   drawExamples();
-  // The examples use numbers that are on the board, so they follow it.
-  const off = [client?.on('reset', drawExamples), client?.on('board', () => { if (!says.contains(document.activeElement)) drawExamples(); })];
+  // The examples use numbers that are on the board, and apps that are connected, so they follow both.
+  const off = [client?.on('reset', drawExamples), client?.on('sources', () => { if (!says.contains(document.activeElement)) drawExamples(); }), client?.on('board', () => { if (!says.contains(document.activeElement)) drawExamples(); })];
 
   const close = button('Close', 'x', () => close.dispatchEvent(new CustomEvent('panel-close', { bubbles: true })), 'btn');
   const source = make('a', { className: 'btn', href: SOURCE, target: '_blank', rel: 'noreferrer' }); source.innerHTML = icon('external-link', 16); source.append(make('span', {}, 'Read OpenAI’s guide'));
