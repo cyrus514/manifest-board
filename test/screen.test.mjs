@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanFeed, createFeeds } from '../server/feeds.mjs';
-import { appIn, appNamed, channelsLinked, createScreen, linesOf, pageOf, pinsFrom, said, screenPart, textOf } from '../server/screen.mjs';
+import { appIn, appNamed, backIn, channelsLinked, createScreen, linesOf, pageOf, pinsFrom, said, screenPart, stepIn, textOf } from '../server/screen.mjs';
 import { buildMessage } from '../server/prompt.mjs';
 import { createStore } from '../server/store.mjs';
 import { applyOps, asksOut, emptyBoard } from '../web/js/shared/ops.js';
@@ -13,7 +13,7 @@ import { parseAll } from '../web/js/command/parse.js';
 
 const wait = async (ready, ms = 5000) => { const end = Date.now() + ms; while (!ready()) { if (Date.now() > end) throw new Error('it never happened'); await new Promise((ok) => setTimeout(ok, 10)); } };
 const t = (v) => ({ r: 'StaticText', v });
-const APPS = [{ name: 'Finder', id: 'com.apple.finder' }, { name: 'T3 Code (Beta)', id: 'x.t3', browser: true }, { name: 'Helium', id: 'x.helium', browser: true, usual: true }, { name: 'Notes', id: 'com.apple.Notes' }, { name: 'Notion Calendar', id: 'x.cal' }];
+const APPS = [{ name: 'Finder', id: 'com.apple.finder' }, { name: 'T3 Code (Beta)', id: 'x.t3', browser: true }, { name: 'Helium', id: 'x.helium', browser: true, usual: true }, { name: 'Notes', id: 'com.apple.Notes' }, { name: 'Notion Calendar', id: 'x.cal' }, { name: 'Spotify', id: 'x.spotify', closed: true }];
 const TWITCH = { r: 'Window', t: 'Following - Twitch', k: [
   { r: 'Tab', t: 'Following - Twitch', v: '1' },
   { r: 'WebArea', t: 'Following - Twitch', k: [
@@ -80,7 +80,7 @@ test('nothing is read until the person turned it on, and turning it off stops it
   const { screen, calls, room } = pretend({ ask: { allowed: true }, read: { ok: true, app: 'Notes', windows: [{ title: 'n', tree: t('hello') }] } });
   try {
     assert.equal(screen.state().ready, false); await assert.rejects(screen.read({ app: 'Notes' }), /press Turn on/); assert.deepEqual(calls, [], 'the small app was not even started');
-    await screen.turnOn(); await wait(() => screen.state().allowed); assert.deepEqual(calls, [['ask']]); assert.equal(statSync(join(room, 'screen.json')).mode & 0o777, 0o600);
+    await screen.turnOn(); await wait(() => screen.state().allowed); assert.deepEqual(calls, [['check'], ['ask']]); assert.equal(statSync(join(room, 'screen.json')).mode & 0o777, 0o600);
     assert.equal((await screen.read({ app: 'Notes' })).windows[0].text, 'hello'); assert.deepEqual(calls.at(-1), ['read', '--app', 'com.apple.Notes']); assert.equal(screen.state().last.app, 'Notes');
     screen.turnOff(); await assert.rejects(screen.read({ app: 'Notes' }), /press Turn on/);
     assert.equal(pretend({}, room).screen.state().on, false, 'off stays off after a restart');
@@ -91,7 +91,7 @@ test('what goes wrong is said in plain words', async () => {
   try {
     await screen.turnOn(); await wait(() => screen.state().allowed);
     await assert.rejects(screen.read({ app: 'Notes' }), /may not look at your apps yet/); assert.equal(screen.state().ready, false, 'switched off in System Settings');
-    problem = 'never'; await assert.rejects(screen.read({ app: 'Notes' }), /passwords or keys/); await assert.rejects(screen.read({ app: 'Discord' }), /Discord is not open/);
+    problem = 'never'; await assert.rejects(screen.read({ app: 'Notes' }), /passwords or keys/); await assert.rejects(screen.read({ app: 'Discord' }), /no app called Discord/);
     const before = calls.length; await assert.rejects(screen.read({ app: 'Notes', open: 'https://a.com/' }), /not a browser/); await assert.rejects(screen.read({ app: 'Helium', open: 'https://a.com/logout' }), /not a web page the board may open/); assert.equal(calls.length, before);
   } finally { rmSync(room, { recursive: true, force: true }); }
 });
@@ -99,8 +99,8 @@ test('while macOS asks nothing is read, and a late yes is still noticed', async 
   let yes = false; let done; const room = mkdtempSync(join(tmpdir(), 'manifest-screen-')); const calls = [];
   const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS, again: 10, ask: async (_, __, args) => { calls.push(args[0]); return args[0] === 'ask' ? new Promise((ok) => { done = () => ok({ allowed: false }); }) : { allowed: yes }; } });
   try {
-    await screen.turnOn(); assert.equal(screen.state().ready, false); await assert.rejects(screen.read({ app: 'Notes' }), /press Turn on/); assert.deepEqual([calls, screen.state().allowed], [['ask'], null]);
-    done(); await wait(() => calls.includes('check')); assert.equal(screen.state().ready, false); yes = true; await wait(() => screen.state().ready);
+    await screen.turnOn(); assert.equal(screen.state().ready, false); await assert.rejects(screen.read({ app: 'Notes' }), /press Turn on/); assert.deepEqual([calls, screen.state().allowed], [['check', 'ask'], null]);
+    done(); await wait(() => calls.length > 2); assert.equal(screen.state().ready, false); yes = true; await wait(() => screen.state().ready);
   } finally { screen.stop(); rmSync(room, { recursive: true, force: true }); }
 });
 test('without the Mac app there is nothing to turn on', async () => {
@@ -109,13 +109,15 @@ test('without the Mac app there is nothing to turn on', async () => {
 });
 
 /* ---- From a question to a drawing ---- */
-function setUp({ windows, answer, allowed = true }) {
+function setUp({ windows, answer, allowed = true, act = null }) {
+  // One answer for every question, or a list: one for each, the last one for all that follow.
+  const answers = (Array.isArray(answer) ? answer : [answer]).map((a) => (typeof a === 'string' ? a : JSON.stringify(a))); let asks = 0;
   const dir = mkdtempSync(join(tmpdir(), 'manifest-screen-')); const bin = join(dir, 'bin'); mkdirSync(bin); const seen = join(dir, 'seen.json'); const file = join(bin, 'claude');
   writeFileSync(file, `#!${process.execPath}\nlet input='';process.stdin.on('data',(d)=>input+=d).on('end',()=>{require('fs').writeFileSync(process.env.SEEN,JSON.stringify({args:process.argv.slice(2),input}));console.log(JSON.stringify({type:'result',is_error:false,result:process.env.ANSWER}));});`); chmodSync(file, 0o755);
   const old = process.env.PATH; process.env.PATH = `${bin}:${old}`; const calls = []; let yes = allowed;
   const store = createStore({ dataDir: dir }); const apps = { at: Date.now(), servers: [], tools: [] }; writeFileSync(join(dir, 'feeds.json'), JSON.stringify({ apps })); writeFileSync(join(dir, 'screen.json'), JSON.stringify({ on: true }));
-  const feeds = createFeeds({ store, dataDir: dir, cleanEnv: () => ({ ...process.env, SEEN: seen, ANSWER: answer }), screenWith: { reader: '/made/up.app', apps: async () => APPS, ask: async (_, __, args) => { calls.push(args); return args[0] === 'read' ? (yes ? { ok: true, app: 'Helium', windows } : { ok: false, problem: 'not allowed' }) : { allowed: yes }; } } });
-  return { dir, store, feeds, calls, allow: () => { yes = true; }, seen: () => JSON.parse(readFileSync(seen, 'utf8')), stop() { feeds.stop(); store.saveNow(); process.env.PATH = old; rmSync(dir, { recursive: true, force: true }); } };
+  const feeds = createFeeds({ store, dataDir: dir, cleanEnv: () => ({ ...process.env, SEEN: seen, ANSWER: answers[Math.min(asks++, answers.length - 1)] }), screenWith: { reader: '/made/up.app', apps: async () => APPS, ask: async (_, __, args) => { calls.push(args); return args[0] === 'read' ? (yes ? { ok: true, app: 'Helium', windows: act ? act(args) : windows } : { ok: false, problem: 'not allowed' }) : { allowed: yes }; } } });
+  return { dir, store, feeds, calls, asks: () => asks, allow: () => { yes = true; }, seen: () => JSON.parse(readFileSync(seen, 'utf8')), stop() { feeds.stop(); store.saveNow(); process.env.PATH = old; rmSync(dir, { recursive: true, force: true }); } };
 }
 const WINDOWS = [{ title: 'Following - Twitch', page: 'https://www.twitch.tv/directory/following', tree: TWITCH }];
 const PINS = '{"channels":[{"name":"ada_plays","pinned":true},{"name":"bob","pinned":false},{"name":"made_up","pinned":true}]}';
@@ -168,9 +170,52 @@ test('Claude is told which apps are open, and that asking is fine while it is of
 });
 
 /* ---- The small app itself ---- */
-test('the small app has no way to click, type or press', () => {
+test('the small app moves no mouse, presses no keys and runs nothing', () => {
   const code = readFileSync(new URL('../app/Reader.swift', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  assert.ok(!/AXUIElementPerformAction|CGEvent|AXUIElementPostKeyboardEvent|NSAppleScript|NSPasteboard|URLSession|Process\(/.test(code));
-  for (const [line] of code.matchAll(/AXUIElementSetAttributeValue\([^\n]*/g)) assert.match(line, /^AXUIElementSetAttributeValue\(element, a as CFString/);
-  assert.match(code, /let asks = \["AXManualAccessibility", "AXEnhancedUserInterface"\]/); assert.match(code, /"AXSecureTextField"/);
+  assert.ok(!/CGEvent|AXUIElementPostKeyboardEvent|NSAppleScript|NSPasteboard|URLSession|Process\(/.test(code)); assert.match(code, /"AXSecureTextField"/);
+  // The only ways to act are in press, type and reveal, and only on things that mayPress or mayType let through.
+  assert.equal(code.match(/AXUIElementPerformAction\(/g).length, 3); assert.match(code, /if types \|\| shows \|\| mayPress\(role, subrole, name, link, page\) \{[^}]*things\.append/); assert.match(code, /!thing\.types && press\(thing\)/); assert.match(code, /guard thing\.types else \{ return false \}/);
+});
+test('tests never touch the real permission', () => {
+  assert.match(readFileSync(new URL('../server/screen.mjs', import.meta.url), 'utf8'), /forget = ask === launch \? clearOld : async \(\) => \{\}/);
+});
+
+/* ---- Going through an app ---- */
+const chat = { r: 'Window', t: 'T3 Code', k: [{ r: 'Button', t: 'Usage', p: 'Usage', n: 0 }, { r: 'Button', t: 'Send' }, { r: 'TextField', t: 'Search threads', p: 'Search threads', n: 0, a: 'type' }, { r: 'Row', p: 'Ada Monday', n: 0, k: [t('Ada'), t('Monday')] }, { r: 'Link', u: 'https://a.com/x', p: 'More', n: 1, k: [t('More')] }, t('A chat about something else')] };
+const usagePage = { r: 'Window', t: 'Usage', k: [{ r: 'Button', t: 'Back', p: 'Back', n: 0 }, { r: 'Heading', k: [t('Usage')] }, t('Claude, yours: 41% used'), t('Claude, Vahid: 12% used')] };
+test('what can be pressed is numbered, and what may not is only words', () => {
+  const things = []; assert.deepEqual(linesOf(chat, things), ['(button #1: Usage)', '(button: Send)', '(search box #2: Search threads)', 'Ada | Monday #3', '[More](https://a.com/x) #4', 'A chat about something else']);
+  assert.deepEqual(things.map((x) => [x.role, x.name, x.nth, x.types]), [['AXButton', 'Usage', 0, false], ['AXTextField', 'Search threads', 0, true], ['AXRow', 'Ada Monday', 0, false], ['AXLink', 'More', 1, false]]);
+  assert.equal(stepIn({ press: 1 }, things).thing.name, 'Usage'); assert.deepEqual(stepIn({ type: 2, text: 'ada' }, things), { act: 'type', thing: things[1], text: 'ada' }); assert.equal(stepIn({ wait: true }, things).act, 'wait');
+  for (const bad of [{ press: 9 }, { press: 2 }, { type: 1, text: 'x' }]) assert.equal(stepIn(bad, things).act, 'none'); assert.equal(stepIn({ limits: [], press: 3 }, things), null, 'an answer that happens to hold that word'); assert.equal(stepIn([1], things), null);
+  assert.equal(backIn([{ name: 'Backlog' }, { name: 'Back to chat' }]).name, 'Back to chat'); assert.equal(backIn([{ name: 'Backup' }]), null);
+});
+test('it goes to the page by itself, answers, goes back, and knows the way next time', async () => {
+  let at = chat; const s = setUp({ windows: null, answer: [{ press: 1 }, { limits: [{ who: 'Vahid', used: 0.12 }] }], act: (args) => { const name = args[args.indexOf('--name') + 1]; if (args.includes('--do')) at = name === 'Usage' ? usagePage : name === 'Back' ? chat : at; return [{ title: at.t, tree: at }]; } });
+  try {
+    const feed = s.feeds.clean({ name: 'u', from: 'screen', app: 'T3 Code', ask: 'the Usage page: every limit and whose it is', shape: '{"limits":[{"who":"","used":0}]}' }); place(s.store, feed); await s.feeds.read(feed);
+    assert.deepEqual(s.feeds.values()[feed.key].data, { limits: [{ who: 'Vahid', used: 0.12 }] }); assert.match(s.seen().input, /Steps so far[^\n]*press "Usage"/);
+    const presses = () => s.calls.filter((c) => c.includes('--do')).map((c) => c[c.indexOf('--name') + 1]); await wait(() => presses().length === 2); assert.deepEqual(presses(), ['Usage', 'Back']); assert.deepEqual(s.calls.find((c) => c.includes('--do')), ['read', '--app', 'x.t3', '--do', 'press', '--role', 'AXButton', '--name', 'Usage', '--nth', '0']);
+    await new Promise((ok) => setTimeout(ok, 30)); const asked = s.asks(); await s.feeds.read(feed, { fresh: true }); assert.equal(s.asks(), asked + 1, 'straight to the page, one question to Claude'); assert.equal(s.feeds.values()[feed.key].state, 'ready');
+  } finally { s.stop(); }
+});
+test('it finds the right view, then goes back to the chat that was open', async () => {
+  const row = { r: 'Button', t: 'Fix the reader, working', c: 'Fix the reader, working' }; const usage = { r: 'Link', t: 'Claude: 41%', u: '/usage', p: 'Claude: 41%', n: 0 };
+  const page = (on) => ({ r: 'Window', t: 'T3 Code', k: [usage, { r: 'Button', t: 'Fix the reader, working' }, ...['Cost', 'Limits'].map((name) => ({ r: 'CheckBox', g: 'view', t: name, v: name === on ? '1' : '0', p: name, n: 0 })), t(on === 'Limits' ? 'Claude, Vahid: 12% used' : '$4 this week')] });
+  let at = { r: 'Window', t: 'T3 Code', k: [usage, row, t('a chat')] }; const things = Object.assign([], { now: [] }); assert.deepEqual(linesOf(at, things), ['[Claude: 41%](/usage) #1', '(button: Fix the reader, working)', 'a chat']); assert.deepEqual(things.now, [{ role: 'AXButton', name: 'Fix the reader, working' }]);
+  assert.ok(linesOf(page('Cost')).includes('(view: Limits, off)') || linesOf(page('Cost')).some((l) => /^\(view #\d+: Limits, off\)$/.test(l)));
+  const s = setUp({ windows: null, answer: [{ press: 1 }, { press: 3 }, { limits: [{ who: 'Vahid', used: 0.12 }] }], act: (args) => { const name = args[args.indexOf('--name') + 1]; if (args.includes('press')) at = page(name === 'Limits' ? 'Limits' : 'Cost'); return [{ title: at.t, tree: at, page: args.includes('--do') ? 't3code://app/usage' : 't3code://app/a' }]; } });
+  try {
+    const feed = s.feeds.clean({ name: 'u', from: 'screen', app: 'T3 Code', ask: 'the Usage page: every limit and whose it is', shape: '{"limits":[{"who":"","used":0}]}' }); place(s.store, feed); await s.feeds.read(feed);
+    assert.deepEqual(s.feeds.values()[feed.key].data, { limits: [{ who: 'Vahid', used: 0.12 }] }); await wait(() => s.calls.some((c) => c.includes('back')));
+    assert.deepEqual(s.calls.find((c) => c.includes('back')), ['read', '--app', 'x.t3', '--do', 'back', '--role', 'AXButton', '--name', 'Fix the reader, working', '--still', 't3code://app/usage']);
+  } finally { s.stop(); }
+});
+test('it stops after a few steps and says so', async () => {
+  const s = setUp({ windows: [{ title: 'T3 Code', tree: chat }], answer: [{ press: 1 }] });
+  try { const feed = s.feeds.clean({ name: 'u', from: 'screen', app: 'T3 Code', ask: 'x', shape: '{"a":[]}' }); place(s.store, feed); await s.feeds.read(feed); assert.match(s.feeds.values()[feed.key].error, /did not find it/); assert.ok(s.asks() <= 9); } finally { s.stop(); }
+});
+test('an app that is closed is opened by its name', async () => {
+  const s = setUp({ windows: [{ title: 'Notes', tree: t('hello') }], answer: '{"a":[1]}' });
+  try { const feed = s.feeds.clean({ name: 'u', from: 'screen', app: 'Spotify', ask: 'x', shape: '{"a":[]}' }); await s.feeds.read(feed); assert.deepEqual(s.calls.at(-1), ['read', '--app', 'x.spotify']); assert.ok(!s.feeds.sources().list.find((x) => x.id === 'screen').open.join().includes('Spotify')); } finally { s.stop(); }
 });

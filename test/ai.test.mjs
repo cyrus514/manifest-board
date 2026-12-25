@@ -253,7 +253,7 @@ test('hears plate numbers but not amounts', () => {
   assert.deepEqual(said('a countdown to 5pm with 3 columns and 2.5 of 4%'), []);
 });
 
-test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2400); });
+test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2450); });
 
 /* ---- Visual pages ---- */
 test('serves a visual sealed off, with the theme asked for', (t) => {

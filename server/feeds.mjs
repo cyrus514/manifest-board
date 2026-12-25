@@ -8,7 +8,7 @@ import { statfs } from 'node:fs/promises';
 import { cpus, freemem, homedir, loadavg, totalmem, uptime } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { asksOut, BLANKS, gapsIn, isBlank } from '../web/js/shared/ops.js';
-import { appIn, channelsLinked, createScreen, FOLLOWING, pageOf, PINS_QUESTION, pinsFrom, SCREEN, SCREEN_SYSTEM, screenPart } from './screen.mjs';
+import { appIn, channelsLinked, createScreen, FOLLOWING, pageOf, PINS_QUESTION, pinsFrom, SCREEN, SCREEN_SYSTEM, screenPart, stepIn, STEPS } from './screen.mjs';
 import { whoIsLive } from './twitch.mjs';
 import { checkSteps, digest, outcomeOf, plainStep, requestsOf, STEPS_SYSTEM } from './work.mjs';
 
@@ -398,15 +398,40 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
   /** What another app shows: the words come from Manifest Reader, the answer from a Claude that has no tools. */
   async function readScreen(feed) {
     const file = findTool('claude'); if (!file) throw say('Claude Code is not installed, and it is what makes sense of a window');
-    const seen = await screen.read(feed);
-    return inShape(await askClaude(file, textArgs(SCREEN_SYSTEM), `Question: ${feed.ask}\nExample shape: ${feed.shape}\nNow: ${new Date().toString()}\n\n${screenPart(seen)}`, 'Claude'), feed.shape, 'Claude');
+    return inShape(JSON.stringify((await lookUp(file, feed, `Question: ${feed.ask}\nExample shape: ${feed.shape}`)).answer), feed.shape, 'Claude');
+  }
+  const ways = new Map(); // question -> the steps that led to its answer, so the next time needs no asking
+  /** Goes through an app step by step until the question is answered. `onSee` gets every window on the way. */
+  async function lookUp(file, { key, app, open }, question, onSee = () => {}) {
+    let seen = await screen.read({ app, open }); onSee(seen); const first = seen; const done = []; let way = [...(ways.get(key) || [])]; let into = 0;
+    const look = async () => {
+      for (let asks = 0; asks <= STEPS;) {
+        const next = way.shift(); const same = next && seen.things.find((t) => t.role === next.thing.role && t.name === next.thing.name && t.nth === next.thing.nth);
+        let step = same ? { ...next, thing: same } : null; if (!step) way = [];
+        if (!step) {
+          asks += 1; const answer = jsonIn(await askClaude(file, textArgs(SCREEN_SYSTEM), `${question}\nNow: ${new Date().toString()}\n\n${screenPart({ ...seen, done })}`, 'Claude'));
+          step = stepIn(answer, seen.things);
+          if (!step) {
+            if (answer === undefined) throw say('Claude gave an answer the board could not read');
+            if (answer?.error) ways.delete(key); else ways.set(key, done.filter((s) => s.thing && !s.failed));
+            return { answer, seen };
+          }
+        }
+        done.push(step); if (step.act === 'none') continue;
+        try { seen = await screen.step(seen, step); onSee(seen); if (step.act === 'press') into += 1; } catch (error) { if (!['gone', 'did not work'].includes(error.problem)) throw error; step.failed = true; way = []; }
+      }
+      throw say(`The board looked in ${seen.app} but did not find it. Say where it is, such as "in Settings, under Usage"`);
+    };
+    // Whatever came of it, the app goes back to where it was, without holding up the answer.
+    try { return await look(); } finally { if (into && !open) screen.back(first, seen, into).catch(() => {}); }
   }
   /** The channels pinned or followed on Twitch, as their own browser shows them. */
   async function pins(said) {
     const file = findTool('claude'); if (!file) throw say('Claude Code is not installed, and it is what makes sense of a window');
-    const named = appIn(said, await screen.openApps(true)); const seen = await screen.read({ app: named?.browser ? named.name : 'browser', open: FOLLOWING });
-    const linked = channelsLinked(seen.windows.map((w) => w.text).join('\n')); if (!linked.length) throw say(`Twitch shows no channels in ${seen.app}. Check that you are signed in there`);
-    const found = pinsFrom(jsonIn(await askClaude(file, textArgs(SCREEN_SYSTEM), `${PINS_QUESTION}\nNow: ${new Date().toString()}\n\n${screenPart(seen)}`, 'Claude')), linked, /\bpin/i.test(said));
+    const named = appIn(said, await screen.openApps(true)); const linked = new Set();
+    const { answer, seen } = await lookUp(file, { key: 'pins', app: named?.browser ? named.name : 'browser', open: FOLLOWING }, PINS_QUESTION, ({ windows }) => channelsLinked(windows.map((w) => w.text).join('\n')).forEach((n) => linked.add(n)));
+    if (answer?.error) throw say(String(answer.error).replace(/\.$/, '').slice(0, 200)); if (!linked.size) throw say(`Twitch shows no channels in ${seen.app}. Check that you are signed in there`);
+    const found = pinsFrom(answer, linked, /\bpin/i.test(said));
     if (!found.names.length) throw say(`Twitch in ${seen.app} shows nobody that you follow. Check that you are signed in there`);
     return { ...found, app: seen.app };
   }
