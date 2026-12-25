@@ -1,5 +1,5 @@
 // "Show what 2 did", "what did I do today", "make a table with columns item and cost": drawings the board makes by itself. Pure, no DOM.
-import { listed, refs, seen } from './words.js';
+import { listed, oneOff, refs, seen } from './words.js';
 
 const view = (action, args = {}, say = '') => ({ kind: 'view', action, args, say });
 
@@ -81,15 +81,13 @@ sheet sixteen small spreadsheet still summary swarm tall tell thirteen three wal
 const collapse = (word) => word.replace(/([a-z])\1/g, '$1');
 const MEND = new Map(DOUBLED.map((w) => [collapse(w), w]).filter(([bad, good]) => bad !== good));
 // A slip of the finger in the words that change the board: "clear evrything", "delte 3", "conect". Real words that look like them stay.
-const SPELLED = 'everything except delete remove connect disconnect duplicate rename refresh select arrange organize between beside bigger smaller number usage whiteboard'.split(' ');
-const REAL = new Set('excepts expect accept accepts deleted deletes removed removes remover remote connects connected renamed renames refreshed selects selected arranged arranges organized organizes organizer beside besides numbers numbered bigger biggest smaller usages duplicated duplicates whiteboards'.split(' '));
-const SLIPS = { claer: 'clear', cler: 'clear', clera: 'clear', celar: 'clear', clar: 'clear', clearr: 'clear', evything: 'everything', evrthing: 'everything', everyhting: 'everything', everthing: 'everything', eveyrthing: 'everything', evreything: 'everything', bord: 'board', baord: 'board', borad: 'board', unod: 'undo', udno: 'undo', zoon: 'zoom', moev: 'move', delet: 'delete', delte: 'delete', remov: 'remove' };
-function oneOff(a, b) {
-  if (Math.abs(a.length - b.length) > 1) return false;
-  let i = 0; while (i < a.length && a[i] === b[i]) i += 1; const x = a.slice(i), y = b.slice(i);
-  return x.slice(1) === y.slice(1) || x === y.slice(1) || x.slice(1) === y || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
-}
-const spelled = (w) => SLIPS[w] || (w.length > 4 && !REAL.has(w) && !SPELLED.includes(w) ? SPELLED.find((good) => oneOff(w, good)) : null);
+const SPELLED = 'everything except delete remove connect disconnect duplicate rename refresh select arrange organize between beside bigger smaller number usage whiteboard background together another column resize align swap group'.split(' ');
+const REAL = new Set('excepts expect accept accepts deleted deletes removed removes remover remote connects connected renamed renames refreshed selects selected arranged arranges organized organizes organizer beside besides numbers numbered bigger biggest smaller usages duplicated duplicates whiteboards backgrounds columns columnist resized resizes aligned aligns malign groups grouped grope croup swamp swaps'.split(' '));
+const SLIPS = { claer: 'clear', cler: 'clear', clera: 'clear', celar: 'clear', clar: 'clear', clearr: 'clear', evything: 'everything', evrthing: 'everything', everyhting: 'everything', everthing: 'everything', eveyrthing: 'everything', evreything: 'everything', bord: 'board', baord: 'board', borad: 'board', unod: 'undo', udno: 'undo', zoon: 'zoom', moev: 'move', delet: 'delete', delte: 'delete', remov: 'remove', nxt: 'next', nex: 'next', neext: 'next', tidey: 'tidy', backround: 'background', colum: 'column', colums: 'columns', togther: 'together', togeather: 'together', eachother: 'each other', udo: 'undo', redoo: 'redo', reame: 'rename', mov: 'move', moove: 'move', mve: 'move', mak: 'make', mke: 'make', swich: 'switch', swith: 'switch', themselfs: 'themselves' };
+// Short words are only read through two letters that changed places: "mvoe", "sawp". One letter off would often be another word.
+const SWAPPED = 'move make undo redo zoom swap copy tidy next show dark find link side size left down group more'.split(' ');
+const turned = (a, b) => a.length === b.length && a !== b && oneOff(a, b) && [...a].sort().join('') === [...b].sort().join('');
+const spelled = (w) => SLIPS[w] || (w.length > 4 && !REAL.has(w) && !SPELLED.includes(w) ? SPELLED.find((good) => oneOff(w, good)) : null) || (REAL.has(w) || SWAPPED.includes(w) ? null : SWAPPED.find((good) => turned(w, good)));
 const OWN_WORDS = /\b(?:saying|says?|cal+ed|named|titled|label+ed)\b|:|"/i;
 
 /** The same sentence with the board's own words spelled out. What a note should say, or a name, is left exactly as it is. */

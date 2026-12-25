@@ -36,6 +36,9 @@ test('an answer is fitted to the shape, and what is missing is null', () => {
   const shape = { emails: [{ from: '', at: '' }], total: 0 };
   assert.deepEqual(conform({ emails: [{ from: 'Ada' }] }, shape), { emails: [{ from: 'Ada', at: null }], total: null }); assert.deepEqual(conform(null, shape), { emails: [], total: null }); assert.deepEqual(conform({ emails: 'none', total: 0 }, shape), { emails: [], total: 0 });
   assert.equal(conform(Array(900).fill('x'), ['']).length, 500);
+  // A moment comes in the kind the drawing expects, and a length of time is never shown as a day in 1970.
+  const limit = { limits: [{ resetsAt: 0, left: 0 }] }; const at = (resetsAt) => conform({ limits: [{ resetsAt, left: 7200000 }] }, limit).limits[0]; assert.deepEqual(at('2026-12-28T09:00:00-05:00'), { resetsAt: Date.UTC(2026, 11, 28, 14), left: 7200000 }); assert.equal(at(1798466400000).resetsAt, 1798466400000);
+  for (const bad of [7200000, 0, 'in 2 hours', null]) assert.equal(at(bad).resetsAt, null); assert.equal(conform({ sentAt: '2026-12-28T09:00:00Z' }, { sentAt: '' }).sentAt, '2026-12-28T09:00:00Z');
 });
 
 /* ---- Read only ---- */

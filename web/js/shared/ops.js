@@ -25,7 +25,7 @@ export const DEFAULT_SIZE = {
   ink: { w: 0, h: 0 },
 };
 
-const LIMIT = { coord: 1e6, size: 8000, text: 8000, title: 200, points: 4000, ops: 500, items: 2000, saved: 200_000 };
+const LIMIT = { coord: 1e6, size: 8000, text: 8000, title: 200, points: 4000, ops: 5000, items: 2000, saved: 200_000 };
 
 export function emptyBoard() {
   return { schema: 1, rev: 0, items: {}, order: [], dismissed: [] };
@@ -48,18 +48,25 @@ export function byNumber(board, n) {
   return board.order.map((id) => board.items[id]).find((item) => item.n === n) || null;
 }
 
+/** Everything with a number, in the order of the numbers. */
+export const numbered = (board) => board.order.map((id) => board.items[id]).filter((i) => isNumbered(i.type)).sort((a, b) => (a.n || 1e6) - (b.n || 1e6));
+
 /** The numbers have no gaps: with 1, 2, 4 and 5 left, 4 becomes 3 and 5 becomes 4. Gives { id: new number } for those that change. */
 export function closedUp(board, without = []) {
   const gone = new Set(without);
-  const left = board.order.map((id) => board.items[id]).filter((i) => isNumbered(i.type) && !gone.has(i.id)).sort((a, b) => (a.n || 1e6) - (b.n || 1e6));
-  return Object.fromEntries(left.map((item, i) => [item, i + 1]).filter(([item, n]) => item.n !== n).map(([item, n]) => [item.id, n]));
+  return Object.fromEntries(numbered(board).filter((i) => !gone.has(i.id)).map((item, i) => [item, i + 1]).filter(([item, n]) => item.n !== n).map(([item, n]) => [item.id, n]));
 }
-/** Says which numbers changed after a removal, for people who call things by number. Empty when none did. */
-export function sayClosedUp(board, without) {
-  const moved = Object.entries(closedUp(board, without)).map(([id, n]) => [board.items[id].n, n]); if (!moved.length) return '';
-  const list = (all) => (all.length < 2 ? String(all[0]) : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`);
-  return moved.length > 4 ? 'The numbers after it closed up.' : `${list(moved.map(([a]) => a))} ${moved.length > 1 ? 'are' : 'is'} now ${list(moved.map(([, b]) => b))}.`;
+/** Which numbers changed, for people who call things by number: [[4, 3], [5, 4], [6, 5]] is "4 to 6 are now 3 to 5." Empty when none did. */
+export function sayMoved(moved) {
+  const runs = [];
+  for (const [from, to] of [...moved].sort((a, b) => a[0] - b[0])) { const run = runs.at(-1); if (run && from === run.from + run.more + 1 && to === run.to + run.more + 1) run.more += 1; else runs.push({ from, to, more: 0 }); }
+  if (runs.length > 3) return 'The other numbers changed too, so none is missing.';
+  const span = (first, more) => (more > 1 ? `${first} to ${first + more}` : more ? `${first} and ${first + 1}` : String(first));
+  const all = runs.map(({ from, to, more }) => `${span(from, more)} ${more ? 'are' : 'is'} now ${span(to, more)}`);
+  return all.length ? `${all.length > 1 ? `${all.slice(0, -1).join(', ')}, and ${all.at(-1)}` : all[0]}.` : '';
 }
+/** Says which numbers a removal changes. */
+export const sayClosedUp = (board, without) => sayMoved(Object.entries(closedUp(board, without)).map(([id, n]) => [board.items[id].n, n]));
 
 const fail = (message) => { throw new Error(message); };
 const num = (v, name, max) => (Number.isFinite(v) && Math.abs(v) <= max ? Math.round(v * 100) / 100 : fail(`${name} must be a number up to ${max}`));
@@ -70,7 +77,7 @@ const idText = (v, name) => (typeof v === 'string' && /^[\w-]{1,80}$/.test(v) &&
 const itemAt = (board, id) => (typeof id === 'string' && Object.hasOwn(board.items, id) ? board.items[id] : null);
 
 /** The words a person typed into a drawing to look something up. */
-const words = (v) => Object.fromEntries(Object.entries(v).slice(0, 4).filter(([k]) => /^[a-z]\w{0,19}$/i.test(k) && !(k in Object.prototype)).map(([k, t]) => [k, str(t, k, 120)]));
+const words = (v) => Object.fromEntries(Object.entries(v).slice(0, 4).filter(([k]) => /^[a-z]\w{0,19}$/i.test(k) && !(k in Object.prototype)).map(([k, t]) => [k, str(t, k, 600)]));
 
 function end(v, name) {
   if (v && typeof v === 'object' && typeof v.id === 'string') return { id: idText(v.id, name) };
@@ -126,7 +133,7 @@ export const gapsIn = (ask) => [...new Set([...String(ask || '').matchAll(BLANKS
 /** A question whose gaps are all empty waits for the person to type something. */
 export const isBlank = (feed) => { const gaps = gapsIn(feed.ask); return gaps.length > 0 && !gaps.some((g) => feed.values?.[g]); };
 /** A drawing that sends typed words to the web may hold nothing private, or its script could send that along. */
-export const isOutside = (feed) => feed.from === 'web' || feed.from === 'twitch';
+export const isOutside = (feed) => feed.from === 'web' || feed.from === 'twitch' || feed.from === 'youtube';
 export const asksOut = (feeds) => (feeds || []).some((f) => isOutside(f) && gapsIn(f.ask).length > 0);
 
 const REQUIRED = {
@@ -160,21 +167,36 @@ export function cleanItem(raw) {
 /**
  * Apply ops to a board in place. All or nothing: a bad op throws and the board is left as it was.
  * Ops: {op:'add', item, index?} · {op:'update', id, patch} · {op:'remove', ids} · {op:'order', id, to:'front'|'back'|index} · {op:'number', of:{id: number}}
- * Whatever is removed, the numbers left close up in the same change.
+ * Whatever is done, the numbers run from 1 without a gap afterwards, and those that changed come last in `applied`.
  * Returns { applied, inverse }. `applied` is what other clients replay; `inverse` undoes it.
  */
 export function applyOps(board, ops) {
   if (!Array.isArray(ops) || ops.length === 0) fail('ops must be a non-empty list');
   if (ops.length > LIMIT.ops) fail(`at most ${LIMIT.ops} changes at once`);
-  const applied = [];
-  const inverse = [];
+  let applied = [];
+  let inverse = [];
+  const before = new Map(numbered(board).map((i) => [i.id, i.n]));
   try {
     for (const op of ops) applyOne(board, op, applied, inverse);
-    if (applied.some((o) => o.op === 'remove') && !applied.some((o) => o.op === 'number')) { const of = closedUp(board); if (Object.keys(of).length) applyOne(board, { op: 'number', of }, applied, inverse); }
   } catch (error) {
     for (const op of inverse) applyOne(board, op, [], []);
+    for (const [id, n] of before) { if (n) board.items[id].n = n; else delete board.items[id].n; }
     throw error;
   }
+  // An arrow to something another page just removed is left out. What was made together with it stays.
+  const loose = new Set(applied.filter((o) => o.op === 'add' && o.item.type === 'arrow' && [o.item.from, o.item.to].some((e) => e.id && !itemAt(board, e.id))).map((o) => o.item.id));
+  if (loose.size) {
+    applied = applied.filter((o) => !loose.has(o.id || o.item?.id)); inverse = inverse.filter((o) => !(o.op === 'remove' && loose.has(o.ids[0])) && !loose.has(o.id));
+    for (const id of loose) delete board.items[id];
+    board.order = board.order.filter((id) => !loose.has(id));
+  }
+  for (const [id, n] of Object.entries(closedUp(board))) board.items[id].n = n;
+  // Numbers go last both ways: only when everything is back in its place can each one get its own number again.
+  const told = new Map([...before, ...applied.filter((o) => o.op === 'add').map((o) => [o.item.id, o.item.n])]);
+  const now = Object.fromEntries(numbered(board).filter((i) => i.n !== told.get(i.id)).map((i) => [i.id, i.n]));
+  const was = Object.fromEntries([...before].filter(([id, n]) => n && board.items[id]?.n !== n));
+  if (Object.keys(now).length) applied.push({ op: 'number', of: now });
+  if (Object.keys(was).length) inverse.push({ op: 'number', of: was });
   if (applied.length) board.rev += 1;
   return { applied, inverse };
 }
@@ -223,17 +245,12 @@ function applyOne(board, op, applied, inverse) {
       return;
     }
     case 'number': {
-      const of = Object.fromEntries(Object.entries(op.of || {}).filter(([id, n]) => itemAt(board, id) && isNumbered(board.items[id].type) && Number.isInteger(n) && n > 0 && n < 1e5));
-      // An item that came meanwhile and holds one of these numbers gets the next free one.
-      const taken = new Set(Object.values(of)); if (taken.size !== Object.keys(of).length) fail('two items cannot have one number');
-      const held = board.order.map((id) => board.items[id]).filter((i) => i.n && !Object.hasOwn(of, i.id)); const used = new Set([...taken, ...held.map((i) => i.n)]);
-      for (const item of held) if (taken.has(item.n)) { let n = 1; while (used.has(n)) n += 1; used.add(n); of[item.id] = n; }
-      const before = Object.fromEntries(Object.keys(of).map((id) => [id, board.items[id].n]));
-      if (!Object.keys(of).length) return;
-      for (const [id, n] of Object.entries(of)) board.items[id].n = n;
-      applied.push({ op: 'number', of });
-      undo({ op: 'number', of: before });
-      return;
+      const of = new Map(Object.entries(op.of || {}).filter(([id, n]) => itemAt(board, id) && isNumbered(board.items[id].type) && Number.isInteger(n) && n > 0 && n < 1e5));
+      const taken = new Set(of.values()); if (taken.size !== of.size) fail('two items cannot have one number');
+      // What it does not name, such as an item that came meanwhile, keeps its place in line and takes the numbers left over.
+      let n = 0; const next = () => { do n += 1; while (taken.has(n)); return n; };
+      for (const item of numbered(board)) item.n = of.get(item.id) ?? next();
+      return; // applyOps tells which ones changed
     }
     case 'order': {
       const at = board.order.indexOf(op.id);

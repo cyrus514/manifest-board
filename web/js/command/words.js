@@ -1,14 +1,23 @@
 // Reads the words people say: numbers, lists of numbers, names, colours and filler. Pure, no DOM.
-import { byNumber, isDrawn, isNumbered } from '../shared/ops.js';
+import { boxOf, byNumber, isDrawn, isNumbered } from '../shared/ops.js';
 
 /** Whether a sentence names a place outside the board: their browser, an app that is open or connected, or a website. */
 export function elsewhere(text, sources = []) {
   if (/\b(?:my|the|in|on|from) (?:browser|screen|other apps?)\b|\b[\w-]+\.(?:com|org|net|edu|io|tv|co|app|dev)\b/i.test(text)) return true;
   // "Go to Canvas and chart my grades": nobody says that about a card.
   if (/^(?:go (?:to|on|in|into)|open|check|look (?:at|in|on|through)|log ?in to) (?!#?\d)(?!(?:the |my )?(?:cards?|notes?|sessions?|board|table|chart|list|drawing)\b).+? and (?:then )?(?:chart|graph|plot|make|draw|show|list|tell|put|visuali[sz]e|get|pull|check|see|find|count|compare|read)\b/i.test(text)) return true;
+  return appsIn(text, sources).length > 0;
+}
+// Apps people name although nothing on this Mac has told the board about them.
+const KNOWN = ['discord', 'slack', 'youtube', 'reddit', 'instagram', 'whatsapp', 'telegram', 'facebook', 'tiktok', 'netflix', 'amazon', 'google', 'gmail', 'outlook', 'github', 'figma', 'jira', 'trello', 'notion', 'spotify', 'safari', 'chrome', 'firefox', 'finder', 'photoshop', 'excel', 'powerpoint', 'xcode', 'vs code', 't3 code', 't3 chat', 'chatgpt'];
+const spaced = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `;
+function appsIn(text, sources) {
   const names = (sources || []).flatMap((s) => (s.id === 'screen' ? (s.open || []).map((n) => n.replace(/ \(.*\)$/, '')) : ['session', 'web', 'mac'].includes(s.id) ? [] : [s.name]));
-  const low = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
-  return names.some((n) => n && low.includes(` ${n.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `));
+  const low = spaced(text); return [...new Set([...names.filter(Boolean).map((n) => spaced(n).trim()), ...KNOWN])].filter((n) => n && low.includes(` ${n} `));
+}
+/** "Usage in T3 Code", "my messages from Discord": what they mean is in that app, whatever is on the board. */
+function insideApp(text, sources) {
+  const low = spaced(text); return elsewhere(text) || appsIn(text, sources).some((n) => new RegExp(`\\S (?:in|on|from|inside|at|via) (?:the |my )?${n.replace(/\./g, '\\.')} `).test(low));
 }
 
 /** Thrown by the grammar when a command is clear but cannot be done. `parse` turns it into {kind:'problem'}. */
@@ -17,8 +26,8 @@ export class Problem extends Error {
 }
 
 /* ---- Filler ---- */
-const LEAD = /^(?:(?:ok(?:ay)?|so|u[mh]+|er+m?|hey|hi|well|now|please|just|alright|all right|and|then|also|manifest|claude|actually|yeah|yes|great|cool|perfect|maybe|go ahead and|(?:can|could|would|will) you|(?:can|could|may) i|(?:can|could) we|i(?: would|'d) like (?:you )?to|i (?:want|need) (?:you )?to|let's|let us|let me)(?=[\s,.!?:;-]|$)[\s,.!?:;-]*)+/i;
-const TAIL = /[\s,.!?;:]*(?:(?<=[\s,.!?;:])(?:please|thanks|thank you|now|right now|for me|okay|ok|will you|would you|if you can))?[\s,.!?;:]*$/i;
+const LEAD = /^(?:(?:ok(?:ay)?|so|like|u+h*m+|u+h+|er+m?|hm+|hey|hi|yo|well|now|please|just|alright|all right|and|then|also|manifest|claude|actually|basically|yeah|yep|yes|great|cool|nice|perfect|maybe|go ahead and|go and|(?:can|could|would|will) you|(?:can|could|may) i|(?:can|could) we|you (?:can|could|should)|we (?:should|need to|have to)|i(?: would|'d)? (?:like|love) (?:you )?to|i (?:want|need|have) (?:you )?to|i (?:wanna|gotta)|i'?m trying to|is it possible to|are you able to|let's|lets|let us|let me)(?=[\s,.!?:;-]|$)[\s,.!?:;-]*)+/i;
+const TAIL = /[\s,.!?;:]*(?:(?<=[\s,.!?;:])(?:please|(?:and )?(?:thanks|thank you)(?: (?:so|very) much| a lot)?|now|right now|for me|okay|ok|will you|would you|if (?:you can|you could|possible|you don'?t mind)|real quick|quickly|instead|as well|or something|or whatever|you know)|(?<=,\s?)(?:claude|manifest|man|bro|dude|buddy|mate))?[\s,.!?;:]*$/i;
 
 export const straighten = (text) => String(text ?? '').replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").replace(/→|->/g, ' to ').replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').trim();
 export const stripLead = (text) => text.replace(LEAD, '').trim();
@@ -141,8 +150,11 @@ export const STATE_WORD = Object.keys(STATES).join('|');
 /** A card whose session is no longer listed has ended. */
 export const stateOf = (item, sessions) => sessions.find((s) => s.id === item.sessionId)?.state || 'ended';
 
-const PRONOUN = /^(?:this|it|that|these|those|them|both|both of (?:them|these|those)|all of (?:these|those|them)|(?:the |my |this )?(?:current )?selection|(?:the )?selected (?:items?|things?|ones?|cards?|notes?)|(?:what(?:'s| is)|everything|all) selected|(?:this|that) (?:one|card|note|item|box|chart|session|frame|shape|text|drawing|picture)|(?:these|those) (?:ones|cards|notes|items|boxes|charts|sessions|things|shapes|two|three|four))$/;
-const EVERYTHING = /^(?:everything|all|all of it|all (?:the )?(?:items|things)|everything on (?:the|this) board|the (?:whole )?board|the lot)$/;
+const PRONOUN = /^(?:this|it|that|these|those|them|both|both of (?:them|these|those)|(?:them|these|those) (?:both|all)|all of (?:these|those|them)|(?:the |my |this )?(?:current )?selection|(?:the )?selected (?:items?|things?|ones?|cards?|notes?)|(?:what(?:'s| is)|everything|all) selected|(?:this|that) (?:one|card|note|item|box|chart|session|frame|shape|text|drawing|picture)|(?:these|those) (?:ones|cards|notes|items|boxes|charts|sessions|things|shapes|two|three|four))$/;
+const SEVERAL = /^(?:these|those|them|both|all)\b/;
+const EVERYTHING = /^(?:(?:every ?(?:thing|single thing)|all|all of it|all(?: of)?(?: (?:the|my|this|these))? (?:items|things|stuff)|it all|the whole thing)(?: (?:on|in) (?:the|this|my) (?:whole )?(?:board|screen))?|the (?:whole )?board|the lot)$/;
+const EXCEPT = /^(.+?),? (?:except(?: for)?|but(?: not)?|besides|apart from|other than) (.+)$/;
+const REST = /^(?:everything else|(?:all )?the (?:rest|others|other ones)|all the others?)$/;
 
 /** Titles come from Claude Code, so a session is found by its title, project or branch. */
 export const wordsOfItem = (item, sessions) => {
@@ -161,7 +173,54 @@ export function mentions(text, words) {
 /** Everything a person can see on the board. Scenes are saved views, not things. */
 export const seen = (board) => board.order.map((id) => board.items[id]).filter((i) => isDrawn(i.type));
 const listOf = (ctx) => seen(ctx.board);
-const VAGUE = /^(?:new|first|next|other|same|big|small|right|left|top|bottom|middle|whole|entire|different|single|second|third|main)$/;
+const VAGUE = /^(?:next|other|same|whole|entire|different|single|main)$/;
+
+/* ---- Names: "twitch", "the usage", "what needs me" ---- */
+const A_KIND = /^(?:ones?|cards?|things?|items?|stuff|tiles?|panels?|widgets?|charts?|graphs?|tables?|lists?|drawings?|visuals?|box(?:es)?|notes?|sessions?)$/;
+const WEAK = /^(?:you|your|what|who|which|it|its|this|that|there|here|just|only|also|ones?|things?|cards?|items?|stuff)$/;
+/** "What needs me" and "What needs you" are one name. */
+const spoken = (text) => fold(text.replace(/['\u2019]s\b/g, '')).replace(/\b(?:me|i|us)\b/g, 'you').replace(/\b(?:my|our)\b/g, 'your');
+/** What somebody could call a thing: its title, what it says, and the apps it reads. */
+const calledIn = (item, ctx) => spoken([wordsOfItem(item, ctx.sessions), ...(item.feeds || []).map((f) => (['session', 'web', 'board', 'mac'].includes(f.from) ? '' : f.from === 'screen' ? f.app || '' : f.from === 'ai-usage' ? 'ai claude usage' : f.from.replace(/-/g, ' ')))].join(' ')).split(' ');
+/** One letter wrong, missing, doubled or swapped with the next. */
+export function oneOff(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i += 1; const x = a.slice(i), y = b.slice(i);
+  return x.slice(1) === y.slice(1) || x === y.slice(1) || x.slice(1) === y || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+}
+const stem = (w) => w.replace(/ies$/, 'y').replace(/(?<=[^s]{2})s$/, '');
+const same = (said, word, slips) => said === word || stem(said) === stem(word) || (said.length > 3 && word.startsWith(said)) || (slips && said.length > 3 && word.length > 4 && oneOff(said, word));
+
+/** Everything on the board that a bare name fits. "A usage chart" is a new one, so it fits nothing. */
+export function named(phrase, ctx, among = null) {
+  const text = spoken(phrase).replace(/^(?:the|your) /, ''); if (!text || /^(?:a|an|another|some|any|new|more) /.test(text)) return [];
+  const all = (among || listOf(ctx)).filter((i) => i.n); const bare = text.replace(/ (?:ones?|cards?|things?|charts?|drawings?|panels?)$/, '');
+  const exact = all.filter((i) => [text, bare].includes(spoken(i.title || i.text || '').replace(/^(?:the|your) /, ''))); if (exact.length) return exact;
+  if (insideApp(phrase, ctx.sources)) return [];
+  const words = text.split(' ').filter((w) => !SKIP.has(w)); const told = words.filter((w) => !A_KIND.test(w));
+  const asked = words.filter((w) => !/^(?:ones?|cards?|things?|items?|stuff)$/.test(w)); if (!asked.some((w) => !WEAK.test(w))) return [];
+  for (const [need, slips] of [[asked, false], [told, false], [told, true]]) {
+    const found = need.some((w) => !WEAK.test(w)) ? all.filter((i) => { const have = calledIn(i, ctx); return need.every((w) => have.some((h) => same(w, h, slips))); }) : [];
+    if (found.length) return found;
+  }
+  return [];
+}
+const whichOne = (found, name) => { const plates = found.map((i) => i.n).filter(Boolean); return new Problem(plates.length ? `${plates.length} things fit ${name ? `"${name}"` : 'that'}: ${listed(plates)}. Say the number you mean.` : `There are ${found.length} of those. Say which items it is between.`); };
+
+/** "The second one", "the left one", "the biggest chart": by number, place or size. All that come too close to call, or null when the word is none of these. */
+const NTH = 'first second third fourth fifth sixth seventh eighth ninth tenth'.split(' ');
+function standing(word, all, ctx) {
+  if (NTH.includes(word)) return all.filter((i) => i.n).sort((a, b) => a.n - b.n).slice(NTH.indexOf(word)).slice(0, 1);
+  if (/^(?:last|latest|new|newest|most recent|oldest)$/.test(word)) { const by = word === 'oldest' ? -1 : 1; return all.length ? [all.reduce((a, b) => (by * ((b.createdAt || 0) - (a.createdAt || 0)) >= 0 ? b : a))] : []; }
+  const side = word.match(/^(?:far )?(?:(top|upper|bottom|lower|middle|cent(?:er|re))(?:most)?)?(?:(?:^| )(?:far )?(left|right)(?:most)?)?(?: hand)?$/); const size = word.match(/^(?:(big|large|huge)|small|tiny)(?:g?er|g?est|r|st)?$/);
+  if (!size && !(side && (side[1] || side[2]))) return null;
+  const box = new Map(all.map((i) => [i, boxOf(ctx.board, i)])); const mid = (i) => { const b = box.get(i); return [b.x + b.w / 2, b.y + b.h / 2]; };
+  const [xs, ys] = [0, 1].map((k) => all.map((i) => mid(i)[k])); const want = [side?.[2] === 'left' ? Math.min(...xs) : side?.[2] ? Math.max(...xs) : null, /top|upper/.test(side?.[1]) ? Math.min(...ys) : /bottom|lower/.test(side?.[1]) ? Math.max(...ys) : null];
+  if (side && want.every((v) => v === null)) [xs, ys].forEach((v, k) => { want[k] = (Math.min(...v) + Math.max(...v)) / 2; });
+  const off = (i) => (size ? (size[1] ? -1 : 1) * box.get(i).w * box.get(i).h : Math.hypot(...mid(i).map((v, k) => (want[k] === null ? 0 : v - want[k]))));
+  const order = all.map((i) => [off(i), i]).sort((a, b) => a[0] - b[0]); const near = size ? Math.abs(order[0]?.[0] || 0) * 0.05 : 60;
+  return order.filter(([v]) => v - order[0][0] <= near).map(([, i]) => i);
+}
 
 /**
  * Turns a spoken reference into items: numbers, "this", "all notes", "ended sessions", "the parser session".
@@ -169,15 +228,23 @@ const VAGUE = /^(?:new|first|next|other|same|big|small|right|left|top|bottom|mid
  * Throws Problem for an unknown number, an empty selection, or a name that fits two things.
  */
 export function refs(phrase, ctx, options = {}) {
-  const text = phrase.trim().toLowerCase().replace(/[.!?,;:]+$/, '').replace(/\s+/g, ' ');
+  const text = phrase.trim().toLowerCase().replace(/[.!?,;:]+$/, '').replace(/\s+/g, ' ').replace(/ (?:&|\+|plus) /g, ' and ');
   if (!text) return null;
+  const live = (ids) => (ids || []).filter((id) => ctx.board.items[id]); const meant = live(ctx.selection).length ? live(ctx.selection) : live(ctx.recent);
   if (PRONOUN.test(text)) {
-    const live = (ids) => (ids || []).filter((id) => ctx.board.items[id]);
-    const ids = live(ctx.selection).length ? live(ctx.selection) : live(ctx.recent);
-    if (!ids.length) throw new Problem('Nothing is selected. Say which one by the number on its plate.');
-    return { ids };
+    const plates = listOf(ctx).filter((i) => i.n).map((i) => i.id); const several = SEVERAL.test(text);
+    if (meant.length > (several && options.loose === 'all' ? 1 : 0)) return { ids: meant };
+    // "It" with one thing on the board, "both" with two: nothing else can be meant. "Line them up" is about everything.
+    if (options.loose && plates.length === (several ? 2 : 1)) return { ids: plates };
+    if (options.loose === 'all' && several && !/both|two|three|four/.test(text) && plates.length) return { ids: plates, everything: true };
+    throw new Problem('Nothing is selected. Say which one by the number on its plate.');
   }
   if (EVERYTHING.test(text)) return options.everything === false ? null : { ids: listOf(ctx).map((i) => i.id), everything: true };
+  const but = options.everything === false ? null : REST.test(text) ? { all: 'everything', less: meant } : text.match(EXCEPT);
+  if (but) {
+    const all = refs(but.all || but[1], ctx, options); const less = all && (but.less || refs(but[2], ctx, options)?.ids);
+    if (all?.ids.length > 1 && less?.length) return { ids: all.ids.filter((id) => !less.includes(id)) };
+  }
 
   const numbers = numbersIn(text, options);
   if (numbers) return { ids: idsOfNumbers(numbers, ctx) };
@@ -195,8 +262,16 @@ export function refs(phrase, ctx, options = {}) {
     return { ids: found.map((i) => i.id), kind: name };
   }
 
-  const one = oneNamed(text, ctx);
+  const run = text.match(new RegExp(`^(?:the |my )?(first|last) (?:(couple)|(${NUMBER}))(?: (?:of them|ones|cards|things|items|charts|drawings))?$`));
+  if (run) { const list = listOf(ctx).filter((i) => i.n).sort((a, b) => a.n - b.n); const n = run[2] ? 2 : wordToNumber(run[3]); if (n > 0 && n <= list.length) return { ids: (run[1] === 'first' ? list.slice(0, n) : list.slice(-n)).map((i) => i.id) }; }
+
+  const one = oneNamed(text.replace(/^(?:the |that )?(one|card|thing|chart|note|box) (?:that's |that is )?(?:on|at|in|to)(?: the)? ((?:far |top |bottom )?(?:left|right|top|bottom|middle|cent(?:er|re)))(?: (?:side|corner))?$/, 'the $2 $1'), ctx);
   if (one) return { ids: [one.id] };
+
+  // "The usage ones" are all of them. A bare "usage" has to be one.
+  const group = text.match(/^(?:(?:all|both)(?: of)? )?(?:the |my |those |these )?(?:two |three |four )?(.+?) (?:ones|cards|things|charts|graphs|tables|drawings|panels|lists)$/);
+  const some = group && (options.names || /ones$/.test(text)) ? named(group[1], ctx) : []; if (some.length) return { ids: some.map((i) => i.id) };
+  const exact = options.names && / and |, /.test(text) ? named(text, ctx) : []; if (exact.length === 1) return { ids: [exact[0].id] };
 
   // "3 and the red note": each side has to be a reference by itself.
   if (/ and |, /.test(text)) {
@@ -206,7 +281,14 @@ export function refs(phrase, ctx, options = {}) {
       if (parts.every(Boolean)) return { ids: [...new Set(parts.flatMap((p) => p.ids))] };
     }
   }
-  return null;
+  const fits = options.names ? named(text, ctx) : []; if (fits.length > 1 && options.names !== 'all') throw whichOne(fits, text.replace(/^(?:the|my) /, ''));
+  return fits.length ? { ids: fits.map((i) => i.id) } : null;
+}
+/** Several references a command needs at once: null when one of them is none, so "put my usage next to my calendar" is not asked about before it is known to be a move. */
+export function refsOf(phrases, ctx, options = {}) {
+  let problem = null; const found = phrases.map((p) => { try { return refs(p, ctx, options); } catch (error) { if (!(error instanceof Problem)) throw error; problem ||= error; return error; } });
+  if (found.some((f) => !f)) return null; if (problem) throw problem;
+  return found;
 }
 
 /** "the note", "the red box", "the last note", "the parser session", "the note about billing": only when exactly one thing fits. */
@@ -219,17 +301,14 @@ function oneNamed(text, ctx) {
   const name = about ? about[2] : plain[1];
   let found;
   if (!name) found = all;
-  else if (/^(?:last|latest|newest|most recent)$/.test(name)) found = all.length ? [all.reduce((a, b) => ((b.createdAt || 0) >= (a.createdAt || 0) ? b : a))] : [];
   else if (VAGUE.test(name)) return null;
-  else {
+  else if (!about && all.length && (found = standing(name, all, ctx))) { /* by place, size or order */ } else {
     const color = !about && new RegExp(`^${COLOR}$`).test(name) ? colorOf(name) : null;
     const words = keywords(name);
     found = color ? all.filter((i) => i.color === color.token) : all.filter((i) => mentions(wordsOfItem(i, ctx.sessions), words));
+    if (!found.length && !color) found = named(name, ctx, all);
   }
-  if (found.length > 1) {
-    const plates = found.map((i) => i.n).filter(Boolean);
-    throw new Problem(plates.length ? `${plates.length} things fit that: ${listed(plates)}. Say the number you mean.` : `There are ${found.length} of those. Say which items it is between.`);
-  }
+  if (found.length > 1) throw whichOne(found);
   return found[0] || null;
 }
 
@@ -250,7 +329,7 @@ export function leadingRefs(text, ctx, options = {}) {
   for (let n = Math.min(words.length - 1, 12); n > 0; n -= 1) {
     const head = words.slice(0, n).join(' ');
     if (/(?:,|\band|\bto)$/i.test(head)) continue;
-    if (n === 1 && PRONOUN.test(head.toLowerCase())) return [refs(head, ctx).ids, words.slice(n).join(' ')];
+    if (n < 3 && PRONOUN.test(head.toLowerCase())) return [refs(head, ctx).ids, words.slice(n).join(' ')];
     const numbers = numbersIn(head, { ...options, sounds: false });
     if (numbers) return [idsOfNumbers(numbers, ctx), words.slice(n).join(' ')];
   }

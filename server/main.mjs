@@ -145,7 +145,7 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
@@ -164,7 +164,7 @@ async function route(req, res) {
     if (added.length) store.undismiss(added);
     return json(res, 200, result);
   }
-  if (key === 'POST /api/undo') return json(res, 200, store.undo());
+  if (key === 'POST /api/undo') { const { rev } = await readJson(req); return json(res, 200, store.undo(Number.isInteger(rev) ? rev : undefined)); }
   if (key === 'POST /api/redo') return json(res, 200, store.redo());
   if (key === 'POST /api/ai') {
     const body = await readJson(req);
@@ -192,7 +192,7 @@ async function route(req, res) {
     const had = old?.saved?.names || []; const names = [...new Set([...found.names, ...had])].slice(0, 20);
     const result = old ? store.commit([{ op: 'update', id: old.id, patch: { saved: { names } } }], { label: 'Filled your Twitch list' }) : addReady({ name: 'twitch-live', at, saved: { names } });
     const id = old?.id || result.applied[0].item.id;
-    return json(res, 200, { id, n: store.board.items[id].n, names: found.names, pinned: found.pinned, app: found.app, added: !old });
+    return json(res, 200, { id, rev: result.rev, n: store.board.items[id].n, names: found.names, pinned: found.pinned, app: found.app, added: !old });
   }
   if (key === 'POST /api/ready') return json(res, 200, addReady(await readJson(req)));
   if (key === 'POST /api/visual-height') { const { id, visualId, h } = await readJson(req); return json(res, 200, { h: makeRoom(id, visualId, h) }); }

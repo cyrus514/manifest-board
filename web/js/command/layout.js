@@ -93,8 +93,8 @@ function movable(board, ids) {
   return ids.filter((id) => board.items[id].type !== 'arrow' && !framed.has(id));
 }
 
-/** Puts items in a row, a column or a grid, in the order given, clear of everything else. */
-export function arrange(board, ids, mode, columns = 0) {
+/** Puts items in a row, a column or a grid, in the order given, clear of everything else. `lean` is where a smaller one sits in its place: 0 is top or left, 1 is bottom or right. */
+export function arrange(board, ids, mode, columns = 0, lean = 0) {
   const list = movable(board, ids);
   const boxes = list.map((id) => boxOf(board, board.items[id]));
   const cols = mode === 'row' ? list.length : mode === 'column' ? 1 : Math.min(list.length, columns || Math.ceil(Math.sqrt(list.length)));
@@ -109,10 +109,45 @@ export function arrange(board, ids, mode, columns = 0) {
   if (taken.some((b) => overlaps({ ...at, w, h }, b, GAP / 2))) at = spaceNear(board, w, h, centre(all), own);
   const moves = new Map();
   list.forEach((id, i) => {
-    const by = [Math.round(at.x + xs[i % cols] - boxes[i].x), Math.round(at.y + ys[Math.floor(i / cols)] - boxes[i].y)];
+    const c = i % cols; const r = Math.floor(i / cols);
+    const by = [Math.round(at.x + xs[c] + (mode === 'column' ? (widths[c] - boxes[i].w) * lean : 0) - boxes[i].x), Math.round(at.y + ys[r] + (mode === 'row' ? (heights[r] - boxes[i].h) * lean : 0) - boxes[i].y)];
     for (const part of withContents(board, [id])) moves.set(part, by);
   });
   return { ops: shiftOps(board, moves), box: { ...at, w, h } };
+}
+
+/** How far to move items so they end up past everything else on one side, or at one of its corners. Null when nothing else is there. */
+export function toEdge(board, ids, side, up) {
+  const all = boundsOf(without(board, withContents(board, ids))); const b = boundsOf(board, ids); if (!all) return null;
+  const y = up === 'top' ? Math.min(b.y, all.y - GAP - b.h) : up === 'bottom' ? Math.max(b.y, all.y + all.h + GAP) : b.y;
+  const x = up ? (side === 'left' ? all.x : side === 'right' ? all.x + all.w - b.w : b.x) : side === 'left' ? Math.min(b.x, all.x - GAP - b.w) : Math.max(b.x, all.x + all.w + GAP);
+  return [x - b.x, y - b.y];
+}
+/** The middle of the gap between two things, or null when the items do not fit in it. */
+export function gapBetween(board, ids, one, two) {
+  const [a, b] = [one, two].map((id) => boxOf(board, board.items[id])); const s = boundsOf(board, ids); const [p, q] = [centre(a), centre(b)];
+  const across = Math.abs(p.x - q.x) >= Math.abs(p.y - q.y); const [k, size] = across ? ['x', 'w'] : ['y', 'h']; const [first, last] = a[k] <= b[k] ? [a, b] : [b, a];
+  if (last[k] - first[k] - first[size] < s[size] + GAP) return { across, first: first === a ? one : two, last: first === a ? two : one };
+  const mid = (first[k] + first[size] + last[k]) / 2 - s[size] / 2; const side = across ? (p.y + q.y) / 2 - s.h / 2 : (p.x + q.x) / 2 - s.w / 2;
+  const at = across ? { x: mid, y: side } : { x: side, y: mid }; const own = withContents(board, ids);
+  const blocked = without(board, own).order.map((id) => board.items[id]).filter(solid).some((i) => overlaps({ ...at, w: s.w, h: s.h }, boxOf(board, i)));
+  return { across, first: first === a ? one : two, last: first === a ? two : one, ...(!blocked && { by: [at.x - s.x, at.y - s.y] }) };
+}
+/** Things that grow push what was beside or below them along, so nothing gets covered. `sizes` maps an id to its new { w, h }. */
+export function roomFor(board, sizes) {
+  const framed = new Set(board.order.filter((id) => board.items[id].type === 'frame').flatMap((id) => withContents(board, [id]).filter((x) => x !== id)));
+  const old = new Map(board.order.filter((id) => !framed.has(id) && !['arrow', 'ink'].includes(board.items[id].type) && isDrawn(board.items[id].type)).map((id) => [id, boxOf(board, board.items[id])]));
+  const now = new Map([...old].map(([id, b]) => [id, { ...b, ...sizes.get(id) }])); const line = [...sizes.keys()].filter((id) => now.has(id));
+  for (let i = 0; i < line.length && i < 400; i += 1) {
+    const was = old.get(line[i]); const box = now.get(line[i]);
+    for (const [id, other] of now) {
+      const from = old.get(id); if (id === line[i] || !overlaps(box, other) || overlaps(was, from)) continue;
+      if (from.x >= was.x + was.w) other.x = box.x + box.w + Math.min(GAP, from.x - was.x - was.w); else if (from.y >= was.y + was.h) other.y = box.y + box.h + Math.min(GAP, from.y - was.y - was.h); else continue;
+      line.push(id);
+    }
+  }
+  const moves = new Map(); for (const [id, b] of now) { const by = [Math.round(b.x - old.get(id).x), Math.round(b.y - old.get(id).y)]; if (by[0] || by[1]) for (const part of withContents(board, [id])) moves.set(part, by); }
+  return shiftOps(board, moves);
 }
 
 /** The box a frame needs around some items: room for its title at the top. */

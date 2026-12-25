@@ -7,7 +7,7 @@ import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isDrawn, isOutside, newId, SHAPES } from '../web/js/shared/ops.js';
 import { jsonIn, LOCAL } from './feeds.mjs';
-import { SYSTEM, buildMessage, handles } from './prompt.mjs';
+import { boardAsSeen, buildMessage, goneWished, handles, spelled, SYSTEM, wishOf } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
 const FAST = 'claude-haiku-5-5';
@@ -175,8 +175,17 @@ const pick = (value, list, other = {}) => { const v = String(value ?? '').toLowe
 const numberOr = (value, fallback) => { const n = parseFloat(value); return Number.isFinite(n) ? n : fallback; };
 const within = (n, low, high) => Math.min(high, Math.max(low, n));
 const yes = (value) => /^(?:true|1|yes|live)\b/i.test(String(value ?? ''));
-const REMOVE_WORDS = /\b(?:remove|delete|clear|erase|wipe|trash|discard|bin|scrap|drop|rid of|take (?:\w+ ){0,3}(?:off|away|out|down)|clean|tidy|throw|cut|undo|empty|start over|replace|swap|merge|combine|supprim\w*|efface\w*|borra\w*|elimin\w*|l[öo]sch\w*|entfern\w*)\b/i;
-export const mayRemove = (prompt) => REMOVE_WORDS.test(prompt);
+const REMOVE_WORDS = /\b(?:remove|delete|clear|erase|wipe|trash|discard|bin|scrap|drop|rid of|take (?:\w+ ){0,3}(?:off|away|out|down)|clean|tidy|throw|cut|undo|empty|hide|lose|ditch|dump|toss|chuck|reset|wip(?:e|ing)|disconnect|unlink|detach|everything else|the rest|start over|replace|swap|merge|combine|supprim\w*|efface\w*|borra\w*|elimin\w*|l[öo]sch\w*|entfern\w*)\b/i;
+export const mayRemove = (prompt) => REMOVE_WORDS.test(spelled(prompt)) || goneWished(prompt);
+/** What to call a thing in a sentence: its title or first words, never its number, which may change in the same request. */
+function called(item) {
+  const text = item.type === 'session' ? '' : String(item.title || item.text || '').replace(/\s+/g, ' ').trim();
+  return text ? `"${text.length > 40 ? `${text.slice(0, 39).trim()}…` : text}"` : { session: 'a session card', agent: 'a subagent card', arrow: 'an arrow', ink: 'a pen mark', visual: 'a drawing', image: 'a picture' }[item.type] || `a ${item.type}`;
+}
+// What Claude's own line may claim although it did not happen.
+const CLAIMS = { new: /(?:^|\b(?:and|then|while) |[,;] )(?:add(?:ing|ed)|draw(?:ing)?|drew|chart(?:ing|ed)|show(?:ing|ed)|making|made|creat(?:ing|ed)|build(?:ing)?|built|put(?:ting)?|plac(?:ing|ed))\b/i, gone: /(?:^|\b(?:and|then|while) |[,;] )(?:(?:remov|clear|delet|eras|wip)(?:ing|ed)|taking|took|hiding|hid)\b/i };
+// "3 usage drawings" and "2 of them" are amounts; "kept 3" may be a number on the board.
+const AMOUNT = "(?: of (?:them|those|these|the)\\b|(?: (?!(?:and|or|to|from|in|on|at|by|with|next|beside|under|over|above|below|is|was|are|now|as|the|an?|it|which|that|also)\\b)[a-z-]+){0,2} (?!(?:this|its|was|has|is|as|stays|shows|holds|needs|sits|keeps|goes)\\b)[a-z-]+s\\b)";
 const list = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const overlap = (a, b, gap = 0) => a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
 const copyOf = (board) => ({ ...board, order: [...board.order], items: Object.fromEntries(Object.entries(board.items).map(([id, item]) => [id, { ...item }])) });
@@ -203,18 +212,25 @@ export function heightFor(item, w) {
  * Applies one answer. Each part shows at once; the whole answer is one undo step.
  * That needs store.record(label, forward, inverse). Without it the changes are kept back and made together at the end.
  */
-export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null }) {
+export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board }) {
   const live = typeof store.record === 'function';
   const shadow = live ? null : copyOf(store.board);
   const board = () => shadow || store.board;
   const forward = []; const inverse = [];
   const names = new Map();        // the answer's own ids -> item ids
   const group = [];               // new native items placed in the drawing's own coordinates
-  const touched = []; const missing = new Set(); const refused = new Set(); const problems = new Set();
+  const touched = []; const missing = new Set(); const refused = new Set(); const lost = new Set();
+  const problems = new Set();     // sentences, or functions that give one: a number in it is read at the end, when it has settled
   const waiting = [];             // arrows whose ends have not been drawn yet
   let origin = null; let beside = null; let slot = null;
   const asked = [];               // what this answer wants from other apps
   const allowed = mayRemove(prompt);
+  const wish = wishOf(prompt); const only = wish === 'change'; // nothing new then, whatever the answer holds
+  const unasked = []; const held = [];      // new things that were left out, and the feeds that came with them
+  let replacing = false;
+  const did = { Removed: new Map(), Moved: new Map(), Changed: new Map(), Connected: new Map(), Drew: new Map() };
+  // Numbers are read once, before anything changes, because that is what the answer was written against.
+  const numbers = handles(seen).byHandle; const start = copyOf(seen).items;
 
   function commit(ops) {
     if (!ops.length) return [];
@@ -224,10 +240,12 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     inverse.unshift(...trial.inverse);
     return trial.applied;
   }
-  const touch = (id) => { if (!touched.includes(id)) touched.push(id); };
+  const touch = (id, how) => { if (!touched.includes(id)) touched.push(id); if (how) did[how].set(id, board().items[id]); };
+  /** A sentence about one item. Its number is read at the end, and without the item there is nothing to say. */
+  const about = (id, say) => () => { const n = board().items[id]?.n; return n ? say(n) : null; };
   function add(item) {
     const full = { ...item, id: newId(), by: 'claude' };
-    commit([{ op: 'add', item: full }]); touch(full.id);
+    commit([{ op: 'add', item: full }]); touch(full.id, item.type === 'arrow' ? 'Connected' : 'Drew');
     return full.id;
   }
 
@@ -237,13 +255,17 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (!key) return null;
     const id = numbers.get(key);
     if (id && board().items[id]) return board().items[id];
-    missing.add(key);
+    // Gone since: with an arrow's end, or by this answer, that needs no word. Somebody else's removal does.
+    if (!id) missing.add(key); else if (!did.Removed.has(id)) lost.add(id);
     return null;
   }
   /** Claude sometimes guesses the number its new drawing will get. Nothing was skipped then, unless the person named that number. */
   const forNew = (ref) => { const known = new Set(missing); const item = onBoard(ref); if (!item) for (const key of missing) if (!known.has(key) && !new RegExp(`(?<!\\w)${key.replace(/[^\w-]/g, '')}(?!\\w)`, 'i').test(prompt)) missing.delete(key); return item; };
-  // Numbers are read once, before anything changes, because that is what the answer was written against.
-  const numbers = handles(store.board).byHandle;
+  /** A source named by number means the item shown under it, not the one that has the number by now. */
+  const sourceOf = (of) => names.get(of) ?? (typeof of === 'string' ? of.split(/([\s,]+)/).map((word) => {
+    const id = numbers.get(word.replace(/^#/, '')); const item = id && board().items[id];
+    return !id || (item && String(item.n) === word.replace(/^#/, '')) ? word : !item ? 'gone' : item.type === 'session' ? item.sessionId : item.id;
+  }).join('') : of);
 
   const near = () => {
     const box = boundsOf(board(), targets.filter((id) => board().items[id] && board().items[id].type !== 'frame')) || boundsOf(board(), targets);
@@ -295,11 +317,11 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const apart = asksOut(wants); const named = wants.filter((f) => !apart || isOutside(f));
     if (apart && named.length < wants.length) problems.add('A drawing that looks things up on the web cannot also hold your private data, so that part was left out.');
     const unfed = [...new Set([...html.matchAll(/manifest\s*\.\s*onFeed\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]))].filter((name) => !named.some((f) => f.name === name));
-    const warn = (id) => { const { n } = board().items[id]; if (unfed.length && !problems.size) problems.add(`${n} asks for data it has no source for, so that part stays empty. Say what ${n} should show.`); else if (named.some(deaf)) problems.add(`The look-up in ${n} has nothing to ask yet. Say what it should look up.`); if (scriptProblem(html)) problems.add(`The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`); };
+    const warn = (id) => { if (unfed.length && !problems.size) problems.add(about(id, (n) => `${n} asks for data it has no source for, so that part stays empty. Say what ${n} should show.`)); else if (named.some(deaf)) problems.add(about(id, (n) => `The look-up in ${n} has nothing to ask yet. Say what it should look up.`)); if (scriptProblem(html)) problems.add(about(id, (n) => `The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`)); };
     const isLive = attrs.live !== undefined ? yes(attrs.live) : /manifest\s*\.\s*(?:onData|sessions|stats)/.test(html);
     if (place.replace && board().items[place.replace.id]) {
       commit([{ op: 'update', id: place.replace.id, patch: { visualId, live: isLive, prompt, ...(named.length || board().items[place.replace.id].feeds ? { feeds: named } : {}), ...(attrs.title && attrs.title !== 'true' ? { title: attrs.title } : {}), ...(attrs.w || attrs.h ? { w: place.w, h: place.h } : {}) } }]);
-      touch(place.replace.id); warn(place.replace.id);
+      touch(place.replace.id, 'Changed'); warn(place.replace.id);
       return;
     }
     const id = add({ type: 'visual', visualId, title: attrs.title || prompt.slice(0, 60), prompt, live: isLive, ...(named.length ? { feeds: named } : {}), x: place.x, y: place.y, w: place.w, h: place.h });
@@ -313,8 +335,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const ref = attrs.item ?? attrs.id; const item = names.has(ref) ? board().items[names.get(ref)] : onBoard(ref);
     if (!item) return;
     const saved = jsonIn(decode(body));
-    if (item.type !== 'visual' || !saved || typeof saved !== 'object') { problems.add(item.type === 'visual' ? `What ${item.n} should keep could not be read, so it was left as it is.` : `${item.n} keeps no data of its own.`); return; }
-    commit([{ op: 'update', id: item.id, patch: { saved } }]); touch(item.id);
+    if (item.type !== 'visual' || !saved || typeof saved !== 'object') { problems.add(about(item.id, (n) => (item.type === 'visual' ? `What ${n} should keep could not be read, so it was left as it is.` : `${n} keeps no data of its own.`))); return; }
+    commit([{ op: 'update', id: item.id, patch: { saved } }]); touch(item.id, 'Changed');
   }
 
   /** Where a new native item goes: beside a plate, at exact board coordinates, or in the drawing's own coordinates. */
@@ -345,7 +367,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   function connect(last = false) {
     for (const arrow of waiting.splice(0)) {
       const from = endOf(arrow.from); const to = endOf(arrow.to);
-      if (from === undefined || to === undefined) { if (!last) waiting.push(arrow); else problems.add('One arrow had nothing to point at, so it was left out.'); continue; }
+      if (from === undefined || to === undefined) { if (!last) waiting.push(arrow); else if (!unasked.length) problems.add('One arrow had nothing to point at, so it was left out.'); continue; }
       if (!from || !to || from.id === to.id) continue;
       add({ type: 'arrow', from, to, style: pick(arrow.style, ['solid', 'dashed']) || 'solid', ...(arrow.label ? { label: arrow.label } : {}), ...(pick(arrow.color, COLORS, COLOR_WORDS) ? { color: pick(arrow.color, COLORS, COLOR_WORDS) } : {}) });
     }
@@ -364,7 +386,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const size = { w: across * (w + GAP) - GAP, h: down * (h + GAP) - GAP };
     const at = space(size.w, size.h, { beside: anchor }, ids);
     commit(items.map((item, i) => ({ op: 'update', id: item.id, patch: { x: at.x + (i % across) * (w + GAP), y: at.y + Math.floor(i / across) * (h + GAP) } })));
-    items.forEach((i) => touch(i.id));
+    items.forEach((i) => touch(i.id, 'Moved'));
   }
 
   function move(attrs) {
@@ -381,7 +403,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     }
     const x = numberOr(attrs.x, item.x); const y = numberOr(attrs.y, item.y);
     if (x === item.x && y === item.y) return;
-    commit([{ op: 'update', id: item.id, patch: { x, y } }]); touch(item.id);
+    commit([{ op: 'update', id: item.id, patch: { x, y } }]); touch(item.id, 'Moved');
   }
 
   function edit(attrs, body) {
@@ -398,30 +420,47 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const style = pick(attrs.style, ['solid', 'dashed']); if (style && item.type === 'arrow') patch.style = style;
     if (item.type !== 'arrow' && item.type !== 'ink') for (const key of ['w', 'h', 'x', 'y']) if (attrs[key] !== undefined) patch[key] = key === 'w' || key === 'h' ? within(numberOr(attrs[key], item[key]), 40, 4000) : numberOr(attrs[key], item[key]);
     if (HAND[item.type] || item.type === 'text') { const need = heightFor({ ...item, ...patch }, patch.w ?? item.w); if (need > (patch.h ?? item.h)) patch.h = need; }
-    if (!Object.keys(patch).length) { if (item.type === 'session' || item.type === 'agent') problems.add(`${item.n} is a live card, so its words cannot be changed.`); return; }
-    commit([{ op: 'update', id: item.id, patch }]); touch(item.id);
+    if (!Object.keys(patch).length) { if (item.type === 'session' || item.type === 'agent') problems.add(about(item.id, (n) => `${n} is a live card, so its words cannot be changed.`)); return; }
+    commit([{ op: 'update', id: item.id, patch }]); touch(item.id, 'Changed');
   }
 
   function remove(attrs) {
-    for (const ref of String(attrs.item ?? attrs.id ?? attrs.items ?? '').split(/[\s,]+/).filter(Boolean)) {
-      const item = onBoard(ref);
-      if (!item) continue;
-      if (!allowed) { refused.add(item.n ? String(item.n) : `the ${item.type}`); continue; }
-      commit([{ op: 'remove', ids: [item.id] }]);
-      // Without this the board would seat the card again at the next change in that session.
-      if (item.type === 'session' && store.dismiss) store.dismiss([item.sessionId]);
-    }
+    const refs = (value) => String(value ?? '').split(/[\s,]+/).filter(Boolean);
+    const wanted = refs(attrs.item ?? attrs.id ?? attrs.items); let items;
+    if (/^(?:all|everything|\*)$/i.test(wanted[0])) {
+      const named = refs(attrs.keep ?? attrs.except); const keep = new Set(named.map(onBoard).filter(Boolean).map((i) => i.id));
+      // Something was to stay and it is not clear what: taking everything off would lose it.
+      if (named.length && !keep.size) { problems.add('Nothing was cleared, because what should stay was not found.'); return; }
+      items = [...numbers.values()].map((id) => board().items[id]).filter((i) => i && !keep.has(i.id) && !(i.type === 'arrow' && keep.has(i.from.id) && keep.has(i.to.id)));
+    } else items = [...new Set(wanted.map(onBoard).filter(Boolean))];
+    if (!items.length) return;
+    if (!allowed) { items.forEach((i) => refused.add(i.id)); return; }
+    // All in one change, so the numbers close up once and not step by step.
+    const applied = commit([{ op: 'remove', ids: items.map((i) => i.id) }]);
+    for (const id of applied.find((o) => o.op === 'remove').ids) did.Removed.set(id, items.find((i) => i.id === id) || null);
+    // Without this the board would seat the card again at the next change in that session.
+    const cards = items.filter((i) => i.type === 'session').map((i) => i.sessionId); if (cards.length && store.dismiss) store.dismiss(cards);
+  }
+
+  /** Something new in answer to a wish that only changes the board. It is left out, and said. */
+  function isUnasked(name, attrs) {
+    if (!only) return false;
+    if (name === 'visual') { const old = attrs.replace !== undefined && numbers.get(String(attrs.replace).trim().replace(/^#/, '')); return !(old && board().items[old]?.type === 'visual'); }
+    return ['drawing', 'note', 'text', 'shape', 'frame'].includes(name);
   }
 
   function take({ name, attrs, body }) {
     if (name !== 'move') flushMoves();
+    if (isUnasked(name, attrs)) { slot = null; if (name !== 'drawing') unasked.push(called({ type: name, title: attrs.title, text: words(name === 'visual' ? '' : body || attrs.text || '') })); return; }
+    // A feed starts reading at once, so in such a wish it waits for the drawing it belongs to.
+    if (only && name === 'feed' && !replacing) { held.push({ name, attrs, body }); return; }
     switch (name) {
       case 'feed': {
         // "unread email today", then the example shape from the first brace on.
         // A gap such as {city} belongs to the question: a brace starts the shape only when a key or a value follows it.
         const [, ask, shape] = body.trim().match(/^([^]*?)([{[]\s*["{[\]}][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source ?? (attrs.session !== undefined ? 'session' : undefined);
         const of = attrs.session ?? attrs.item ?? attrs.of; const values = Object.fromEntries([...gapsIn(ask), 'names'].filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
-        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: names.get(of) ?? of, values, app: attrs.app, open: attrs.open ?? attrs.url ?? attrs.page });
+        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: sourceOf(of), values, app: attrs.app, open: attrs.open ?? attrs.url ?? attrs.page });
         if (!feed && /^(?:sessions?|board)$/i.test(from || '')) { problems.add(of ? `There is no ${/board/i.test(from) ? 'item' : 'session'} ${of} to read, so its part stays empty.` : 'It was not clear which session to read.'); return; }
         if (!feed && /^(?:screen|browser|window|app)$/i.test(from || '')) { problems.add(attrs.open || attrs.url || attrs.page ? 'That is not a page the board may open, so its part stays empty.' : 'Looking at your apps works in the Manifest app on a Mac.'); return; }
         if (!feed) { problems.add(`${upperFirst(from || 'That app')} is not connected, so its part stays empty. Say "show my apps" to see what is.`); return; }
@@ -459,8 +498,18 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (dx || dy) commit([...mine].map((id) => ({ op: 'update', id, patch: { x: board().items[id].x + dx, y: board().items[id].y + dy } })));
   }
 
+  /** What was done, in the board's own words. */
+  function facts() {
+    return Object.entries(did).filter(([how]) => how !== 'Connected' || !did.Drew.size).map(([how, items]) => {
+      const all = [...items].filter(([id, item]) => item && (how === 'Removed' ? !did.Drew.has(id) : store.board.items[id])).map(([id, item]) => (how === 'Removed' ? item : store.board.items[id]));
+      if (!all.length) return '';
+      if (how === 'Connected') return all.length > 1 ? `Added ${all.length} arrows.` : `Connected ${[all[0].from, all[0].to].map((e) => (store.board.items[e.id] ? called(store.board.items[e.id]) : 'a point')).join(' to ')}.`;
+      return `${how} ${all.length > 3 ? `${all.length} items` : list(all.map(called))}.`;
+    }).filter(Boolean).join(' ');
+  }
+
   return {
-    open(attrs) { try { slot = null; openVisual(attrs); } catch (error) { problems.add(`One part could not be placed: ${error.message}.`); } },
+    open(attrs) { try { slot = null; flushMoves(); if (isUnasked('visual', attrs)) return; openVisual(attrs); replacing = true; held.splice(0).forEach(take); } catch (error) { problems.add(`One part could not be placed: ${error.message}.`); } },
     tag(event) {
       try { take(event); } catch (error) { slot = null; problems.add(`One part could not be drawn: ${error.message}.`); }
     },
@@ -477,11 +526,30 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
         }
       }
       const notes = [];
+      if (unasked.length) notes.push(unasked.length > 1 ? `${unasked.length} new things were left out, because you asked only for a change. Say "draw" and what you want to add them.` : `${upperFirst(unasked[0])} was left out, because you asked only for a change.${/^"[^"]+"$/.test(unasked[0]) ? ` Say "draw ${unasked[0].slice(1, -1)}" to add it.` : ''}`);
       if (missing.size) { const many = [...missing]; notes.push(`There is no ${list(many)} on the board, so that part was skipped.`); }
-      if (refused.size) notes.push(`${list([...refused])} stayed on the board, because you did not ask to remove anything.`);
-      return { items: touched.filter((id) => store.board.items[id]), changed: forward.length > 0, notes: [...notes, ...problems].slice(0, 4) };
+      if (lost.size) notes.push(`${upperFirst(list([...lost].map((id) => called(start[id]))))} left the board meanwhile, so that part was skipped.`);
+      const stayed = [...refused].map((id) => store.board.items[id]).filter(Boolean).map((i) => (i.n ? String(i.n) : `the ${i.type}`));
+      if (stayed.length) notes.push(`${stayed.length > 5 ? 'Everything' : list(stayed)} stayed on the board, because you did not ask to remove anything.`);
+      const told = [...problems].map((p) => (typeof p === 'function' ? p() : p)).filter(Boolean);
+      return { items: touched.filter((id) => store.board.items[id]), changed: forward.length > 0, notes: [...new Set([...notes, ...told])].slice(0, 4) };
+    },
+    /**
+     * The line Claude wrote, made true. It was written before anything changed, so a sentence with a number that means another
+     * item by now, or that claims what was left out, gives way to what was really done.
+     */
+    line(said) {
+      const now = store.board.items; const parts = String(said || '').split(/(?<=[.!?]["”]?)\s+/).filter(Boolean);
+      const old = [...numbers].filter(([key, id]) => /^\d+$/.test(key) && now[id]?.n !== Number(key)).map(([key]) => key);
+      const wrong = [old.length && new RegExp(`(?<![\\w.,:$/-])(?:${old.join('|')})(?![\\w%:/-]|[.,]\\d|${AMOUNT})`, 'i'), unasked.length && CLAIMS.new, refused.size && CLAIMS.gone].filter(Boolean);
+      const true_ = parts.filter((part) => !wrong.some((rx) => rx.test(part)));
+      const all = true_.length === parts.length && parts.length ? true_ : [facts(), ...true_].filter(Boolean);
+      if (!forward.length && !all.some((part) => /\b(?:no|not|nothing|none|already|cannot|\w+n't)\b/i.test(part)) && (wish || true_.length < parts.length)) all.push('Nothing was changed.');
+      if (did.Removed.size && Object.keys(start).some((id) => now[id] && start[id].n && now[id].n !== start[id].n)) all.push('The numbers closed up.');
+      return all.join(' ');
     },
     get items() { return touched; },
+    get drew() { return did.Drew.size > 0; },
     get changed() { return forward.length > 0; },
   };
 }
@@ -535,7 +603,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   const line = [];            // waiting to start
   let running = 0; let stopped = false;
 
-  const view = ({ id, prompt, state, say, error, at, startedAt, endedAt, items, written }) => ({ id, prompt, state, say, ...(error ? { error } : {}), at, startedAt, ...(endedAt ? { endedAt } : {}), items: [...items], written });
+  const view = ({ id, prompt, state, say, error, at, startedAt, endedAt, items, written, changed }) => ({ id, prompt, state, say, ...(error ? { error } : {}), at, startedAt, ...(endedAt ? { endedAt } : {}), items: [...items], written, ...(changed && { changed }) });
   function tell(job, now = false) {
     const send = () => { clearTimeout(job.timer); job.timer = null; job.sentAt = Date.now(); broadcast('job', view(job)); };
     const wait = SEND_EVERY_MS - (Date.now() - (job.sentAt || 0));
@@ -559,6 +627,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       id: `j_${randomBytes(8).toString('hex')}`, prompt: String(request.prompt || '').trim().slice(0, 8000), state: 'thinking', say: '', at: null, startedAt: Date.now(), items: [], written: 0,
       targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h } : null,
       model: MODELS.some((m) => m.id === request.model) ? request.model : DEFAULT_MODEL,
+      numbers: Object.fromEntries(Object.values(store.board.items).filter((i) => i.n).map((i) => [i.id, i.n])),
     };
     jobs.set(job.id, job);
     if (!job.prompt) end(job, 'failed', { error: 'Say what to draw.' });
@@ -596,8 +665,9 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   function run(job) {
     job.say = '';
     const short = job.prompt.replace(/\s+/g, ' ').slice(0, 80);
+    const seen = boardAsSeen(store.board, job.numbers);
     const drawing = createDrawing({
-      feeds, store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport,
+      feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${short}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport,
       reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && other.at).map((other) => other.at),
       onPlace: ({ x, y, w, h }) => { job.at = { x, y, w, h }; },
     });
@@ -654,18 +724,19 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         parser.end();
         const { items, changed, notes } = drawing.finish();
         job.items = items;
-        const kept = changed ? ' What was drawn so far is on the board. Undo takes it off.' : '';
+        job.changed = changed;
+        const kept = !changed ? '' : drawing.drew ? ' What was drawn so far is on the board. Undo takes it off.' : ' What was changed so far stays. Undo puts it back.';
         if (job.stopping === 'cancel') end(job, 'cancelled', { say: `Stopped.${kept}` });
         else if (job.stopping === 'timeout') end(job, 'failed', { error: `That took longer than ${Math.round(timeoutMs / 60_000) || 1} minutes, so it was stopped. Ask for something smaller, then try again.${kept}` });
         else if (bad) { console.error(`Claude stopped (exit ${code}): ${(failure || stderr).trim().slice(0, 500)}`); end(job, 'failed', { error: plainError(failure || stderr, { resetsAt }) + kept }); } else {
-          const spoken = job.say || (changed ? 'Done.' : parser.prose.replace(/\s+/g, ' ').slice(0, 300));
-          const say = [spoken, ...notes].filter(Boolean).join(' ');
+          const spoken = job.say || (changed ? '' : parser.prose.replace(/\s+/g, ' ').slice(0, 300));
+          const say = [spoken || changed || notes.length ? drawing.line(spoken) : '', ...notes].filter(Boolean).join(' ');
           if (!say) end(job, 'failed', { error: 'Claude answered without drawing anything. Say it another way, then try again.' }); else end(job, 'done', { say });
         }
         resolve();
       }
 
-      child.stdin.end(buildMessage({ prompt: job.prompt, targets: job.targets, selection: job.selection, viewport: job.viewport, board: store.board, sessions: sessions.list(), stats: sessions.stats(), apps: feeds ? feeds.sources().list : [], readVisual: visuals.read }));
+      child.stdin.end(buildMessage({ prompt: job.prompt, targets: job.targets, selection: job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), stats: sessions.stats(), apps: feeds ? feeds.sources().list : [], readVisual: visuals.read }));
     });
   }
 

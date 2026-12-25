@@ -7,7 +7,7 @@ const rx = (source, flags = 'i') => new RegExp(source, flags);
 export const SIDES = [
   ['left', '(?:over |just |right )?(?:to |on )?(?:the )?left(?: hand)?(?: side)? of'],
   ['right', '(?:over |just )?(?:to |on )?(?:the )?right(?: hand)?(?: side)? of'],
-  ['above', '(?:just |right |directly )?(?:above|over|on top of)'],
+  ['above', '(?:just |right |directly )?(?:above|over(?! (?:(?:right |just )?(?:next|to|by|beside|near|on|there|here|close|under|below|above|left|right|the (?:left|right)|a)\\b))|on top of)'],
   ['below', '(?:just |right |directly )?(?:below|underneath|beneath|under)'],
   ['next', '(?:right |over |up )?(?:next to|beside|alongside|near to|near|close to|closer to|adjacent to|against|by)'],
 ];
@@ -28,7 +28,7 @@ export const change = (ops, say, reveal, more) => ({ kind: 'ops', ops, label: sa
 
 /* ---- "in blue", "next to 3" ---- */
 /** Reads options that come before the words of a note. Every word has to fit, or the answer is null. */
-function optionsIn(text, ctx) {
+function optionsIn(text, ctx, names = false) {
   const out = {}; let rest = text.trim();
   while (rest) {
     rest = rest.replace(/^(?:,|and\b)\s*/i, '');
@@ -37,7 +37,8 @@ function optionsIn(text, ctx) {
     m = rest.match(/^(?:right )?(?:here|on (?:the|this) board|to (?:the|this) board|in the (?:middle|cent(?:er|re)))(?=[\s,]|$)/i);
     if (m) { rest = rest.slice(m[0].length).trim(); continue; }
     m = rest.match(rx(`^(${SIDE}|on|to|for|at) (.+?)(?=,? (?:in|coloured|colored) ${COLOR}$|$)`));
-    const target = m && refs(m[2], ctx, { sounds: false, everything: false });
+    // "On twitch" may be what a note is about. "Next to twitch", or words that come after "saying", leave no doubt.
+    const target = m && refs(m[2], ctx, { sounds: false, everything: false, loose: true, names: names || !/^(?:on|to|for|at)$/i.test(m[1]) });
     if (!target) return null;
     out.near = { ids: target.ids, side: /^(?:on|to|for|at)$/i.test(m[1]) ? 'next' : sideOf(m[1]) };
     rest = rest.slice(m[0].length).trim();
@@ -66,12 +67,12 @@ function wordsAfter(text, ctx, marks = MARK) {
   const quoted = text.match(/^([^"]*?)[\s,:]*"([^"]+)"[\s,]*([^"]*)$/);
   if (quoted) {
     const lead = quoted[1].replace(rx(`(?:${marks.source.split('|\\s*:')[0]})\\s*$`), '').replace(/[\s,]*(?:saying|that says|reading|called|labell?ed|named|titled)$/i, '');
-    const before = optionsIn(lead, ctx); const after = before && optionsIn(quoted[3].replace(/[.,]$/, ''), ctx);
+    const before = optionsIn(lead, ctx, true); const after = before && optionsIn(quoted[3].replace(/[.,]$/, ''), ctx);
     return after ? [quoted[2].trim(), { ...before, ...after }] : null;
   }
   const m = text.match(marks);
   if (!m) return null;
-  const before = optionsIn(text.slice(0, m.index), ctx);
+  const before = optionsIn(text.slice(0, m.index), ctx, true);
   if (!before) return null;
   const [words, after] = optionsAfter(text.slice(m.index + m[0].length), ctx);
   return [words, { ...after, ...before }];
@@ -191,7 +192,7 @@ export function frame(free, ctx) {
     const title = said(m[2] || '');
     return addOne(ctx, { type: 'frame', title, ...DEFAULT_SIZE.frame }, m[1] ? { color: colorOf(m[1]) } : {}, title ? `"${title}" as frame` : 'frame');
   }
-  const found = refs(parts.what, ctx);
+  const found = refs(parts.what, ctx, { names: true, loose: true });
   if (!found) return null;
   const ids = found.ids.filter((id) => ctx.board.items[id].type !== 'arrow');
   if (!ids.length) throw new Problem('There is nothing there to group.');
@@ -208,6 +209,9 @@ export function frame(free, ctx) {
 
 /* ---- Session cards, by title ---- */
 export function bringBack(cmd, ctx) {
+  // "Bring 3 back": numbers close up, so what was 3 is only found by taking the last change back.
+  const one = cmd.match(/^(?:bring|put|get|restore) (?:back )?((?:number |card |#)?\d+|(?:the |my )?.+? (?:one|card|chart|drawing|note))(?: back)?$/i); const here = one && /\bback\b|^restore/i.test(cmd) && !/session/i.test(cmd) && refs(one[1], ctx, { names: true });
+  if (here) return { kind: 'view', action: 'zoomTo', args: { ids: here.ids }, say: `${nameOf(here.ids, ctx.board)} ${here.ids.length > 1 ? 'are' : 'is'} on the board. To bring back what was just removed, say "undo"` };
   let m = cmd.match(rx(`^(?:add|put|bring|restore)(?: back)? (?:all )?(?:of )?(?:the |my )?(?:(${STATE_WORD}) )?sessions(?: back)?(?: (?:on|to|onto) (?:the )?board)?$`));
   const seated = new Set(seen(ctx.board).filter((i) => i.type === 'session').map((i) => i.sessionId));
   if (m) {
@@ -220,13 +224,13 @@ export function bringBack(cmd, ctx) {
     || cmd.match(/^(?:add|put|bring|restore)(?: back)? (?:the |my )?(.+?) session(?: card)?(?: back)?(?: (?:on|to|onto) (?:the )?board)?$/i)
     || cmd.match(/^(?:add|bring|put) back (?:the )?(.+)$/i);
   if (!m || /^(?:that|this|it)$/i.test(m[1])) return null;
-  const query = said(m[1]); const terms = keywords(query);
+  const query = said(m[1]); const terms = keywords(query); if (/ (?:in|of|on|from) (?:number |card |#)?\d+$/i.test(query)) return null;
   const exact = ctx.sessions.filter((s) => fold(s.title || '') === fold(query));
   const byTitle = ctx.sessions.filter((s) => mentions(s.title || '', terms));
   const any = ctx.sessions.filter((s) => mentions([s.title, s.project, s.branch].filter(Boolean).join(' '), terms));
   const hits = [exact, byTitle, any].find((l) => l.length) || [];
   const away = hits.filter((s) => !seated.has(s.id));
-  if (!hits.length) throw new Problem(`No session title matches "${query}". Say "show sessions" to see them all.`);
+  if (!hits.length) throw new Problem(`No session title matches "${query}". Say "show sessions" to see them all${/\bback\b|^restore/i.test(cmd) ? ', or "undo" to bring back what was just removed' : ''}.`);
   if (!away.length) {
     const item = seen(ctx.board).find((i) => i.type === 'session' && i.sessionId === hits[0].id);
     return { kind: 'view', action: 'zoomTo', args: { ids: [item.id] }, say: `That session is already on the board as ${item.n}` };

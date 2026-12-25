@@ -121,6 +121,75 @@ setTimeout(() => { if (asked === null) look(); }, 1500);
 setInterval(draw, 60000);
 </script>`,
   },
+  'youtube-new': {
+    title: 'New on YouTube', w: 560, h: 460, feeds: [{ name: 'videos', from: 'youtube' }], saved: { names: [], seen: {} },
+    values: ({ names }) => ({ channels: names.join(', ') }), valid: (saved) => Array.isArray(saved?.names) && saved.names.length <= 6 && saved.names.every((n) => typeof n === 'string' && n.length <= 60),
+    html: `<style>
+#rows { display: flex; flex-direction: column; overflow-y: auto; }
+.one { display: grid; grid-template-columns: 176px minmax(0, 1fr) 40px; gap: var(--space-xs) var(--space-md); align-items: start; padding: var(--space-sm) 0; border-top: 1px solid var(--color-rule); }
+.one:first-child { border-top: 0; }
+.shot { position: relative; width: 176px; height: 99px; border-radius: var(--radius-control); overflow: hidden; background: var(--color-paper-3); }
+.shot img { width: 100%; height: 100%; object-fit: cover; display: block; } .shot span { position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px; background: rgb(0 0 0 / 0.78); color: #fff; font-size: var(--text-xs); }
+.who { display: flex; align-items: center; gap: 6px; color: var(--color-muted); font-size: var(--text-sm); } .who img { width: 22px; height: 22px; border-radius: 50%; } .who b { font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { margin: 2px 0; font-weight: 600; max-width: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.when { margin: 0; color: var(--color-muted); font-size: var(--text-sm); max-width: none; } .is-new { color: var(--color-success); font-weight: 600; }
+.x { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: none; }
+.acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-xs); } .acts:empty { display: none; } .acts button { min-height: 40px; }
+.past { grid-column: 1 / -1; margin: 0; padding: 0; list-style: none; font-size: var(--text-sm); } .past li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-md); padding: 5px 0; } .past span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .past span:last-child { color: var(--color-muted); }
+</style>
+<p class="lead" id="found" role="status">Add a channel you want to follow</p>
+<div class="fill" id="rows"></div>
+<form class="row" id="form"><input id="name" type="text" aria-label="Channel name" placeholder="Another channel" autocomplete="off" spellcheck="false" style="flex:1;height:40px"><button class="button" id="add" style="height:40px">Add</button></form>
+<p class="small muted" id="read" style="margin:0"></p>
+<script>
+const { h, fmt } = manifest; const el = (id) => document.getElementById(id); const DAY = 86400000;
+let names = []; let seen = {}; let asked = null; let told = false; let readAt = null; let list = new Map(); let choosing = null;
+const key = (name) => name.toLowerCase();
+const of = (name) => list.get(key(name));
+/** New is what came out since you last said "Seen it", or in the last day. */
+const fresh = (c) => Boolean(c && c.videos.length && seen[c.handle || c.name] !== c.videos[0].id && (seen[c.handle || c.name] || Date.now() - (c.videos[0].postedAt || 0) < DAY));
+function look() { const text = names.join(', '); if (text === asked) return; asked = text; if (names.length) manifest.ask('videos', { channels: text }); }
+const since = (v) => !v.postedAt ? 'Date not given' : v.exact ? fmt.ago(v.postedAt) + (Date.now() - v.postedAt > DAY ? ', on ' + fmt.day(v.postedAt) : '') : 'About ' + fmt.ago(v.postedAt);
+function lead() {
+  const all = names.map(of).filter(Boolean); const news = all.filter(fresh); const live = all.filter((c) => c.live); const one = all.length === 1 ? all[0] : null;
+  if (!names.length) return 'Add a channel you want to follow'; if (!all.length) return 'Looking on YouTube';
+  if (live.length) return live.length === 1 ? live[0].name + ' is live now' : live.length + ' channels are live now';
+  if (news.length) return news.length === 1 ? 'Yes, ' + news[0].name + ' posted a new video' : news.length + ' channels posted a new video';
+  if (one) return one.found === false ? 'YouTube has no channel called ' + one.asked : one.found === null ? one.asked + ' could not be checked' : one.videos.length ? 'No new video from ' + one.name + ' yet' : one.name + ' has no videos yet';
+  return 'No new videos yet';
+}
+const cross = () => h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M3 3l8 8M11 3l-8 8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }));
+function row(name) {
+  const c = of(name); const v = c && c.videos[0]; const isNew = fresh(c); const others = (c && c.others || []).filter((o) => o.handle);
+  return h('div', { class: 'one' },
+    h('div', { class: 'shot' }, v && v.picture ? h('img', { src: v.picture, alt: '' }) : null, v && v.length ? h('span', { text: v.length }) : null),
+    h('div', null,
+      h('div', { class: 'who' }, c && c.logo ? h('img', { src: c.logo, alt: '' }) : null, h('b', { text: c ? c.name : name, title: c && c.handle || '' }), c && c.subscribers ? h('span', { text: c.subscribers + ' subscribers' }) : null),
+      h('p', { class: 'name', text: !c ? 'Looking for this channel' : c.live ? c.live.title : v ? v.title : c.found === false ? 'Not found. Try its @name.' : c.found === null ? 'No answer. It tries again in a minute.' : 'No videos yet', title: v ? v.title : '' }),
+      c && c.live ? h('p', { class: 'when is-new', text: 'Live now' }) : v ? h('p', { class: 'when' }, isNew ? h('span', { class: 'is-new', text: 'New. ' }) : null, isNew ? 'Posted ' + since(v).replace(/^About/, 'about') : 'Newest video: ' + since(v).replace(/^About/, 'about')) : null),
+    h('button', { class: 'x', 'aria-label': 'Stop following ' + (c ? c.name : name), title: 'Stop following', 'data-key': 'x-' + name, onclick: () => { names = names.filter((n) => n !== name); keep(); } }, cross()),
+    h('div', { class: 'acts' }, isNew ? h('button', { text: 'Seen it', 'data-key': 's-' + name, onclick: () => { seen[c.handle || c.name] = v.id; keep(); } }) : null,
+      others.length && choosing !== name ? h('button', { text: 'Not this channel?', 'data-key': 'o-' + name, onclick: () => { choosing = name; draw(); } }) : null,
+      choosing === name ? others.map((o) => h('button', { text: o.name + (o.subscribers ? ', ' + o.subscribers : ''), 'data-key': o.handle, onclick: () => { names = names.map((n) => n === name ? o.handle : n); choosing = null; keep(); } })) : null),
+    names.length === 1 && c && c.videos.length > 1 ? h('ul', { class: 'past' }, c.videos.slice(1, 4).map((p) => h('li', null, h('span', { text: p.title, title: p.title }), h('span', { text: p.postedAt ? fmt.ago(p.postedAt) : '' })))) : null);
+}
+function draw() {
+  el('found').textContent = lead(); el('rows').replaceChildren(...names.map(row));
+  el('read').textContent = readAt ? 'Checked ' + fmt.ago(readAt) + '. Looks again every minute while the board is open.' : '';
+}
+function keep() { manifest.save({ names, seen }); draw(); look(); }
+el('form').onsubmit = (e) => { e.preventDefault(); const name = el('name').value.replace(/[,;]/g, ' ').replace(/\\s+/g, ' ').trim().slice(0, 60); el('name').value = ''; if (name && !names.some((n) => key(n) === key(name))) { names = [...names, name].slice(0, 6); keep(); } el('name').focus(); };
+manifest.onSaved((saved) => { names = ((saved && saved.names) || []).slice(0, 6); seen = { ...((saved && saved.seen) || {}) }; draw(); if (told) look(); told = true; });
+manifest.onFeed('videos', (data, about) => {
+  readAt = (about && about.at) || Date.now(); let changed = false;
+  for (const c of (data && data.channels) || []) { list.set(key(c.asked), c); const id = c.handle || c.name; if (c.videos.length && !seen[id] && Date.now() - (c.videos[0].postedAt || 0) >= DAY) { seen[id] = c.videos[0].id; changed = true; } }
+  if (asked === null) { asked = ''; if (names.some((n) => !of(n))) look(); else asked = names.join(', '); }
+  if (changed) manifest.save({ names, seen }); draw();
+});
+setTimeout(() => { if (asked === null) look(); }, 1500);
+setInterval(draw, 10000);
+</script>`,
+  },
   table: {
     title: 'Table', saved: { columns: [{ name: 'Name' }, { name: 'Amount', kind: 'number' }], rows: [[null, null], [null, null], [null, null]] },
     /** Wide and tall enough for what is in it, up to a size that still fits on the screen. */

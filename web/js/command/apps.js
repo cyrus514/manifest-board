@@ -9,24 +9,30 @@ const PANEL = new RegExp(`^(?:(?:show|open|list|see|view|manage)(?: me)?(?: all)
 
 /** "Refresh 7", "update the data", "refresh everything". */
 function again(cmd, ctx) {
-  const m = cmd.match(/^(?:refresh|reload|re-?fetch|sync|resync|pull|get|update)(?: (.+?))?(?: again| now)?$/i); if (!m) return null;
-  const sure = /^(?:refresh|reload|re-?fetch|re-?sync)/i.test(cmd); const what = (m[1] || '').replace(/^(?:the |my |all )*(?:latest |new |newest |fresh |live )?(?:data|numbers|info|information)(?: (?:in|on|of|for|from) )?/i, '').trim();
+  const m = cmd.match(/^(?:refresh|reload|re-?fetch|sync|re-?sync|re-?load|re-?check|pull|get|update|bring)(?: (.+?))?(?: again| now| up to date)?$/i); if (!m) return null;
+  // "Update everything" can only mean what the drawings read. "Update my plan" is for Claude, unless a drawing here is called that.
+  const sure = /^(?:refresh|reload|re-?fetch|re-?sync|re-?load)/i.test(cmd) || /^(?:update|sync|re-?check)(?: (?:it all|everything|every ?one|all(?: of (?:it|them))?|(?:all )?(?:the |my )?(?:board|page|cards|charts|drawings|things)|every (?:card|chart|drawing)|them(?: all)?))?(?: on (?:the|my) board)?$/i.test(cmd) || /up to date$/i.test(cmd); const what = (m[1] || '').replace(/^(?:the |my |all )*(?:latest |new |newest |fresh |live )?(?:data|numbers|info|information)(?: (?:in|on|of|for|from) )?/i, '').trim();
   const named = what !== (m[1] || '').trim(); // it said "the data"
-  if (!sure && !named) return null;
+  const mine = !sure && !named && /^update/i.test(cmd) && fits(what, ctx); if (!sure && !named && !mine?.length) return null;
   const all = seen(ctx.board).filter(fed);
   let items = null;
-  if (!what || /^(?:everything|all|all of (?:it|them)|the board|the page|every ?one|them all)$/i.test(what)) {
+  if (!what || /^(?:it all|everything|all|all of (?:it|them)|(?:all )?(?:the |my )?(?:whole )?(?:board|page|cards|charts|drawings|things)|every (?:card|chart|drawing)|every ?one|them all)(?: on (?:the|my) board)?$/i.test(what)) {
     const picked = (ctx.selection || []).map((id) => ctx.board.items[id]).filter((i) => i && fed(i));
     items = !what && picked.length ? picked : all;
     if (!items.length) throw new Problem('Nothing on the board reads from another app yet. Say "show my AI usage" to try one.', 'info');
   } else {
-    const found = refs(what, ctx);
+    const found = mine?.length ? { ids: mine.map((i) => i.id) } : refs(what, ctx, { names: 'all', loose: 'all' });
     if (found) items = found.ids.map((id) => ctx.board.items[id]).filter(fed);
     else { const words = what.toLowerCase().replace(/^(?:the|my) /, ''); items = all.filter((i) => `${i.title || ''} ${i.feeds.map((f) => f.from.replace(/-/g, ' ')).join(' ')}`.toLowerCase().includes(words)); if (!items.length && !sure) return null; }
     if (!items.length) throw new Problem(found ? `${nameOf(found.ids, ctx.board)} ${found.ids.length === 1 ? 'does not read' : 'do not read'} from another app, so there is nothing to refresh` : `Nothing on the board shows data from "${what}"`, 'info');
   }
   const ids = items.map((i) => i.id);
   return view('refresh', { ids }, `Refreshing ${ids.length > 4 ? counted(ids.length, 'drawing') : nameOf(ids, ctx.board)}`);
+}
+
+/** The drawings with data that a number, "it" or a name is about. */
+function fits(what, ctx) {
+  try { const found = refs(what, ctx, { names: 'all' }); return found ? found.ids.map((id) => ctx.board.items[id]).filter(fed) : []; } catch (error) { if (error instanceof Problem) return []; throw error; }
 }
 
 /** Only the plan limits. "Chart my Claude usage this week" is about sessions, and goes to Claude. */

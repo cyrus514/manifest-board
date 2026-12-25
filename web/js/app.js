@@ -126,7 +126,7 @@ const views = createSessionViews({ client, onOpen: (item) => openSession(item.se
 const board = createBoard({
   root: $('board'), client, renderers: views.renderers, onStatus: status,
   onOpen: (item) => openSession(item.sessionId),
-  onChange: (item) => command.prefill(`Change ${item.n}: `),
+  onChange: (item) => command.prefill(`Change ${item.n}: `, item.id),
 });
 command = createCommand({ root: $('command'), client, board, openSession, openPanel, closePanel, onSwarm: showSwarm, setTheme });
 
