@@ -193,6 +193,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     /** "No, the other side": the last command is taken back and this is done in its place. */
     async instead({ text }) { const done = await instead(last?.changes || [], text, { keep: true }); return { say: done.say, tone: done.ok ? 'info' : 'problem', buttons: shown.buttons }; },
     /** How often the board may ask Claude by itself: a number an hour, or null for no limit. */
+    async memory({ do: what, text, about }) {
+      if (what === 'show') {
+        const words = (about || '').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []; const all = client.memory.facts.filter((f) => !words.length || words.some((w) => f.text.toLowerCase().includes(w))); openPanel('settings', { at: 'memory' });
+        return { say: !client.memory.on ? 'The memory is off. You can turn it on in Settings' : all.length ? `The board remembers: ${all.slice(-3).map((f) => f.text).join('. ')}${all.length > 3 ? `, and ${all.length - 3} more, in Settings` : ''}` : about ? `The board remembers nothing about ${about} yet` : 'The board remembers nothing about you yet. Say “remember that” and what it should know' };
+      }
+      const done = await client.remember({ do: what, text: text || about }); if (done.several) openPanel('settings', { at: 'memory' });
+      return { say: done.say || undefined, buttons: done.id ? [['Forget it', 'x', async () => show((await client.remember({ do: 'remove', id: done.id })).say)]] : [] };
+    },
     async limit({ most }) { await client.choose({ asksPerHour: most }); return null; },
     async update({ now }) { openPanel('settings'); const ready = now && client.update.state === 'ready'; await client.updating(ready ? 'start' : 'check'); return ready ? { say: 'Updating Manifest. It closes and opens again by itself.' } : null; },
     async getReady({ id, what }) { await client.getReady(id, 'offer'); await client.getReady(id, what); return null; },

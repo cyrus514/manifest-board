@@ -32,7 +32,7 @@ export function askedWords({ asksPerHour: most, asked = 0, usedUpUntil = null })
 }
 
 /** Fills the panel. `ask` shows a question with two answers and gives back whether it was yes. Returns a clean-up function. */
-export function renderSettings(panel, { client, ask = async () => true, open = () => {}, talks = false }) {
+export function renderSettings(panel, { client, ask = async () => true, open = () => {}, talks = false, at = '' }) {
   let gone = false;
 
   /* ---- Questions to Claude ---- */
@@ -69,6 +69,21 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
     less.disabled = most <= 1; plus.disabled = most >= MOST_AN_HOUR; some.el.classList.toggle('is-off', none.radio.checked);
     const words = askedWords(now); if (asked.textContent !== words) asked.textContent = words;
   }
+
+  /* ---- What it remembers ---- */
+  const facts = make('ul', { className: 'apps-list memory-list' }); const knows = make('p', { className: 'apps-checked', role: 'status' }); const keeps = make('input', { type: 'checkbox', onchange: () => tellMemory({ do: keeps.checked ? 'on' : 'off' }) });
+  const fresh = make('input', { type: 'text', className: 'memory-new', maxLength: 300, placeholder: 'Something it should know', 'aria-label': 'Something the board should know', onkeydown: (event) => { if (event.key === 'Enter') addFact(); } });
+  const wipe = button('Forget everything', 'trash-2', async () => { if (await ask({ title: 'Forget everything?', words: 'What the board knows about you and what you asked before is gone for good. Your board stays as it is.', yes: 'Forget everything', no: 'Cancel' })) tellMemory({ do: 'clear' }); });
+  const tellMemory = async (what) => { try { const { say } = await client.remember(what); knows.textContent = say || ''; } catch (error) { knows.textContent = error.message; drawMemory(); } };
+  const addFact = async () => { const text = fresh.value.trim(); if (!text) return; fresh.value = ''; await tellMemory({ do: 'add', text }); };
+  function drawMemory() {
+    const { on, facts: all, asked: before } = client.memory; keeps.checked = on; const held = facts.contains(document.activeElement);
+    facts.replaceChildren(...[...all].reverse().map((f) => { const off = make('button', { className: 'btn', 'aria-label': `Forget: ${f.text}`, onclick: () => tellMemory({ do: 'remove', id: f.id }) }, 'Forget'); return make('li', { className: 'app-row' }, make('div', { className: 'app-words' }, make('p', {}, f.text)), off); }));
+    facts.hidden = !all.length; wipe.hidden = !all.length && !before; fresh.disabled = !on; if (held) (facts.querySelector('button') || fresh).focus({ preventScroll: true });
+  }
+  const remembers = make('section', { id: 'settings-memory' }, make('h3', {}, 'Memory'),
+    make('p', {}, 'The board remembers what you asked and what it should know about you, also after a restart. It is kept on this Mac, and goes to Claude together with what you ask. Say “remember that” and what it should know.'),
+    make('label', { className: 'memory-on' }, keeps, make('span', {}, 'Remember things')), make('div', { className: 'memory-add' }, fresh, button('Remember it', 'plus', addFact)), knows, facts, make('div', { className: 'apps-buttons' }, wipe));
 
   /* ---- What it uses ---- */
   const needs = make('div', { className: 'needs' }); const rows = new Map();
@@ -131,12 +146,13 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
       make('section', {}, make('h3', { id: 'limit-name' }, 'Questions to Claude'),
         make('p', {}, 'Live and timed drawings ask Claude by themselves, which uses your Claude plan. Choose how often they may. What you ask for yourself always works and does not count.'),
         make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'limit-name' }, none.el, some.el), asked, trouble),
+      remembers,
       make('section', {}, make('h3', {}, 'What the board uses'), needs, more),
       news, giving),
   );
-  drawLimit(); drawNeeds(); drawMore(); drawUpdate();
+  drawLimit(); drawMemory(); drawNeeds(); drawMore(); drawUpdate(); if (at === 'memory') requestAnimationFrame(() => remembers.scrollIntoView({ block: 'start' }));
   // What was asked an hour ago drops out of the count without any news from the server.
   const tick = setInterval(() => { if (!document.hidden) client.lookAtSettings().catch(() => {}); }, 60_000);
-  const off = [client.on('settings', () => { drawLimit(); giving.hidden = !client.settings.canShare; }), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate())];
+  const off = [client.on('settings', () => { drawLimit(); giving.hidden = !client.settings.canShare; }), client.on('memory', drawMemory), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate())];
   return () => { gone = true; clearInterval(tick); for (const stop of off) stop(); if (sending) { clearTimeout(sending); send(); } };
 }

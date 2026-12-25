@@ -47,7 +47,7 @@ const PANELS = {
   session: (args) => views.renderDetail(panel, args.sessionId),
   apps: () => renderApps(panel, { client, run: (text) => command.run(text) }),
   skydive: () => renderSkydive(panel, { client, run: (text) => command.run(text) }),
-  settings: () => renderSettings(panel, { client, ask: popup.ask, open: openPanel, talks: Boolean(voice) }),
+  settings: ({ at } = {}) => renderSettings(panel, { at, client, ask: popup.ask, open: openPanel, talks: Boolean(voice) }),
 };
 function openPanel(name, args = {}) {
   closePanelContent?.();

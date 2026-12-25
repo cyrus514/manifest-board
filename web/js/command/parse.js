@@ -9,6 +9,7 @@ import { looking, plainZoom } from './look.js';
 import { choosing } from './settings.js';
 import { withContents } from '../shared/place.js';
 import { videos } from './video.js';
+import { remembering } from './memory.js';
 import { mend, working } from './work.js';
 import { COLOR, elsewhere, BOARD_COLOR, listed, named, NUMBER, noSuch, numbersFor, Problem, refs, straighten, stripLead, stripTail, wordToNumber } from './words.js';
 
@@ -49,7 +50,7 @@ function asProblem(error) {
 /** The first rule that understands the sentence wins. One that only thinks it does leaves the word to the next, except where something would be taken off. */
 function follow(free, cmd, ctx) {
   let doubt = null;
-  for (const [rules, words] of [[videos, free], [looking.free, free], [looking.first, cmd], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
+  for (const [rules, words] of [[videos, free], [looking.free, free], [looking.first, cmd], [remembering, free], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
     for (const rule of rules) {
       try { const found = rule(words, ctx); if (found) return found; } catch (error) { if (!(error instanceof Problem) || error.sure) throw error; if (rule === clearing || rule === removing) throw Object.assign(error, { last: true }); doubt ||= error; }
     }

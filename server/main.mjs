@@ -12,6 +12,7 @@ import { cleanEnv, createAI } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
 import { READY } from './ready.mjs';
 import { createSettings } from './settings.mjs';
+import { createMemory, isSecret } from './memory.mjs';
 import { createSetup } from './setup.mjs';
 import { createShare } from './share.mjs';
 import { createUpdate } from './update.mjs';
@@ -45,6 +46,7 @@ const streams = new Set();
 const MOST_WAITING = 32 * 1048576; // for a page that stopped listening, such as one that sleeps. It loads the board anew when it wakes up
 const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) if (res.writableLength > MOST_WAITING) res.destroy(); else res.write(text); };
 const settings = createSettings({ dataDir: DATA });
+const memory = createMemory({ dataDir: DATA, onChange: () => broadcast('memory', memory.state()) });
 const setup = createSetup({ tools: TOOLS, cleanEnv, onChange: () => broadcast('setup', setup.state()), onReady: (id) => { if (id === 'claude') { broadcast('ai', ai.info()); feeds.look(); ai.wake(); } } });
 const share = createShare({ root: ROOT, tools: TOOLS });
 const update = createUpdate({ root: ROOT, tools: TOOLS, onChange: () => broadcast('update', update.state()) });
@@ -54,7 +56,7 @@ const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv,
 /** What the Settings panel shows: the choices, and what the board did with them. */
 const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there });
 const videos = createVideos({ store, feeds });
-const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs });
+const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs });
 
 store.on('board', (change) => broadcast('board', change));
 store.on('unsaved', (say) => broadcast('unsaved', { say }));
@@ -164,7 +166,7 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), memory: memory.state() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
@@ -197,6 +199,17 @@ async function route(req, res) {
     // What a mini-app keeps goes with its item, so it is copied and removed with it. Typing in it is not an undo step.
     const { id, saved, origin } = await readJson(req); if (store.board.items[id]?.type !== 'visual') throw new HttpError(404, 'That item is no longer on the board');
     try { return json(res, 200, { rev: store.commit([{ op: 'update', id, patch: { saved } }], { label: 'Saved', origin: String(origin || 'cli').slice(0, 40), undoable: false }).rev }); } catch (error) { throw new HttpError(400, error.message); }
+  }
+  if (key === 'POST /api/memory') {
+    // What to remember. Everything here is said back, so the person sees what is kept and what is gone.
+    const body = await readJson(req); const text = String(body.text || '').slice(0, 400).trim(); const answer = (say, more = {}) => json(res, 200, { say, ...more, ...memory.state() });
+    if (body.do === 'on' || body.do === 'off') { memory.turn(body.do === 'on'); return answer(''); }
+    if (body.do === 'clear') { memory.clear(); ai.forgetTalk(); return answer('Forgot everything. The board starts to remember anew'); }
+    if (body.do === 'remove') { const gone = memory.remove([String(body.id || '')]); return answer(gone.length ? `Forgot “${gone[0].text}”` : 'That was forgotten already'); }
+    if (body.do === 'forget') { const found = memory.about(text); if (found.length > 1) return answer(`${found.length} things fit that, so nothing was forgotten yet. Choose in Settings which ones`, { several: true }); memory.remove(found.map((f) => f.id)); return answer(found.length ? `Forgot “${found[0].text}”` : 'The board remembers nothing like that'); }
+    if (body.do !== 'add' || !text) throw new HttpError(400, 'There is nothing to remember in that');
+    if (!memory.on) return answer('The memory is off, so nothing was kept. Say “turn on memory” first'); if (isSecret(text)) return answer('The board does not keep passwords, card numbers or keys, so that was not kept');
+    const fact = memory.add(text); return answer(`The board will remember: “${fact.text}”`, { id: fact.id });
   }
   if (key === 'GET /api/settings') return json(res, 200, chosen());
   if (key === 'POST /api/settings') {
@@ -286,7 +299,7 @@ if (process.env.MANIFEST_APP) { process.stdin.on('end', () => close()).on('error
 let closing = false;
 function close() {
   if (closing) return; closing = true;
-  ai.stop(); feeds.stop(); sessions.stop(); setup.stop(); update.stop(); store.saveNow();
+  ai.stop(); feeds.stop(); sessions.stop(); setup.stop(); update.stop(); memory.stop(); store.saveNow();
   for (const res of streams) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
