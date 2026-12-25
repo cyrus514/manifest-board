@@ -37,7 +37,7 @@ function usage(cmd, ctx) {
   if (!USAGE.test(cmd) && !LEFT.test(cmd)) return null;
   const old = seen(ctx.board).filter((i) => fed(i) && i.by === 'board' && i.feeds.some((f) => f.from === 'ai-usage'));
   if (old.length) return view('refresh', { ids: [old[0].id], show: true }, `Your AI usage is number ${old[0].n}`);
-  return view('ready', { name: 'ai-usage' }, 'Added your AI usage');
+  return view('ready', { name: 'ai-usage', added: 'Added your AI usage' }, 'Added your AI usage');
 }
 
 function apps(cmd, ctx) { return PANEL.test(cmd) ? view('panel', { name: 'apps' }, ctx.sources?.length ? `Opened your apps. The board can read ${listed(ctx.sources.filter((s) => s.state === 'ready').map((s) => s.name))}` : 'Opened your apps') : null; }

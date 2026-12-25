@@ -5,7 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { applyOps, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, isDrawn, newId, SHAPES } from '../web/js/shared/ops.js';
+import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isDrawn, newId, SHAPES } from '../web/js/shared/ops.js';
+import { jsonIn } from './feeds.mjs';
 import { SYSTEM, buildMessage, handles } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
@@ -24,7 +25,7 @@ const MAX_TAGS = 200;
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
 
-const TAGS = ['say', 'feed', 'drawing', 'visual', 'note', 'text', 'shape', 'arrow', 'frame', 'move', 'edit', 'remove', 'swarm'];
+const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'move', 'edit', 'remove', 'swarm'];
 const NO_BODY = new Set(['drawing', 'move', 'remove', 'swarm']);
 const OPEN = new RegExp(`<(${TAGS.join('|')})(?=[\\s/>])`, 'i');
 const CLOSE = new RegExp(`</(?:${TAGS.join('|')})?\\s*>`, 'i');
@@ -51,6 +52,15 @@ export function parseAttrs(source) {
     if (attrs[key] === undefined) attrs[key] = decode(double ?? single ?? bare ?? 'true');
   }
   return attrs;
+}
+
+/** A drawing sometimes holds its own <feed> tags. They are ours, not HTML: this takes them out. A script is left as it is. */
+export function feedsWithin(html) {
+  const feeds = []; const ATTRS = `(?=[\\s/>])((?:[^>"']|"[^"]*"|'[^']*')*?)`;
+  const take = (all, attrs, body) => { feeds.push({ attrs: parseAttrs(attrs), body: typeof body === 'string' ? body : '' }); return ''; };
+  const closed = new RegExp(`<feed${ATTRS}/>`, 'gi'); const open = new RegExp(`<feed${ATTRS}>([^]*?)</feed\\s*>`, 'gi');
+  const rest = html.split(/(<script[\s>][^]*?<\/script\s*>)/i).map((part, i) => (i % 2 ? part : part.replace(closed, (all, attrs) => take(all, attrs)).replace(open, take))).join('');
+  return { html: rest, feeds };
 }
 
 /** Index of the ">" that ends the tag starting at `from`, or -1 when it has not arrived. A ">" inside quotes does not count. */
@@ -230,6 +240,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     missing.add(key);
     return null;
   }
+  /** Claude sometimes guesses the number its new drawing will get. Nothing was skipped then, unless the person named that number. */
+  const forNew = (ref) => { const known = new Set(missing); const item = onBoard(ref); if (!item) for (const key of missing) if (!known.has(key) && !new RegExp(`(?<!\\w)${key.replace(/[^\w-]/g, '')}(?!\\w)`, 'i').test(prompt)) missing.delete(key); return item; };
   // Numbers are read once, before anything changes, because that is what the answer was written against.
   const numbers = handles(store.board).byHandle;
 
@@ -253,7 +265,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   /** Decides where a new visual goes as soon as its first tag arrives, so the page can show the place being drawn on. */
   function openVisual(attrs) {
     if (attrs.replace !== undefined) {
-      const old = onBoard(attrs.replace);
+      const old = forNew(attrs.replace);
       if (old && old.type === 'visual') { slot = { replace: old, x: old.x, y: old.y, ...((attrs.w || attrs.h) ? visualSize({ w: attrs.w ?? old.w, h: attrs.h ?? old.h - VISUAL_HEAD }, old) : { w: old.w, h: old.h }) }; onPlace(slot); return; }
       if (old) slot = { ...visualSize(attrs, DEFAULT_SIZE.visual), at: { beside: boxOf(board(), old) } };
     }
@@ -268,13 +280,18 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   function visual(attrs, body) {
     if (!slot) openVisual(attrs);
     const place = slot; slot = null;
-    const html = body.trim();
+    const inside = feedsWithin(body); const html = inside.html.trim();
+    for (const f of inside.feeds) take({ name: 'feed', ...f });
     if (!html) return;
     if (html.length > MAX_HTML) { problems.add('One drawing was too large to keep.'); return; }
     const visualId = visuals.save(html);
     // A drawing keeps the feeds its script reads: the new ones, and on a change the ones it already had.
-    const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || [])]; const named = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);
-    const warn = (id) => { const { n } = board().items[id]; if (scriptProblem(html)) problems.add(`The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`); };
+    const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || [])]; const wants = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);
+    // Words typed into this one go out to the web, so it is kept apart from everything private.
+    const apart = asksOut(wants); const named = wants.filter((f) => !apart || f.from === 'web');
+    if (apart && named.length < wants.length) problems.add('A drawing that looks things up on the web cannot also hold your private data, so that part was left out.');
+    const unfed = [...new Set([...html.matchAll(/manifest\s*\.\s*onFeed\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]))].filter((name) => !named.some((f) => f.name === name));
+    const warn = (id) => { const { n } = board().items[id]; if (unfed.length && !problems.size) problems.add(`${n} asks for data it has no source for, so that part stays empty. Say what ${n} should show.`); if (scriptProblem(html)) problems.add(`The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`); };
     const isLive = attrs.live !== undefined ? yes(attrs.live) : /manifest\s*\.\s*(?:onData|sessions|stats)/.test(html);
     if (place.replace && board().items[place.replace.id]) {
       commit([{ op: 'update', id: place.replace.id, patch: { visualId, live: isLive, prompt, ...(named.length || board().items[place.replace.id].feeds ? { feeds: named } : {}), ...(attrs.title && attrs.title !== 'true' ? { title: attrs.title } : {}), ...(attrs.w || attrs.h ? { w: place.w, h: place.h } : {}) } }]);
@@ -285,6 +302,15 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     warn(id);
     if (attrs.id) names.set(attrs.id, id);
     if (place.grouped) group.push(id);
+  }
+
+  /** What a mini-app on the board keeps: a new row, a task ticked off. */
+  function keep(attrs, body) {
+    const ref = attrs.item ?? attrs.id; const item = names.has(ref) ? board().items[names.get(ref)] : onBoard(ref);
+    if (!item) return;
+    const saved = jsonIn(decode(body));
+    if (item.type !== 'visual' || !saved || typeof saved !== 'object') { problems.add(item.type === 'visual' ? `What ${item.n} should keep could not be read, so it was left as it is.` : `${item.n} keeps no data of its own.`); return; }
+    commit([{ op: 'update', id: item.id, patch: { saved } }]); touch(item.id);
   }
 
   /** Where a new native item goes: beside a plate, at exact board coordinates, or in the drawing's own coordinates. */
@@ -388,8 +414,11 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     switch (name) {
       case 'feed': {
         // "unread email today", then the example shape from the first brace on.
-        const [, ask, shape] = body.trim().match(/^([^{[]*)([{[][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source;
-        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every });
+        // A gap such as {city} belongs to the question: a brace starts the shape only when a key or a value follows it.
+        const [, ask, shape] = body.trim().match(/^([^]*?)([{[]\s*["{[\]}][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source ?? (attrs.session !== undefined ? 'session' : undefined);
+        const of = attrs.session ?? attrs.item ?? attrs.of; const values = Object.fromEntries(gapsIn(ask).filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
+        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: names.get(of) ?? of, values });
+        if (!feed && /^(?:sessions?|board)$/i.test(from || '')) { problems.add(of ? `There is no ${/board/i.test(from) ? 'item' : 'session'} ${of} to read, so its part stays empty.` : 'It was not clear which session to read.'); return; }
         if (!feed) { problems.add(`${upperFirst(from || 'That app')} is not connected, so its part stays empty. Say "show my apps" to see what is.`); return; }
         asked.push(feed); feeds.read(feed); // started now, so it is often there before the drawing is
         return;
@@ -400,6 +429,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
         return;
       }
       case 'visual': visual(attrs, body); return;
+      case 'save': keep(attrs, body); return;
       case 'note': native(attrs, { type: 'note', text: words(body || attrs.text || ''), color: pick(attrs.color, COLORS, COLOR_WORDS) || 'amber' }, DEFAULT_SIZE.note); return;
       case 'text': native(attrs, { type: 'text', text: words(body || attrs.text || ''), size: pick(attrs.size, ['s', 'm', 'l', 'xl']) || 'm', ...(pick(attrs.color, COLORS, COLOR_WORDS) ? { color: pick(attrs.color, COLORS, COLOR_WORDS) } : {}) }, DEFAULT_SIZE.text); return;
       case 'shape': native(attrs, { type: 'shape', shape: pick(attrs.kind ?? attrs.shape, SHAPES, SHAPE_WORDS) || 'rect', text: words(body || attrs.text || attrs.label || ''), color: pick(attrs.color, COLORS, COLOR_WORDS) || 'ink' }, DEFAULT_SIZE.shape); return;
@@ -568,7 +598,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     });
     let tags = 0;
     const parser = createTagParser((event) => {
-      if (event.name === 'say') { if (event.type === 'tag') { const said = words(event.body).replace(/\s+/g, ' ').slice(0, 300); if (said) job.say = said; } } else {
+      if (event.name === 'say') { if (event.type === 'tag') { const said = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 300); if (said) job.say = said; } } else {
         job.state = 'drawing';
         if (event.type === 'open') drawing.open(event.attrs);
         // A part cut off by a failure or a stop is not drawn; one that only lacks its end tag is.

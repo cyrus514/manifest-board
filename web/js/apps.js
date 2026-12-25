@@ -48,6 +48,7 @@ export function renderApps(panel, { client, run }) {
       closedPart,
       make('section', {}, make('h3', {}, 'Add another app'), make('p', {}, 'Connect it to Claude, then press Check again.'), make('div', { className: 'apps-buttons' }, link('Open Claude’s connectors', CONNECT), again), checked),
       make('section', {}, make('h3', {}, 'Good to know'), make('ul', { className: 'skydive-facts' }, ...[
+        'What your sessions did comes from their own files on this Mac. Putting it into steps uses a little of your Claude plan, once.',
         'AI plan usage, GitHub and This Mac are read directly. They stay up to date and cost nothing.',
         'The others are read by Claude, which uses a little of your plan each time. They are read once, then again when you press Refresh or say “refresh 7”. To keep one up to date, say how often: “every 30 minutes”.',
         'If an app cannot be connected, open it and ask Skydive to read the screen and draw what it says.',

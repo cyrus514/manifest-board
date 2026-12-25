@@ -19,7 +19,9 @@ export function createClient() {
     session: (id) => client.sessions.find((s) => s.id === id) || null,
     dispatch, undo: () => inTurn('/api/undo'), redo: () => inTurn('/api/redo'),
     async upload(blob) { const res = await fetch('/api/assets', { method: 'POST', body: blob }); const data = await res.json(); if (!res.ok) throw new Error(data.error); return data.assetId; },
-    addReady: (name, at) => api('POST', '/api/ready', { name, at }),
+    /** A drawing the board makes by itself. `more`: of (which sessions), saved (what it starts with), title. */
+    addReady: (name, at, more = {}) => api('POST', '/api/ready', { name, at, ...more }),
+    save, ask: (id, name, values) => api('POST', '/api/feeds/ask', { id, name, values }),
     refresh: (ids) => api('POST', '/api/feeds/refresh', { ids }),
     needsHeight: (id, visualId, h) => api('POST', '/api/visual-height', { id, visualId, h }),
     lookAtSources: () => api('POST', '/api/sources/look', {}),
@@ -47,6 +49,14 @@ export function createClient() {
       }
     });
     return applied;
+  }
+
+  /** What a mini-app keeps. It is the item's own data, not a change to the board, so it is no undo step. */
+  function save(id, saved) {
+    const { applied } = applyOps(client.board, [{ op: 'update', id, patch: { saved } }]);
+    emit('board', { ops: applied, label: null, origin });
+    const sent = queue.then(() => api('POST', '/api/saved', { id, saved, origin })); queue = sent.catch(() => {});
+    return sent;
   }
 
   /** The server has the last word on plate numbers, in case Claude added something at the same moment. */

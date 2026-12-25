@@ -25,7 +25,7 @@ export const DEFAULT_SIZE = {
   ink: { w: 0, h: 0 },
 };
 
-const LIMIT = { coord: 1e6, size: 8000, text: 8000, title: 200, points: 4000, ops: 500, items: 2000 };
+const LIMIT = { coord: 1e6, size: 8000, text: 8000, title: 200, points: 4000, ops: 500, items: 2000, saved: 200_000 };
 
 export function emptyBoard() {
   return { schema: 1, rev: 0, items: {}, order: [], dismissed: [] };
@@ -55,6 +55,9 @@ const oneOf = (v, name, list) => (list.includes(v) ? v : fail(`${name} must be o
 // Names every object already has, such as "constructor", are refused as ids.
 const idText = (v, name) => (typeof v === 'string' && /^[\w-]{1,80}$/.test(v) && !(v in Object.prototype) ? v : fail(`${name} is not a valid id`));
 const itemAt = (board, id) => (typeof id === 'string' && Object.hasOwn(board.items, id) ? board.items[id] : null);
+
+/** The words a person typed into a drawing to look something up. */
+const words = (v) => Object.fromEntries(Object.entries(v).slice(0, 4).filter(([k]) => /^[a-z]\w{0,19}$/i.test(k) && !(k in Object.prototype)).map(([k, t]) => [k, str(t, k, 120)]));
 
 function end(v, name) {
   if (v && typeof v === 'object' && typeof v.id === 'string') return { id: idText(v.id, name) };
@@ -89,13 +92,28 @@ const FIELD = {
   // What a drawing reads from other apps: a name for its script, where it comes from, and what to ask for.
   feeds: (v) => {
     if (!Array.isArray(v) || v.length > 6) fail('feeds must be a list of up to 6');
-    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))) }));
+    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))), ...(f.of && { of: /^[\w,-]{1,400}$/.test(f.of) ? f.of : fail('feed of is not valid') }), ...(f.values && { values: words(f.values) }) }));
+  },
+  // What a mini-app keeps: the rows of a table, a list, a score. Any plain data, nothing that runs.
+  saved: (v) => {
+    const text = JSON.stringify(v);
+    if (text === undefined || typeof v !== 'object') fail('saved must be a list or an object');
+    if (text.length > LIMIT.saved) fail(`saved is over the limit of ${LIMIT.saved / 1000} KB`);
+    return JSON.parse(text);
   },
   points: (v) => {
     if (!Array.isArray(v) || v.length < 1 || v.length > LIMIT.points) fail(`points must hold 1 to ${LIMIT.points} pairs`);
     return v.map((p) => [num(p[0], 'point', LIMIT.coord), num(p[1], 'point', LIMIT.coord)]);
   },
 };
+
+/* A question can have gaps, as in "the weather in {city}". The drawing fills them in while it is used. */
+export const BLANKS = /\{([a-z]\w{0,19})\}/gi;
+export const gapsIn = (ask) => [...new Set([...String(ask || '').matchAll(BLANKS)].map((m) => m[1]))].slice(0, 4);
+/** A question whose gaps are all empty waits for the person to type something. */
+export const isBlank = (feed) => { const gaps = gapsIn(feed.ask); return gaps.length > 0 && !gaps.some((g) => feed.values?.[g]); };
+/** A drawing that sends typed words to the web may hold nothing private, or its script could send that along. */
+export const asksOut = (feeds) => (feeds || []).some((f) => f.from === 'web' && gapsIn(f.ask).length > 0);
 
 const REQUIRED = {
   session: ['sessionId'], agent: ['sessionId', 'agentId'], note: [], text: [], shape: ['shape'],

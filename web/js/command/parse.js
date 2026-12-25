@@ -4,6 +4,7 @@ import { adding } from './add.js';
 import { reading } from './apps.js';
 import { changing } from './change.js';
 import { looking } from './look.js';
+import { mend, working } from './work.js';
 import { BOARD_COLOR, NUMBER, noSuch, Problem, straighten, stripLead, stripTail, wordToNumber } from './words.js';
 
 const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], sources: [], viewport: null, ...ctx, board: ctx.board || { items: {}, order: [] } });
@@ -18,7 +19,7 @@ export function parse(text, options) {
   const free = stripLead(raw) || raw; const cmd = stripTail(free);
   if (!cmd) return { kind: 'problem', say: 'Type or say what the board should do, for example "connect 3 to 5".' };
   try {
-    for (const [rules, words] of [[looking.free, free], [looking.first, cmd], [reading, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
+    for (const [rules, words] of [[looking.free, free], [looking.first, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
       for (const rule of rules) { const found = rule(words, ctx); if (found) return found; }
     }
     return { kind: 'ai', prompt: raw, targets: targetsIn(cmd, ctx) };
@@ -93,6 +94,15 @@ export const touched = (result) => (result.kind === 'ops' ? result.reveal : resu
  * sentence is one request. Each part is read against the board as the parts before it leave it, so "it" and new numbers work.
  */
 export function parseAll(text, options) {
+  const heard = readAll(text, options); const sure = (steps) => steps.every((s) => s.kind === 'ops' || s.kind === 'view');
+  const better = sure(heard) ? text : mend(text); if (better === text) return heard;
+  const again = readAll(better, options);
+  if (sure(again)) return again;
+  // Claude gets the words as they came, and reads through a lost letter by itself. What they point at is worked out here.
+  if (heard[0].kind === 'ai') return again[0].kind === 'ai' ? [{ ...heard[0], targets: again[0].targets.length ? again[0].targets : heard[0].targets }] : again;
+  return heard;
+}
+function readAll(text, options) {
   const ctx = context(options); const parts = split(text);
   if (parts.length < 2 || parts.length > 12) return [parse(text, ctx)];
   const steps = []; const now = { ...ctx, board: clone(ctx.board) };

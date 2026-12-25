@@ -34,7 +34,7 @@ const store = createStore({ dataDir: DATA });
 const sessions = createSessions({ claudeDir: CLAUDE, cacheDir: join(DATA, 'cache') });
 const streams = new Set();
 const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const res of streams) res.write(text); };
-const feeds = createFeeds({ store, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0 });
+const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0 });
 const ai = createAI({ store, sessions, dataDir: DATA, broadcast, port: PORT, feeds });
 
 store.on('board', (change) => broadcast('board', change));
@@ -104,13 +104,13 @@ function sendFile(res, base, name, headers = {}) {
 }
 
 /* ---- Routes ---- */
-const TALLEST = 1000;
+const TALLEST = 2200;
 const roomy = new Set();
 /** How much an app sends is only known once it is there. A new drawing then grows once, as far down as there is free space. Not an undo step. */
 function makeRoom(id, visualId, need) {
   const item = store.board.items[id];
-  if (item?.type !== 'visual' || !item.feeds?.length || item.visualId !== visualId || !Number.isFinite(need)) return null;
-  if (roomy.has(visualId) || Date.now() - Math.max(item.createdAt || 0, feeds.firstAt(item.feeds)) > 5 * 60000) return item.h;
+  if (item?.type !== 'visual' || !(item.feeds?.length || item.saved) || item.visualId !== visualId || !Number.isFinite(need)) return null;
+  if (roomy.has(visualId) || Date.now() - Math.max(item.createdAt || 0, feeds.firstAt(item.feeds || [])) > 5 * 60000) return item.h;
   roomy.add(visualId);
   const want = Math.min(TALLEST, Math.ceil(need) + VISUAL_HEAD); const gap = 24;
   const below = store.board.order.map((other) => store.board.items[other]).filter((o) => o.id !== id && !['arrow', 'scene', 'frame'].includes(o.type)).map((o) => boxOf(store.board, o)).filter((b) => b.x < item.x + item.w && b.x + b.w > item.x && b.y >= item.y + item.h - 1).map((b) => b.y - gap - item.y);
@@ -156,14 +156,24 @@ async function route(req, res) {
     return json(res, 202, ai.start(body));
   }
   if (key === 'POST /api/feeds/refresh') { const { ids } = await readJson(req); return json(res, 200, feeds.refresh(Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [])); }
+  if (key === 'POST /api/feeds/ask') { const { id, name, values } = await readJson(req); try { return json(res, 200, feeds.ask(id, name, values && typeof values === 'object' ? values : {})); } catch (error) { throw new HttpError(400, error.message); } }
+  if (key === 'POST /api/saved') {
+    // What a mini-app keeps goes with its item, so it is copied and removed with it. Typing in it is not an undo step.
+    const { id, saved, origin } = await readJson(req); if (store.board.items[id]?.type !== 'visual') throw new HttpError(404, 'That item is no longer on the board');
+    try { return json(res, 200, { rev: store.commit([{ op: 'update', id, patch: { saved } }], { label: 'Saved', origin: String(origin || 'cli').slice(0, 40), undoable: false }).rev }); } catch (error) { throw new HttpError(400, error.message); }
+  }
   if (key === 'POST /api/sources/look') { await readJson(req); feeds.look(); return json(res, 202, feeds.sources()); }
   if (key === 'POST /api/ready') {
     // Drawings that are the same for everybody come straight from the board: no wait, and nothing off the Claude plan.
-    const { name, at } = await readJson(req); const made = Object.hasOwn(READY, name) && READY[name];
+    const { name, at, of, saved, title } = await readJson(req); const made = Object.hasOwn(READY, name) && READY[name];
     if (!made) throw new HttpError(404, 'There is no ready-made drawing with that name');
+    const asked = (made.feeds || []).map((f) => feeds.clean({ ...f, of })); if (asked.includes(null)) throw new HttpError(404, 'That session is no longer on this Mac');
+    const called = String(title || made.title).slice(0, 200); const keep = saved ?? made.saved;
+    if (made.size && !(Array.isArray(keep?.columns) && Array.isArray(keep?.rows))) throw new HttpError(400, 'A table needs columns and rows');
+    const { w, h } = made.size ? made.size(keep) : made;
     const near = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: at.x, y: at.y } : { x: 0, y: 0 };
-    const item = { type: 'visual', visualId: ai.saveVisual(made.html), title: made.title, prompt: made.title, live: true, feeds: made.feeds.map(feeds.clean), w: made.w, h: made.h, by: 'board', ...findSpace(store.board, made.w, made.h, near) };
-    return json(res, 200, store.commit([{ op: 'add', item }], { label: `Added ${made.title}` }));
+    const item = { type: 'visual', visualId: ai.saveVisual(made.html), title: called, prompt: called, live: Boolean(asked.length), ...(asked.length && { feeds: asked }), ...(keep && { saved: keep }), w, h, by: 'board', ...findSpace(store.board, w, h, near) };
+    try { return json(res, 200, store.commit([{ op: 'add', item }], { label: `Added ${called}` })); } catch (error) { throw new HttpError(400, error.message); }
   }
   if (key === 'POST /api/visual-height') { const { id, visualId, h } = await readJson(req); return json(res, 200, { h: makeRoom(id, visualId, h) }); }
   let match = path.match(/^\/api\/ai\/([\w-]+)\/cancel$/);

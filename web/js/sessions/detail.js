@@ -7,7 +7,7 @@ import { activityStrip, figures, nowLine, prLinks, stateStrip, whenText } from '
 const FILTERS = [['all', 'All'], ['prompt', 'Prompts'], ['tool', 'Tools'], ['error', 'Errors']];
 const NONE = { all: 'Nothing has happened yet.', prompt: 'No prompts in the latest events.', tool: 'No tools in the latest events.', error: 'No errors in the latest events.' };
 
-export function createDetailPanel({ client, clock, details, onStatus }) {
+export function createDetailPanel({ client, clock, details, onStatus, onSteps }) {
   const views = new Set();
 
   function build(panel, sessionId) {
@@ -23,10 +23,11 @@ export function createDetailPanel({ client, clock, details, onStatus }) {
     view.summary = h('div', { class: 'detail-summary' }, view.state.node,
       h('section', { class: 'detail-plate', 'aria-label': 'Now' }, view.now.node, view.figures.node, view.strip.node));
 
+    view.steps = button('Show what it did, step by step', { iconName: 'list', className: 'btn detail-copy', onClick: () => onSteps?.(sessionId) });
     view.copy = button('Copy resume command', { iconName: 'copy', className: 'btn detail-copy', onClick: () => copy(view) });
     view.command = h('code', { class: 'detail-command' });
     view.copyNote = h('p', { class: 'quiet', role: 'status' });
-    view.resume = h('section', { class: 'detail-part' }, view.copy, view.command, view.copyNote);
+    view.resume = h('section', { class: 'detail-part' }, onSteps ? view.steps : null, view.copy, view.command, view.copyNote);
 
     view.facts = Object.fromEntries(['Project', 'Branch', 'Pull requests', 'Model', 'Started', 'Last active', 'Opened from', 'Lines changed', 'Compacted'].map((name) => { const value = h('dd'); return [name, { value, node: h('div', {}, h('dt', { text: name }), value) }]; }));
     view.prs = prLinks(); view.facts['Pull requests'].value.append(view.prs.node);

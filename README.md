@@ -1,6 +1,6 @@
 # Manifest
 
-A whiteboard for Mac that tracks your Claude Code sessions, reads your other apps, and draws what you ask for. You can type to it, or talk to it with Skydive.
+A whiteboard for Mac that tracks your Claude Code sessions, shows what they did step by step, reads your other apps, and draws what you ask for: charts, tables and small apps you can use on the board. You can type to it, or talk to it with Skydive.
 
 ## Open it
 
@@ -24,8 +24,14 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 |---|---|
 | See who needs you | show waiting sessions |
 | Look at a session | open 2 |
+| See what a session did, step by step | show what 2 did |
+| See what you got done | what did I do today; what did I do this week |
 | See its subagents | show the swarm of 2 |
 | Draw anything | draw a chart of tool calls per day this week |
+| Make a table to type in | make a table called Trip with columns item, cost and paid |
+| Make a small app | make a habit tracker; make a weather checker where I type a city |
+| Change what is in one | add hotel 240 to 8 |
+| Chart a table | chart 8 by item |
 | Change a drawing | turn 7 into a table |
 | See how much AI you have left | show my AI usage |
 | See data from an app | show my calendar for this week; show my unread email from today |
@@ -37,6 +43,23 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | Tidy or take back | tidy up; undo |
 
 Simple commands run at once. Everything else goes to Claude and counts towards your Claude plan.
+
+Dictation sometimes drops a double letter ("sesion", "conect"). The board reads those as meant.
+
+## What a session did
+
+"Show what 2 did", or the button **Show what it did, step by step** in a session's details, reads that session's own record on this Mac: what you asked, what Claude did, and how it ended. The steps appear at once in your own words. Claude then puts them into plain steps, which takes about half a minute and a little of your Claude plan.
+
+- Each step says how it ended: done, partly done, only planned, did not work out, or not recorded. Press **Why** to see the lines of the record it rests on.
+- Passwords, keys and tokens are taken out before Claude sees the record.
+- When a session goes on, the steps say that newer work is still in your own words. Press Refresh to read it again.
+
+## Tables and small apps
+
+- Click in a table or an app on the board and use it. What you type or tick is saved with it.
+- Paste cells from Numbers, Excel or Google Sheets onto the board, or drop a `.csv` file on it, to get a table.
+- A chart made from a table follows it: change a number and the chart changes.
+- An app that looks things up, such as weather for a city you type, asks Claude each time you press its button. It never sees your private data.
 
 ## Data from your other apps
 

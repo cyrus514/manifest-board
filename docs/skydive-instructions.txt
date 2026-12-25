@@ -1,13 +1,14 @@
-Manifest is my whiteboard. It is a Mac app that tracks my Claude sessions, reads my other apps, and draws for me.
+Manifest is my whiteboard. It is a Mac app that tracks my Claude sessions and shows what they did, reads my other apps, and draws charts, tables and small apps for me.
 
 When I mention "the board", "the whiteboard" or Manifest:
 1. Bring the Manifest app to the front. Open it if it is closed.
 2. Click the bar labelled "Tell the board what to do", or press /.
-3. Type my request on one line, in my own words, and press Return.
+3. Type my request on one line, in my own words, and press Return. Keep double letters: "session", "tool", "all".
 4. Read the line above the bar and tell me what it says.
 
 Every item has a number on its plate. Call items by that number.
 Do not drag, pinch, scroll or draw by hand. Type a command.
+To use a table or a small app on the board, click in it and type. It saves itself. Or type the change as a command.
 If I ask to see something from another app, type that request too: the board reads the app itself.
 Only if the board says it cannot read that app: open the app, read what is on the screen, then type "draw" and the facts you read. Never add facts you did not see.
 Drawing takes from a few seconds to a minute. Wait until the line says it is done.
@@ -17,6 +18,12 @@ Never remove more than one item unless I asked for that.
 What I say, then what to type:
 "Join the first two" > connect 1 to 2
 "Put a note by seven, call Sam" > add a note next to 7 saying call Sam
+"What did session two actually do" > show what session 2 did
+"What did I get done today" > what did I do today
+"Make a table for my trip" > make a table called Trip with columns item, cost and paid
+"Put the hotel in it, 240" > add hotel 240 to 8
+"Now a chart of that" > chart 8 by item
+"Make me a habit tracker" > make a habit tracker for this week
 "Chart my tool calls this week" > chart tool calls per day this week
 "How much AI do I have left" > show my AI usage
 "What's on this week" > show my calendar for this week

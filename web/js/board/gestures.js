@@ -318,7 +318,7 @@ export function createGestures(ctx) {
     const had = ctx.selection.has(id);
     if (event.shiftKey) { if (!had) ctx.select([...ctx.selection, id]); } else if (!had) ctx.select([id]);
     items.views.get(id).el.focus({ preventScroll: true });
-    event.clickThrough = () => { if (event.shiftKey && had) ctx.select([...ctx.selection].filter((other) => other !== id)); else if (!event.shiftKey && had && ctx.selection.size > 1) ctx.select([id]); };
+    event.clickThrough = () => { if (event.shiftKey && had) ctx.select([...ctx.selection].filter((other) => other !== id)); else if (!event.shiftKey && had && ctx.selection.size > 1) ctx.select([id]); else if (!event.shiftKey && !event.altKey && event.target.classList?.contains('visual-shield')) ctx.visuals.press(id, event); };
     move(event);
   });
   function write(at, id) { const type = id && items.views.get(id)?.type; if (['note', 'text', 'shape'].includes(type)) { ctx.setTool('select'); ctx.select([id], true); ctx.editor.start(id); } else writeAt(at); }

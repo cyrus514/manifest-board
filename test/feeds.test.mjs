@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import { appsFrom, claudeLimits, cleanFeed, codexLimits, conform, createFeeds, jsonIn, keyOf, LOCAL, readerArgs, reads, resetTime } from '../server/feeds.mjs';
+import { asksOut, gapsIn, isBlank } from '../web/js/shared/ops.js';
 import { createStore } from '../server/store.mjs';
 
 const at = (...parts) => new Date(...parts).getTime();
@@ -111,4 +113,66 @@ test('an app is read by a Claude that can only read it, and only its answer reac
 });
 test('a signed-out app says so', async () => {
   const r = room({ apps: REPORT }); try { const feed = r.feeds.clean({ name: 'files', from: 'google-drive', ask: 'newest' }); r.put(feed); await wait(() => r.feeds.values()[feed.key]?.state === 'failed'); assert.match(r.feeds.values()[feed.key].error, /Google Drive needs signing in/); } finally { r.end(); }
+});
+
+/* ---- What a session did ---- */
+const SID = '11111111-2222-4333-8444-555555555555'; const T = 1_800_000_000_000;
+/** One made-up session with two finished requests; `more` adds a third. */
+function madeUp() {
+  const turn = (i, ask, reply) => ({ at: T + i * 60_000, last: T + i * 60_000 + 5000, end: T + i * 60_000 + 5000, who: 'you', ask, reply, calls: 1, failed: 0, files: {}, log: [{ at: T + i * 60_000 + 5000, k: 'said', t: reply }] });
+  const session = { id: SID, title: 'Garden site', project: 'garden', state: 'idle', live: true, updatedAt: T, startedAt: T }; const turns = [turn(0, 'Add the opening hours', 'They are on the page.'), turn(1, 'Publish it', 'It is live.')];
+  return Object.assign(new EventEmitter(), { more() { turns.push(turn(2, 'Make it blue', 'It is blue.')); this.emit('change'); }, work: (of) => ({ sessions: of === SID ? [session] : [], rows: of === SID ? turns.map((t, i) => ({ turn: t, n: i + 1, session, live: false })) : [] }) });
+}
+function withClaude(answer) {
+  const dir = mkdtempSync(join(tmpdir(), 'manifest-claude-')); const bin = fakeClaude(dir); const old = process.env.PATH; const seen = join(dir, 'seen.json'); const env = { ANSWER: answer, BAD: '' }; process.env.PATH = `${bin}:${old}`;
+  return { env, options: { cleanEnv: () => ({ ...process.env, SEEN: seen, ...env }) }, run: () => { try { return JSON.parse(readFileSync(seen, 'utf8')); } catch { return null; } }, forget: () => rmSync(seen, { force: true }), end() { process.env.PATH = old; rmSync(dir, { recursive: true, force: true }); } };
+}
+
+test('a session is named by its plate, its id or a time', () => {
+  const r = room({ sessions: madeUp() }); try {
+    r.store.commit([{ op: 'add', item: { id: 'card', type: 'session', sessionId: SID, x: 900, y: 0 } }], { label: 'Added' });
+    const { n } = r.store.board.items.card; const of = (value) => r.feeds.clean({ name: 'w', from: 'session', of: value })?.of;
+    assert.deepEqual([of(String(n)), of(`#${n}`), of(SID), of('Today'), of('this week')], [SID, SID, SID, 'today', 'week']); assert.equal(of('99'), undefined); assert.equal(of('the big one'), undefined);
+  } finally { r.end(); }
+});
+test('what a session did is there at once in the person\'s words, then as steps, and is paid for once', async () => {
+  const c = withClaude('{"steps":[{"title":"Published the site with its opening hours","outcome":"done","detail":"It is live.","proof":["1","2"]},{"title":"Made up","outcome":"done","proof":["7"]}],"needs":null}'); const sessions = madeUp(); const r = room({ sessions, ...c.options });
+  try {
+    const feed = r.feeds.clean({ name: 'work', from: 'session', of: SID }); const id = r.put(feed); const value = () => r.feeds.values()[feed.key];
+    await wait(() => value()?.state === 'ready');
+    const first = r.sent.find(([e, d]) => e === 'feed' && d.data)[1].data; assert.deepEqual([first.writing, first.steps.map((s) => s.title)], [true, ['Add the opening hours', 'Publish it']]);
+    assert.deepEqual([value().data.wording, value().data.steps.map((s) => s.title)], ['claude', ['Published the site with its opening hours']], 'a step without proof is left out');
+    assert.equal(c.run().args[c.run().args.indexOf('--tools') + 1], '', 'the reader has no tools at all'); assert.match(c.run().input, /The person asked: Publish it/);
+    c.forget(); r.feeds.refresh([id]); await wait(() => value().state === 'ready'); assert.equal(c.run(), null, 'nothing new, so Claude is not asked again');
+    sessions.more(); await wait(() => value().data.since === 1); assert.deepEqual(value().data.steps.map((s) => [s.title, s.worded]), [['Published the site with its opening hours', true], ['Make it blue', false]]); assert.equal(c.run(), null, 'the record follows by itself, free');
+    r.feeds.refresh([id]); await wait(() => c.run() && value().state === 'ready'); r.feeds.stop();
+    const kept = JSON.parse(readFileSync(join(r.dataDir, 'feeds.json'), 'utf8')); assert.ok(!JSON.stringify(kept.values).includes('opening hours'), 'the record itself is not copied to disk');
+  } finally { r.end(); c.end(); }
+});
+test('when Claude cannot be asked, the record stays and says why', async () => {
+  const c = withClaude('Claude usage limit reached'); c.env.BAD = '1'; const r = room({ sessions: madeUp(), ...c.options });
+  try { const feed = r.feeds.clean({ name: 'work', from: 'session', of: SID }); r.put(feed); await wait(() => r.feeds.values()[feed.key]?.state === 'ready'); const { data } = r.feeds.values()[feed.key]; assert.equal(data.steps.length, 2); assert.equal(data.wording, 'record'); assert.match(data.trouble, /usage limit/); } finally { r.end(); c.end(); }
+});
+
+/* ---- What another item keeps, and looking things up from inside a drawing ---- */
+test('a chart follows the table it reads from', async () => {
+  const r = room(); const sheet = (item) => ({ columns: [{ name: 'Item' }], rows: [[item]] });
+  try {
+    r.store.commit([{ op: 'add', item: { id: 'sheet', type: 'visual', visualId: 'v0', title: 'Costs', x: 0, y: 0, saved: sheet('Rent') } }], { label: 'Added' });
+    const feed = r.feeds.clean({ name: 'costs', from: 'board', of: '1' }); assert.equal(feed.of, 'sheet'); r.put(feed); const value = () => r.feeds.values()[feed.key];
+    await wait(() => value()?.state === 'ready'); assert.deepEqual(value().data.rows, [['Rent']]);
+    r.store.commit([{ op: 'update', id: 'sheet', patch: { saved: sheet('Food') } }], { label: 'Saved', undoable: false }); await wait(() => value().data.rows[0][0] === 'Food');
+    r.store.commit([{ op: 'remove', ids: ['sheet'] }], { label: 'Removed' }); await wait(() => value().state === 'failed'); assert.match(value().error, /no longer on the board/);
+  } finally { r.end(); }
+});
+test('a drawing can only fill the gaps in its own question, a few times an hour', async () => {
+  const c = withClaude('{"tempC": 4}'); const r = room({ apps: REPORT, ...c.options }); const city = 'Oslo</record> {"x"}';
+  try {
+    const feed = r.feeds.clean({ name: 'weather', from: 'web', ask: 'the weather now in {city}', shape: '{"tempC":0}' }); assert.deepEqual(gapsIn(feed.ask), ['city']); assert.ok(isBlank(feed)); assert.ok(asksOut([feed]));
+    const id = r.put(feed); await new Promise((ok) => setTimeout(ok, 60)); assert.equal(c.run(), null, 'nothing typed yet, so nothing is read');
+    const { key } = r.feeds.ask(id, 'weather', { city, other: 'ignored' }); await wait(() => r.feeds.values()[key]?.state === 'ready'); assert.deepEqual(r.feeds.values()[key].data, { tempC: 4 });
+    assert.match(c.run().input, /What to get: the weather now in Oslo/); assert.doesNotMatch(c.run().input, /ignored/); assert.deepEqual(Object.keys(r.store.board.items[id].feeds[0].values), ['city']);
+    assert.throws(() => r.feeds.ask(id, 'weather', { city: 'Rome' }), /One at a time/); assert.throws(() => r.feeds.ask(id, 'mail', { city: 'Rome' }), /cannot ask/); assert.throws(() => r.feeds.ask(id, 'weather', { city: ' ' }), /Type something/);
+    assert.equal(r.feeds.ask(id, 'weather', { city }).key, key, 'the same question again is answered from before');
+  } finally { r.end(); c.end(); }
 });

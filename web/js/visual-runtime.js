@@ -68,14 +68,63 @@
   }
   function receiveFeeds(next) {
     for (const [name, feed] of Object.entries(next || {})) { feeds[name] = feed; tellFeed(name); }
-    waiting();
+    waiting(); lookups();
   }
+  /* ---- What a mini-app keeps. The board saves it with the item, so it is there after a restart and on a copy. ---- */
+  let kept; // undefined until the page has said
+  const keepers = new Set();
+  const copy = (value) => (value === undefined || value === null ? null : JSON.parse(JSON.stringify(value)));
+  let handing = false;
+  function receiveSaved(value) { kept = copy(value); handing = true; for (const fn of keepers) guarded(fn)(copy(kept)); handing = false; }
+  function save(value) {
+    if (value === null || typeof value !== 'object') throw new Error('save() takes a list or an object');
+    // Saving again what was just handed over would go back and forth between two open windows.
+    const same = JSON.stringify(value) === JSON.stringify(kept ?? null); const echo = handing && kept; kept = copy(value);
+    if (!same && !echo) post({ type: 'manifest:save', value: kept });
+  }
+
+  /* ---- Looking something up from inside a drawing: fills in the gaps of a feed it was made with ---- */
+  const looking = new Map(); // feed waiting for an answer -> the key of the question, once the page has said it
+  function ask(name, values) {
+    const given = Object.fromEntries(Object.entries(values || {}).map(([k, v]) => [k, String(v ?? '').trim()]));
+    if (!Object.values(given).some(Boolean)) { note('Type something to look up first', true); return; }
+    looking.set(String(name), null); note('Looking it up'); post({ type: 'manifest:ask', name: String(name), values: given });
+  }
+  let noteBox = null; let noteTimer = null;
+  /** One line at the foot of the drawing, for what is going on right now. */
+  function note(text, passes = false) {
+    clearTimeout(noteTimer);
+    if (!noteBox) { noteBox = document.createElement('p'); noteBox.className = 'manifest-note'; noteBox.setAttribute('role', 'status'); document.body.append(noteBox); }
+    noteBox.textContent = text; noteBox.hidden = !text;
+    if (passes) noteTimer = setTimeout(() => { noteBox.hidden = true; }, 5000);
+  }
+  function lookups() {
+    for (const [name, key] of looking) {
+      const feed = feeds[name]; if (!key || !feed || feed.key !== key || feed.state === 'loading') continue;
+      looking.delete(name); if (feed.state === 'failed') note(`${feed.error}${/[.!?]$/.test(feed.error) ? '' : '.'}`, true); else if (!looking.size) note('');
+    }
+  }
+
+  /* ---- The first click on a control works at once, before anybody has pressed Use ---- */
+  const CONTROL = 'button, input, select, textarea, label, summary, a, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [contenteditable=""], [contenteditable="true"], [data-press]';
+  function press({ x, y }) {
+    const at = document.elementFromPoint(x, y); const control = at && at.closest(CONTROL);
+    if (!control || control.disabled) return;
+    post({ type: 'manifest:pressed' });
+    const target = control.matches('label') && control.control ? control.control : control;
+    if (target.focus) target.focus({ preventScroll: true });
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) && !/^(checkbox|radio|button|submit|reset|color|file)$/.test(target.type)) return;
+    const point = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) at.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, point));
+    if (at.closest('svg') || at === target || !target.click) at.dispatchEvent(new MouseEvent('click', point)); else target.click();
+  }
+
   let cover = null;
   /** Covers the drawing until something it asked for is there, and says what is being read or why it cannot be. */
   function waiting() {
     const names = [...feedReaders.keys()];
     const show = () => {
-      if (!names.length || names.some(seen)) { if (cover) { cover.remove(); cover = null; } return; }
+      if (!names.length || names.some(seen) || names.some((n) => feeds[n] && (feeds[n].state === 'blank' || feeds[n].asked))) { if (cover) { cover.remove(); cover = null; } return; }
       if (!cover) { cover = document.createElement('p'); cover.className = 'manifest-wait'; cover.setAttribute('role', 'status'); document.body.append(cover); }
       const failed = names.map((n) => feeds[n]).find((f) => f && f.state === 'failed'); const loading = names.map((n) => feeds[n]).find((f) => f && f.state === 'loading');
       cover.textContent = loading ? `Reading ${loading.app}` : failed ? `${failed.error}${/[.!?]$/.test(failed.error) ? '' : '.'} Then press Refresh.` : !page ? 'Open this drawing on the board to see its data' : names.some((n) => !feeds[n]) ? 'This drawing asks for data it has no source for. Choose Change and say what it should show.' : 'Reading';
@@ -84,7 +133,10 @@
   }
   window.addEventListener('message', (event) => {
     if (!page || event.source !== page || !event.data) return;
-    if (event.data.type === 'manifest:data') { if (event.data.sessions) receive(event.data); receiveFeeds(event.data.feeds); }
+    if (event.data.type === 'manifest:data') { if ('saved' in event.data) receiveSaved(event.data.saved); if (event.data.sessions) receive(event.data); receiveFeeds(event.data.feeds); }
+    if (event.data.type === 'manifest:press') press(event.data);
+    if (event.data.type === 'manifest:asked') { looking.set(event.data.name, event.data.key); lookups(); }
+    if (event.data.type === 'manifest:refused') { looking.delete(event.data.name); note(event.data.message, true); }
     if (event.data.type === 'manifest:theme' && /^(day|night)$/.test(event.data.theme)) document.documentElement.dataset.theme = event.data.theme;
   });
 
@@ -375,6 +427,87 @@
     return undefined;
   }
 
+  /* ---- Steps: what happened, in order. Pressing one shows what it rests on. ---- */
+  const OUTCOME = { done: 'Done', part: 'Partly done', planned: 'Planned', failed: 'Did not work', stopped: 'Stopped', working: 'Working on it', unclear: 'Not clear from the record', joined: 'Went on with your next message' };
+  const MARK = { done: 'M5.5 10.2l3 3 6-6.4', failed: 'M7 7l6 6M13 7l-6 6', part: 'M6.5 10h7', stopped: 'M7.5 7.5h5v5h-5z', unclear: 'M8 8.2a2 2 0 1 1 2.6 1.9c-.5.2-.6.5-.6 1.1M10 13.4v.1' };
+  const markOf = (outcome) => h('svg', { width: 20, height: 20, viewBox: '0 0 20 20', class: 'manifest-step-mark', 'data-outcome': outcome, 'aria-hidden': 'true' }, h('circle', { cx: 10, cy: 10, r: 9 }), MARK[outcome] ? h('path', { d: MARK[outcome] }) : null);
+  /** rows: [{title, detail?, note?, outcome?, from?, to?, proof?: [{at?, kind, text}]}], in order. `outcome` is one of OUTCOME. */
+  function drawSteps(node, { rows = [], empty }, state) {
+    if (!rows.length) return nothing(node, empty || 'No steps to show yet');
+    state.open ||= new Set();
+    const days = new Set(rows.map((r) => (known(stamp(r.from)) ? new Date(stamp(r.from)).toDateString() : null)).filter(Boolean)); let day = null;
+    const items = rows.flatMap((r, i) => {
+      const from = stamp(r.from); const to = stamp(r.to); const key = `${r.title}|${r.from ?? i}`; const proof = r.proof || []; const isOpen = state.open.has(key); const outcome = OUTCOME[r.outcome] ? r.outcome : 'plain';
+      const when = !known(from) ? '' : known(to) && fmt.time(to) !== fmt.time(from) ? `${fmt.time(from)} to ${fmt.time(to)}` : fmt.time(from);
+      const say = [OUTCOME[outcome], when, r.note].filter(Boolean).join(', ');
+      const title = h('span', { class: 'manifest-step-title', text: r.title ?? '' });
+      const body = h('div', { class: 'manifest-step-body' },
+        proof.length ? h('button', { class: 'manifest-step-open', 'data-key': `step${i}`, 'aria-expanded': String(isOpen), onclick: () => { if (isOpen) state.open.delete(key); else state.open.add(key); state.paint(); } }, title, h('span', { class: 'manifest-step-more', text: isOpen ? 'Hide' : 'Why' })) : title,
+        r.detail ? h('p', { text: r.detail }) : null, say ? h('small', { 'data-outcome': outcome, text: say }) : null,
+        isOpen ? h('dl', { class: 'manifest-step-proof' }, proof.map((p) => h('div', null, h('dt', { text: [p.kind, known(stamp(p.at)) ? fmt.time(p.at) : null].filter(Boolean).join(', ') }), h('dd', { text: p.times > 1 ? `${p.text} (${p.times} times)` : p.text ?? '' })))) : null);
+      const out = [];
+      const today = known(from) ? new Date(from).toDateString() : day;
+      if (days.size > 1 && today !== day) { day = today; out.push(h('li', { class: 'manifest-step-day', text: fmt.day(from) })); }
+      out.push(h('li', { class: 'manifest-step', 'data-outcome': outcome }, outcome === 'plain' ? h('span', { class: 'manifest-step-number', 'aria-hidden': 'true', text: String(i + 1) }) : markOf(outcome), body));
+      return out;
+    });
+    const top = node.querySelector('.manifest-steps')?.scrollTop || 0;
+    const list = h('ol', { class: 'manifest-steps' }, items); node.replaceChildren(list); list.scrollTop = top;
+    return undefined;
+  }
+
+  /* ---- A table people can type in. It keeps itself, and other drawings can read it. ---- */
+  const NUMERIC = new Set(['number', 'money', 'percent']);
+  const toNumber = (text) => { const t = String(text ?? '').replace(/[\s,$%]/g, ''); return t !== '' && Number.isFinite(Number(t)) ? Number(t) : null; };
+  function cleanSheet(value) {
+    const columns = (Array.isArray(value && value.columns) ? value.columns : []).slice(0, 30).map((c) => (typeof c === 'string' ? { name: c } : { ...c, name: String((c && c.name) ?? '') }));
+    if (!columns.length) columns.push({ name: 'Name' }, { name: 'Value' });
+    const rows = (Array.isArray(value && value.rows) ? value.rows : []).slice(0, 2000).map((r) => columns.map((c, i) => { const v = Array.isArray(r) ? r[i] : r && r[c.name]; return v === undefined ? null : v; }));
+    // A column nobody named a kind for is a number column when that is all it holds.
+    columns.forEach((c, i) => { if (!c.kind) { const filled = rows.map((r) => r[i]).filter((v) => v !== null && v !== ''); if (filled.length && filled.every((v) => typeof v === 'number')) c.kind = 'number'; } });
+    return { columns, rows };
+  }
+  /** sheet(el, {start: {columns: [{name, kind}], rows: [[...]]}, onChange(table)}). kind: text, number, money, percent, date or check. */
+  function sheet(target, { start, onChange } = {}) {
+    const node = find(target); node.classList.add('manifest-sheet'); let table = cleanSheet(start); let drawn = '';
+    const tell = () => { if (onChange) guarded(onChange)(copy(table)); };
+    const keep = () => { drawn = JSON.stringify(table); save(table); tell(); };
+    const show = (c, v) => (v === null || v === undefined || v === '' ? '' : typeof v === 'number' && c.kind === 'money' ? `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : typeof v === 'number' && c.kind === 'percent' ? fmt.percent(v / 100) : typeof v === 'number' ? v.toLocaleString() : String(v));
+    const read = (c, text) => { const t = text.trim(); if (t === '') return null; if (NUMERIC.has(c.kind)) { const n = toNumber(t); return n === null ? t : n; } return t; };
+    const focusOn = (key) => { const el = node.querySelector(`[data-key="${key}"]`); if (el) el.focus(); };
+    /** A column takes its kind from what is typed into it first, as in any spreadsheet. */
+    const settle = (i) => { const c = table.columns[i]; const filled = table.rows.map((r) => r[i]).filter((v) => v !== null && v !== ''); if (!c.kind && filled.length && filled.every((v) => typeof v === 'number' || toNumber(v) !== null)) { c.kind = filled.some((v) => /\$/.test(v)) ? 'money' : 'number'; for (const r of table.rows) if (r[i] !== null && r[i] !== '') r[i] = toNumber(r[i]); return true; } return false; };
+    // Days, years, ranks and rates are numbers too, but nobody wants them added up.
+    const adds = (c) => (typeof c.total === 'boolean' ? c.total : c.kind === 'money' || (c.kind === 'number' && !/\b(?:day|date|year|month|week|no|nr|number|rank|rating|score|age|id|rate|temp\w*|version|level|priority|order|position|grade|average|avg|per)\b|^#/i.test(c.name)));
+    const sum = (i) => { const all = table.rows.map((r) => r[i]).filter((v) => typeof v === 'number'); return all.length ? Math.round(all.reduce((a, b) => a + b, 0) * 1e6) / 1e6 : null; };
+    const filled = () => table.rows.filter((r) => r.some((v) => v !== null && v !== '' && v !== false)).length; // the empty line at the end is not a row yet
+    function foot() { const rows = filled(); const cells = node.querySelectorAll('tfoot td'); table.columns.forEach((c, i) => { if (cells[i]) cells[i].textContent = adds(c) ? show(c, sum(i)) : i === 0 ? `${rows} ${rows === 1 ? 'row' : 'rows'}` : ''; }); }
+    function draw() {
+      const held = node.contains(document.activeElement) ? document.activeElement.dataset.key : null; const top = node.querySelector('.manifest-scroll')?.scrollTop || 0;
+      const cell = (row, r, c, i) => {
+        const label = `${c.name || `Column ${i + 1}`}, row ${r + 1}`;
+        if (c.kind === 'check') return h('input', { type: 'checkbox', checked: row[i] === true, 'data-key': `c${r}-${i}`, 'aria-label': label, onchange: (e) => { row[i] = e.target.checked; keep(); } });
+        const input = h('input', { type: c.kind === 'date' ? 'date' : 'text', 'data-key': `c${r}-${i}`, 'aria-label': label, inputmode: NUMERIC.has(c.kind) ? 'decimal' : null,
+          onfocus: (e) => { if (typeof row[i] === 'number') e.target.value = String(row[i]); },
+          onblur: (e) => { if (c.kind !== 'date') e.target.value = show(c, row[i]); },
+          onchange: (e) => { const before = row[i]; row[i] = read(c, e.target.value); if (row[i] === before) return; if (settle(i)) { keep(); draw(); } else { keep(); foot(); } },
+          onkeydown: (e) => { if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); e.target.blur(); if (r + 1 === table.rows.length) add(i); else focusOn(`c${r + 1}-${i}`); } });
+        input.value = c.kind === 'date' ? String(row[i] ?? '').slice(0, 10) : show(c, row[i]); return input;
+      };
+      const body = table.rows.map((row, r) => h('tr', null, table.columns.map((c, i) => h('td', { class: NUMERIC.has(c.kind) ? 'num' : null }, cell(row, r, c, i))), h('td', { class: 'manifest-sheet-end' }, h('button', { 'aria-label': `Remove row ${r + 1}`, title: 'Remove this row', onclick: () => { table.rows.splice(r, 1); keep(); draw(); } }, h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M3 3l8 8M11 3l-8 8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }))))));
+      const box = h('div', { class: 'manifest-scroll' }, h('table', null,
+        h('thead', null, h('tr', null, table.columns.map((c, i) => { const input = h('input', { type: 'text', 'data-key': `h${i}`, 'aria-label': `Name of column ${i + 1}`, placeholder: `Column ${i + 1}`, onchange: (e) => { c.name = e.target.value.trim(); keep(); } }); input.value = c.name; return h('th', { scope: 'col', class: NUMERIC.has(c.kind) ? 'num' : null }, input); }), h('th', { class: 'manifest-sheet-end' }))),
+        h('tbody', null, body), h('tfoot', null, h('tr', null, table.columns.map((c) => h('td', { class: NUMERIC.has(c.kind) ? 'num' : null })), h('td')))));
+      node.replaceChildren(box, h('div', { class: 'row manifest-sheet-tools' }, h('button', { 'data-key': 'add-row', onclick: () => add(0) }, 'Add row'), h('button', { 'data-key': 'add-column', onclick: () => { table.columns.push({ name: '' }); for (const r of table.rows) r.push(null); keep(); draw(); focusOn(`h${table.columns.length - 1}`); } }, 'Add column')));
+      foot(); box.scrollTop = top; if (held) focusOn(held);
+    }
+    function add(i) { table.rows.push(table.columns.map((c) => (c.kind === 'check' ? false : null))); keep(); draw(); focusOn(`c${table.rows.length - 1}-${i}`); }
+    draw(); tell();
+    const take = (value) => { const next = cleanSheet(value || table); const text = JSON.stringify(next); if (text === drawn) return; const first = !value; table = next; drawn = text; draw(); tell(); if (first && page) save(table); };
+    keepers.add(take); if (kept !== undefined) take(kept);
+    return node;
+  }
+
   /** Big figures in a row. items: [{value, label, note?}] with value already formatted. */
   function figures(target, items) {
     const node = find(target);
@@ -394,24 +527,30 @@
       feedReaders.get(key).set(fn, null); tellFeed(key); if (data) waiting();
       return () => feedReaders.get(key).delete(fn);
     },
+    /** onSaved(fn) hands over what this drawing saved last time, or null, now and when somebody else changes it. */
+    onSaved(fn) { keepers.add(fn); if (kept !== undefined) guarded(fn)(copy(kept)); return () => keepers.delete(fn); },
+    save, ask,
+    get saved() { return copy(kept); },
     openSession(id) { post({ type: 'manifest:open-session', id: String(id) }); },
     fmt, h, tip, ticks, series, figures, bars,
     columns: (target, options) => chart(target, options, drawColumns),
     lines: (target, options) => chart(target, options, drawLines),
     spans: (target, options) => chart(target, options, drawSpans),
     table: (target, options) => chart(target, options, fillTable),
+    steps: (target, options) => chart(target, options, drawSteps),
+    sheet,
   });
 
   /* ---- A drawing taller than its frame asks the page for more room; the page may ignore it ---- */
   let asked = 0;
   const measure = () => {
-    const hidden = Math.max(0, ...[...document.querySelectorAll('.manifest-scroll, .manifest-span-body')].map((el) => el.scrollHeight - el.clientHeight));
-    const need = Math.min(1200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, innerHeight + hidden)));
+    const hidden = Math.max(0, ...[...document.querySelectorAll('.manifest-scroll, .manifest-span-body, .manifest-steps')].map((el) => el.scrollHeight - el.clientHeight));
+    const need = Math.min(2200, Math.ceil(Math.max(document.documentElement.scrollHeight, document.body.scrollHeight, innerHeight + hidden)));
     if (need > innerHeight + 2 && Math.abs(need - asked) > 8) { asked = need; post({ type: 'manifest:size', h: need }); }
   };
   addEventListener('load', () => { setTimeout(measure, 300); setTimeout(measure, 1500); });
 
   post({ type: 'manifest:ready' });
   // Opened on its own, outside the board: draw the empty state instead of waiting for data that will not come.
-  if (!page) addEventListener('load', () => { if (!data) { receive({}); waiting(); } });
+  if (!page) addEventListener('load', () => { if (kept === undefined) receiveSaved(null); if (!data) { receive({}); waiting(); } });
 })();

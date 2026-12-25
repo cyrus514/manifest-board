@@ -11,12 +11,12 @@ import { createTally } from './tally.js';
  * onOpen(item), onSwarm(item) get the board item of the card. onStatus(text) shows a line above the command bar.
  * near() may return {x,y}, the board point a session added from the list should land close to.
  */
-export function createSessionViews({ client, onOpen, onSwarm, onStatus, near }) {
+export function createSessionViews({ client, onOpen, onSwarm, onStatus, onSteps, near }) {
   const clock = createClock();
   const details = createDetails(client);
   const cards = createSessionCards({ client, clock, onOpen, onSwarm, onStatus });
   const agents = createAgentCards({ client, clock, details, onOpen });
-  const detail = createDetailPanel({ client, clock, details, onStatus });
+  const detail = createDetailPanel({ client, clock, details, onStatus, onSteps });
   const list = createSessionList({ client, clock, near, onStatus });
   const tally = createTally({ client });
 

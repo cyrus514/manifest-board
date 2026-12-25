@@ -99,3 +99,8 @@ test('findSpace never overlaps what is there', () => {
     assert.ok(p.x >= q.x + q.w || q.x >= p.x + p.w || p.y >= q.y + q.h || q.y >= p.y + p.h);
   }
 });
+
+test('what a mini-app keeps is plain data of a sensible size', () => {
+  const board = emptyBoard(); const add = (saved) => applyOps(board, [{ op: 'add', item: { type: 'visual', visualId: 'v', x: 0, y: 0, saved } }]).applied[0].item;
+  assert.deepEqual(add({ rows: [[1, 'a', null, true]] }).saved, { rows: [[1, 'a', null, true]] }); assert.throws(() => add('text'), /list or an object/); assert.throws(() => add({ a: 'x'.repeat(200_001) }), /limit/);
+});

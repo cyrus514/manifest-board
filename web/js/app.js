@@ -112,7 +112,7 @@ async function showSwarm(item) {
 }
 
 /* ---- Parts ---- */
-const views = createSessionViews({ client, onOpen: (item) => openSession(item.sessionId), onSwarm: showSwarm, onStatus: status });
+const views = createSessionViews({ client, onOpen: (item) => openSession(item.sessionId), onSwarm: showSwarm, onStatus: status, onSteps: (id) => command?.steps(id, Object.values(client.board.items).find((i) => i.type === 'session' && i.sessionId === id)) });
 const board = createBoard({
   root: $('board'), client, renderers: views.renderers, onStatus: status,
   onOpen: (item) => openSession(item.sessionId),

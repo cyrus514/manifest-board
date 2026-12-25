@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { applyOps, boundsOf, boxOf, emptyBoard, scenesOf } from '../web/js/shared/ops.js';
 import { parse, parseAll, split } from '../web/js/command/parse.js';
 import { tidy } from '../web/js/command/layout.js';
+import { tableFrom } from '../web/js/shared/rows.js';
 
 const SESSIONS = [
   { id: 's1', title: 'Fix the parser', project: 'manifest', branch: 'main', state: 'working', subagents: { total: 3, running: 1 } },
@@ -251,4 +252,32 @@ test('asking for app data goes to Claude in the words that were said', () => {
   for (const text of ['show my unread email from today', 'show my calendar for this week', 'draw what I am listening to on Spotify', 'get the weather for the weekend', 'pull my open tasks from Notion', 'show my GitHub activity', 'update 7 with my latest tasks', 'show how my Mac is doing', 'show the weather this week', 'show what is new in Google Drive']) {
     const found = about(text, FED()); assert.equal(found.kind, 'ai', `${text}: ${JSON.stringify(found)}`); assert.equal(found.prompt, text);
   }
+});
+
+/* ---- What sessions did, and tables ---- */
+table('what it did', [['show what 1 did', 's1'], ['what did session 2 do?', 's2'], ['Show me what 1 has done so far', 's1'], ['show the steps of 2', 's2'], ["read session 1's actual work", 's1'], ['what did 1 and 2 do', 's1,s2'], ['what did I do today', 'today'], ['what did my sessions do this week', 'week'], ['show what happened yesterday', 'yesterday'], ['show what sesion 1 did', 's1']],
+  (text, of) => { const [step] = parseAll(text, ctx()); assert.deepEqual([step.kind, step.action, step.args?.name, step.args?.of], ['view', 'ready', 'session-steps', of], step.say); });
+test('the steps of a session are shown again, not made twice', () => {
+  const c = ctx(); applyOps(c.board, [{ op: 'add', item: { id: 'st', type: 'visual', visualId: 'v2', title: 'What session 1 did', by: 'board', x: 0, y: 2000, feeds: [{ name: 'work', from: 'session', key: 'k', of: 's1' }] } }]);
+  const [step] = parseAll('show what 1 did', c); assert.deepEqual([step.action, step.args.ids], ['refresh', ['st']]); assert.match(step.say, new RegExp(`^Number ${c.board.items.st.n} `));
+});
+table('left to Claude', [['show what 3 did'], ['what did 1 do today'], ['draw what session 1 did as a comic'], ['show the history of the internet'], ['make a table of my sessions with cost and prompts'], ['make a table with columns name and price and fill it with my subscriptions']], (text) => assert.equal(parseAll(text, ctx())[0].kind, 'ai'));
+test('a table is made at once, and columns take a kind from their name', () => {
+  const [step] = parseAll('make a table called groceries with columns item, cost, due date and bought', ctx()); const { name, title, saved } = step.args;
+  assert.deepEqual([name, title, saved.columns], ['table', 'Groceries', [{ name: 'Item' }, { name: 'Cost', kind: 'money' }, { name: 'Due date', kind: 'date' }, { name: 'Bought', kind: 'check' }]]); assert.deepEqual(saved.rows[0], [null, null, null, false]);
+  assert.equal(parseAll('new spreadsheet with 4 columns and 6 rows', ctx())[0].args.saved.rows.length, 6);
+});
+test('commands still work when dictation drops a doubled letter, and a note keeps its own words', () => {
+  assert.equal(parseAll('conect sesion 1 to 3', ctx())[0].label, parseAll('connect session 1 to 3', ctx())[0].label);
+  assert.equal(parseAll('ad a note saying cal al my friends', ctx())[0].ops[0].item.text, parseAll('add a note saying cal al my friends', ctx())[0].ops[0].item.text);
+  const [ask] = parseAll('turn sesion 1 into a comic about al of it', ctx()); assert.deepEqual([ask.kind, ask.prompt, ask.targets], ['ai', 'turn sesion 1 into a comic about al of it', ['a']], 'Claude gets the words as they came');
+});
+
+/* ---- Tables from elsewhere ---- */
+test('cells from a spreadsheet, a file or Markdown become a table', () => {
+  assert.deepEqual(tableFrom('Item\tCost\tPaid\nRent\t$1,200.00\tTRUE\nFood\t$310.5\t').table, { columns: [{ name: 'Item' }, { name: 'Cost', kind: 'money' }, { name: 'Paid', kind: 'check' }], rows: [['Rent', 1200, true], ['Food', 310.5, false]] });
+  assert.deepEqual(tableFrom('name,phone\n"Lee, ""Ann""",0791234567\nBo,0801234567', { file: true }).table.rows, [['Lee, "Ann"', '0791234567'], ['Bo', '0801234567']], 'a phone number is no amount');
+  assert.deepEqual(tableFrom('| a | b |\n|---|:-:|\n| **x** | 2 |').table, { columns: [{ name: 'a' }, { name: 'b', kind: 'number' }], rows: [['x', 2]] });
+  for (const text of ['', 'Hello\tthere', 'buy milk, eggs\nand bread, butter', 'one line']) assert.equal(tableFrom(text), null, text);
+  const long = tableFrom(Array.from({ length: 5000 }, (_, i) => `${i}\tx`).join('\n')); assert.ok(long.left > 0 && JSON.stringify(long.table).length < 200_000);
 });

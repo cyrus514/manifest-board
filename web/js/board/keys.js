@@ -1,11 +1,13 @@
 // Keys the board owns, and the clipboard. Tool letters, undo, zoom keys and "/" belong to app.js.
 // Control+Space and Command+D belong to Skydive and are never touched.
 import { DEFAULT_SIZE, findSpace, newId } from '../shared/ops.js';
+import { tableFrom } from '../shared/rows.js';
 import { readingOrder, union } from './geometry.js';
 
 const TYPE = 'application/x-manifest-items';
 const ARROWS = { ArrowLeft: [-1, 0, 'left'], ArrowRight: [1, 0, 'right'], ArrowUp: [0, -1, 'up'], ArrowDown: [0, 1, 'down'] };
 const PICTURE = /^image\/(png|jpeg|gif|webp)$/;
+const SHEET = /\.(csv|tsv)$/i;
 
 export function createKeys(ctx) {
   const { root, stage, items, camera, gestures } = ctx;
@@ -103,8 +105,9 @@ export function createKeys(ctx) {
   document.addEventListener('paste', (event) => {
     if (!ours()) return;
     const { clipboardData: data } = event; const file = [...data.files].find((f) => PICTURE.test(f.type));
-    const saved = data.getData(TYPE); const text = data.getData('text/plain').trim();
-    if (saved) { event.preventDefault(); pasteItems(saved); } else if (file) { event.preventDefault(); picture(file); } else if (text) { event.preventDefault(); pasteText(text); }
+    const saved = data.getData(TYPE); const text = data.getData('text/plain').trim(); const cells = tableFrom(text); const sheet = [...data.files].find((f) => SHEET.test(f.name));
+    // Cells copied from a spreadsheet also bring a picture of themselves: the cells are worth more.
+    if (saved) { event.preventDefault(); pasteItems(saved); } else if (cells) { event.preventDefault(); addTable(cells); } else if (sheet) { event.preventDefault(); tableFile(sheet); } else if (file) { event.preventDefault(); picture(file); } else if (text) { event.preventDefault(); pasteText(text); }
   });
 
   /** Where something new goes: under the pointer, or the free place nearest the middle of the view. */
@@ -126,6 +129,21 @@ export function createKeys(ctx) {
     const item = { id, type: 'note', text: text.slice(0, 8000), color: ctx.ink.note, w, h, ...spot(w, h, at) };
     if (ctx.commit([{ op: 'add', item }], ctx.next('Pasted note'))) { ctx.select([id]); ctx.reveal([id], { quiet: true }); }
   }
+  /** A table people can go on typing in. Charts can read it. */
+  async function addTable({ table, left }, at = gestures.pointer, title = 'Pasted table') {
+    const clear = camera.clear(); const { columns, rows } = table;
+    try {
+      const { applied } = await ctx.client.addReady('table', at || { x: clear.x + clear.w / 2, y: clear.y + clear.h / 2 }, { title: title.slice(0, 200), saved: table }); const { id, n } = applied[0].item;
+      for (let i = 0; i < 40 && !ctx.client.board.items[id]; i += 1) await new Promise((ok) => setTimeout(ok, 50)); // it comes back with the next change
+      if (ctx.client.board.items[id]) { ctx.select([id]); ctx.reveal([id], { quiet: true }); }
+      ctx.say(`Added table ${n} with ${rows.length} rows and ${columns.length} columns.${left ? ` ${left} more rows did not fit.` : ''} Say "chart ${n}" to draw it`);
+    } catch (error) { ctx.say(`Could not add that table: ${error.message}`); }
+  }
+  async function tableFile(file, at) {
+    if (file.size > 5_000_000) { ctx.say(`${file.name} is too big for a table on the board`); return; }
+    const found = tableFrom(await file.text(), { file: true });
+    if (found) addTable(found, at, file.name.replace(SHEET, '')); else ctx.say(`${file.name} does not hold a table the board can read`);
+  }
   async function picture(file, at) {
     const place = at || gestures.pointer;
     ctx.say('Adding the picture');
@@ -139,9 +157,10 @@ export function createKeys(ctx) {
   stage.addEventListener('dragover', (event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; });
   stage.addEventListener('drop', (event) => {
     event.preventDefault(); camera.measure();
-    const at = camera.world(event); const files = [...event.dataTransfer.files]; const pictures = files.filter((f) => PICTURE.test(f.type)); const text = event.dataTransfer.getData('text/plain').trim();
+    const at = camera.world(event); const files = [...event.dataTransfer.files]; const pictures = files.filter((f) => PICTURE.test(f.type)); const sheets = files.filter((f) => SHEET.test(f.name)); const text = event.dataTransfer.getData('text/plain').trim();
     if (pictures.length) pictures.slice(0, 20).forEach((file, i) => picture(file, { x: at.x + i * 40, y: at.y + i * 40 }));
-    else if (files.length) ctx.say('Only PNG, JPEG, GIF and WebP pictures can go on the board'); else if (text) pasteText(text, at);
+    if (sheets.length) sheets.slice(0, 5).forEach((file, i) => tableFile(file, { x: at.x + i * 40, y: at.y + i * 40 }));
+    if (files.length && !pictures.length && !sheets.length) ctx.say('Only pictures (PNG, JPEG, GIF, WebP) and tables (CSV, TSV) can go on the board'); else if (!files.length && text) { const cells = tableFrom(text); if (cells) addTable(cells, at); else pasteText(text, at); }
   });
 
   return { flush };

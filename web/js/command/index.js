@@ -133,11 +133,13 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       words = reveal ? '' : `Refreshing ${name}`;
       return null;
     },
-    async ready({ name }) {
-      const v = board.viewport(); const { applied } = await client.addReady(name, { x: v.x + v.w / 2, y: v.y + v.h / 2 }); const { id, n } = applied[0].item;
+    async ready({ name, added, near, ...more }) {
+      // Beside the card it is about, or in the middle of the view.
+      const v = board.viewport(); const card = near && boundsOf(client.board, [near]); const spot = card ? { x: card.x + card.w + 360, y: card.y + 360 } : { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+      const { applied } = await client.addReady(name, spot, more); const { id, n } = applied[0].item;
       for (let i = 0; i < 40 && !client.board.items[id]; i += 1) await new Promise((ok) => setTimeout(ok, 50)); // it comes back with the next change
       recent = [id]; if (client.board.items[id]) board.reveal([id]);
-      return { say: `Added your AI usage. It is number ${n}.`, buttons: [UNDO()] };
+      return { say: `${added}. It is number ${n}.`, buttons: [UNDO()] };
     },
     say: () => null,
   };
@@ -284,5 +286,12 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   new ResizeObserver(() => size()).observe(field);
   drawModels(); drawAbout(); draw(); size();
 
-  return { focus() { input.focus({ preventScroll: true }); }, run, status, prefill };
+  /** The button in a session's details. A session without a card has no number to say. */
+  async function steps(sessionId, card) {
+    if (card) { run(`show what ${card.n} did`); return; }
+    const title = `What ${client.session(sessionId)?.title || 'this session'} did`;
+    try { show((await VIEW.ready({ name: 'session-steps', of: sessionId, title, added: 'Added what it did' })).say, { buttons: [UNDO()] }); } catch (error) { show(`That did not work: ${error.message}`, { tone: 'problem' }); }
+  }
+
+  return { focus() { input.focus({ preventScroll: true }); }, run, status, prefill, steps };
 }

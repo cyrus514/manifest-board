@@ -4,8 +4,9 @@ import { execFile } from 'node:child_process';
 import { chmodSync, mkdirSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
+import { helperNotice, work } from './work.mjs';
 
-const SCHEMA = 2;            // raise when the parsed shape changes: old caches are then rebuilt
+const SCHEMA = 3;            // raise when the parsed shape changes: old caches are then rebuilt
 const CHUNK = 1 << 20;
 const MINUTE = 60000;
 const TIMELINE = 80;
@@ -97,7 +98,7 @@ const fresh = (slug, agent) => ({
   first: 0, last: 0, home: null, firstCwd: null, branch: null, entrypoint: null,
   customTitle: null, agentName: null, aiTitle: null, firstPrompt: null, firstSent: null, lastPrompt: null, lastReply: null,
   model: null, context: null, compactions: 0, cost: null, added: null, removed: null, errors: 0, down: false, turnOpen: false,
-  prs: [], timeline: [], starts: [],
+  prs: [], timeline: [], starts: [], turns: [], // turns: each request and what came of it, see work.mjs
   msgs: new Map(),    // message id -> [day, model, input, output, cacheRead, cacheWrite]
   calls: new Map(),   // tool call id -> [day, name]
   asks: new Map(),    // prompt uuid -> day
@@ -126,10 +127,11 @@ function log(s, entry) {
 }
 function trouble(s, at, text) { if (!s.down) { s.errors += 1; log(s, { at, kind: 'error', text: text || 'The connection to Claude failed' }); } s.down = true; }
 
-function addPrompt(s, id, at, raw, who, picture) {
+function addPrompt(s, id, at, raw, who, picture, queued = false) {
   s.open.clear();
   s.turnOpen = true;
   const text = cleanPrompt(raw) || (picture ? 'Picture' : '');
+  if (!helperNotice(raw) && (who === 'agent' || !s.asks.has(id))) work.request(s, { at, who, ask: text, queued });
   if (who === 'agent') { s.firstSent ??= cut(text, 300); log(s, { at, kind: 'prompt', text: `From another agent: ${text}` }); return; }
   if (s.asks.has(id)) return;
   s.asks.set(id, at ? dayOf(at) : '');
@@ -143,19 +145,29 @@ function applyUser(s, o, at, side) {
   const content = o.message?.content;
   const blocks = Array.isArray(content) ? content : [];
   const results = blocks.filter((b) => b?.type === 'tool_result');
+  const mine = !s.agent && !side;
   touch(s, at);
   for (const result of results) {
     const call = s.open.get(result.tool_use_id);
     s.open.delete(result.tool_use_id);
     if (!side) s.turnOpen = true;
     // Saying no to a call, or stopping it, is the person's choice and not a failure.
-    if (result.is_error) { if (!/^(user-rejected|interrupted)$/.test(o.toolDenialKind || '')) { s.errors += 1; log(s, { at, kind: 'error', text: `Failed: ${call?.detail || 'a tool call'}`, tool: call?.name }); } }
-    else if (call?.path) s.files.set(call.path, (s.files.get(call.path) || 0) + 1);
+    if (result.is_error) {
+      const no = /^(user-rejected|interrupted)$/.test(o.toolDenialKind || '');
+      if (!no) { s.errors += 1; log(s, { at, kind: 'error', text: `Failed: ${call?.detail || 'a tool call'}`, tool: call?.name }); }
+      if (mine) work[no ? 'refused' : 'failed'](s, at, call?.detail || 'A step');
+    } else {
+      if (call?.path) { s.files.set(call.path, (s.files.get(call.path) || 0) + 1); if (mine) work.edited(s, call.path); }
+      if (mine && call?.name === 'AskUserQuestion') work.answered(s, at, textOf(result.content));
+    }
   }
   if (results.length || s.agent || side) return;
   const raw = textOf(content);
   const picture = blocks.some((b) => b?.type === 'image');
   if (!raw.trim() && !picture) return;
+  if (raw.trimStart().startsWith('[Request interrupted by user')) { work.stopped(s, at); return; }
+  const back = helperNotice(raw);
+  if (back) work.helper(s, at, back);
   const who = senderOf(o, raw);
   if (who) addPrompt(s, o.uuid || `${at}`, at, raw, who, picture);
 }
@@ -163,7 +175,8 @@ function applyUser(s, o, at, side) {
 function applyAssistant(s, o, at, side) {
   const m = o.message || {};
   touch(s, at);
-  if (o.isApiErrorMessage) { trouble(s, at, textOf(m.content)); s.down = false; s.turnOpen = false; return; }
+  const mine = !s.agent && !side;
+  if (o.isApiErrorMessage) { trouble(s, at, textOf(m.content)); s.down = false; s.turnOpen = false; if (mine) work.broke(s, at, textOf(m.content) || 'The connection to Claude failed'); return; }
   if (!m.id || m.model === '<synthetic>') return;
   s.down = false;
   // A reply is written as one line per block, each repeating the usage: keep one record per message id, the last one.
@@ -184,6 +197,7 @@ function applyAssistant(s, o, at, side) {
       const text = plain(block.text);
       s.lastReply = oneLine(text, 280);
       log(s, { at, kind: 'reply', text });
+      if (mine) work.said(s, at, block.text, m.stop_reason === 'end_turn');
     } else if (block?.type === 'tool_use' && block.id && !s.calls.has(block.id)) {
       const name = String(block.name || 'Tool');
       const detail = describeCall(name, block.input);
@@ -191,6 +205,7 @@ function applyAssistant(s, o, at, side) {
       s.open.set(block.id, { name, detail, at, msg: m.id, path: editedPath(name, block.input), side, started: false });
       bump(s, at);
       if (!side) log(s, { at, kind: /^(Agent|Task)$/.test(name) ? 'agent' : 'tool', text: detail, tool: name });
+      if (mine) work.did(s, at, name, block.input);
     }
   }
 }
@@ -209,11 +224,12 @@ function apply(s, o) {
       const a = o.attachment || {};
       if (a.type !== 'queued_command' || a.commandMode !== 'prompt' || s.agent || side) break;
       const raw = textOf(a.prompt);
+      const back = helperNotice(raw); if (back) work.helper(s, at, back);
       const who = senderOf({ isMeta: a.isMeta, origin: a.origin, entrypoint: o.entrypoint }, raw);
       if (!who || !raw.trim()) break;
       const running = new Map(s.open);
       touch(s, at);
-      addPrompt(s, a.source_uuid || o.uuid, at, raw, who, false);
+      addPrompt(s, a.source_uuid || o.uuid, at, raw, who, false, true);
       s.open = running;
       break;
     }
@@ -231,7 +247,7 @@ function apply(s, o) {
     case 'agent-name': s.agentName = o.agentName || null; break;
     case 'ai-title': s.aiTitle = o.aiTitle || null; break;
     case 'relocated': if (o.relocatedCwd && belongs(o.relocatedCwd, s.slug)) s.home = o.relocatedCwd; break;
-    case 'pr-link': if (o.prUrl && !s.prs.some((p) => p.url === o.prUrl)) s.prs.push({ number: o.prNumber, url: o.prUrl, repo: o.prRepository }); break;
+    case 'pr-link': if (o.prUrl && !s.prs.some((p) => p.url === o.prUrl)) { s.prs.push({ number: o.prNumber, url: o.prUrl, repo: o.prRepository }); if (!s.agent && !side) work.link(s, at, `pull request ${o.prNumber} in ${o.prRepository}`); } break;
     case 'cost-state':
       if (Number.isFinite(o.totalCostUSD)) s.cost = o.totalCostUSD;
       if (Number.isFinite(o.totalLinesAdded)) s.added = o.totalLinesAdded;
@@ -546,6 +562,29 @@ export function createSessions({ claudeDir, cacheDir }) {
     };
   }
 
+  /**
+   * What sessions really did, request by request. `of` is session ids, or 'today', 'yesterday' or 'week' for everything in that time.
+   * Returns { sessions, rows: [{ turn, n, session, live }] }, oldest first. For one session n counts all its requests.
+   */
+  function workOf(of) {
+    const now = Date.now(); const midnight = new Date(now).setHours(0, 0, 0, 0); const DAY = 24 * 60 * MINUTE;
+    const span = { today: [midnight, Infinity], yesterday: [new Date(midnight - DAY / 2).setHours(0, 0, 0, 0), midnight], week: [new Date(midnight - 5.5 * DAY).setHours(0, 0, 0, 0), Infinity] }[of];
+    const groups = span ? [...sessions.values()] : String(of).split(',').map((id) => sessions.get(id)).filter(Boolean);
+    const seen = new Set(); // a forked session starts with a copy of its parent's requests
+    let rows = [];
+    for (const group of groups) {
+      const s = group.main.state; const session = summarize(group, now); const gone = s.turnsGone || 0;
+      s.turns.forEach((turn, i) => {
+        if (span && !(turn.last >= span[0] && turn.at < span[1])) return;
+        const key = `${turn.at}|${turn.ask}`; if (groups.length > 1 && turn.at && seen.has(key)) return; seen.add(key);
+        rows.push({ turn, n: gone + i + 1, session, live: session.live && i === s.turns.length - 1 });
+      });
+    }
+    if (groups.length > 1) { rows.sort((a, b) => a.turn.at - b.turn.at); rows = rows.slice(-300).map((r, i) => ({ ...r, n: i + 1 })); }
+    const used = new Set(rows.map((r) => r.session.id));
+    return { sessions: groups.map((g) => summarize(g, now)).filter((x) => !span || used.has(x.id)), rows };
+  }
+
   function stats() {
     const today = dayKey(new Date());
     if (statsCache && statsCache.version === version && statsCache.today === today) return statsCache.value;
@@ -699,7 +738,7 @@ export function createSessions({ claudeDir, cacheDir }) {
       clearTimeout(settleTimer); settleTimer = null;
       saveNow();
     },
-    list, detail, stats,
+    list, detail, stats, work: workOf,
     on(name, fn) { events.on(name, fn); return () => events.off(name, fn); },
   };
 }

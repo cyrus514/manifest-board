@@ -42,4 +42,52 @@ manifest.onFeed('usage', draw);
 setInterval(() => { if (last) draw(last); }, 30000);
 </script>`,
   },
+  'session-steps': {
+    title: 'What it did', w: 640, h: 720, feeds: [{ name: 'work', from: 'session' }],
+    html: `<style>
+.facts { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); align-items: center; color: var(--color-muted); font-size: var(--text-sm); }
+.need { padding: var(--space-sm) var(--space-md); border-radius: var(--radius-control); background: var(--color-paper-2); max-width: none; }
+.need b { font-weight: 600; }
+#steps { min-height: 0; }
+</style>
+<p class="lead" id="found"></p>
+<div class="facts" id="facts"></div>
+<p class="need" id="need" hidden></p>
+<div class="fill" id="steps"></div>
+<p class="small muted" id="note" hidden></p>
+<script>
+const { h, fmt } = manifest;
+const el = (id) => document.getElementById(id);
+const STATE = { working: 'Working', waiting: 'Waiting for you', idle: 'Idle', ended: 'Ended' };
+let work = null;
+const count = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+function draw() {
+  if (!work) return;
+  const { sessions, steps } = work; const one = sessions.length === 1 ? sessions[0] : null;
+  const of = (o) => steps.filter((s) => s.outcome === o).length;
+  const parts = [[of('done'), 'done'], [of('part'), 'partly done'], [of('planned'), 'only planned'], [of('failed') + of('stopped'), 'did not work out'], [of('working'), 'going on now']].filter(([n]) => n);
+  el('found').textContent = !steps.length ? 'Nothing recorded yet' : count(steps.length, 'step', 'steps') + ': ' + parts.map(([n, w]) => n + ' ' + w).join(', ');
+  const asks = sessions.filter((s) => s.state === 'waiting');
+  el('facts').replaceChildren(...(one ? [h('span', { class: 'state', 'data-state': one.state, text: STATE[one.state] || 'State not recorded' }), h('span', { text: 'Last active ' + fmt.ago(one.updatedAt) }), h('span', { text: one.project || '' })] : [h('span', { text: count(sessions.length, 'session', 'sessions') }), h('span', { text: count(work.requests.length, 'request', 'requests') })]));
+  const need = asks.length ? 'It is waiting for your answer' + (one ? '' : ': ' + asks.map((s) => s.title).join(', ')) : work.needs || null;
+  el('need').hidden = false;
+  el('need').replaceChildren(h('b', { text: need ? 'You are needed. ' : work.wording === 'claude' && !work.since ? 'You are not needed. ' : 'Nothing is waiting for you. ' }), need ? need + (/[.!?]$/.test(need) ? '' : '.') : work.wording === 'claude' && !work.since ? 'The record leaves no question open.' : 'No question is open in the record.');
+  const many = sessions.length > 1; const titles = new Map(sessions.map((s) => [s.id, s.title]));
+  manifest.steps('#steps', { rows: steps.map((s) => ({ ...s, note: many ? titles.get(s.sessionId) : null })), empty: 'Nothing is recorded for this time yet' });
+  const note = work.writing ? 'Claude is putting this into steps. Until then these are your own words.' : work.trouble ? work.trouble + '. These are your own words from the record.' : work.wording === 'record' ? 'In your own words, from the record.' : work.since ? 'Worded by Claude from the record. The newest ' + (work.since === 1 ? 'one is' : work.since + ' are') + ' in your own words until you press Refresh.' : 'Worded by Claude from the record. Press Why on a step to see what it rests on.';
+  el('note').hidden = !steps.length; el('note').textContent = note;
+}
+manifest.onFeed('work', (data) => { work = data; draw(); });
+setInterval(draw, 60000);
+</script>`,
+  },
+  table: {
+    title: 'Table', saved: { columns: [{ name: 'Name' }, { name: 'Amount', kind: 'number' }], rows: [[null, null], [null, null], [null, null]] },
+    /** Wide and tall enough for what is in it, up to a size that still fits on the screen. */
+    size: ({ columns, rows }) => ({ w: Math.min(1100, Math.max(420, 72 + columns.length * 150)), h: Math.min(840, 56 + 32 + 38 + 41 + 60 + Math.max(1, rows.length) * 37) }),
+    html: `<div id="table" class="fill"></div>
+<script>
+manifest.sheet('#table');
+</script>`,
+  },
 };

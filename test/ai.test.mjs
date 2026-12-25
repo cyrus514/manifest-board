@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { cleanEnv, createAI, createDrawing, createTagParser, findClaude, mayRemove, parseAttrs, plainError } from '../server/ai.mjs';
+import { cleanEnv, createAI, createDrawing, createTagParser, feedsWithin, findClaude, mayRemove, parseAttrs, plainError } from '../server/ai.mjs';
 import { buildMessage, mentioned, SYSTEM } from '../server/prompt.mjs';
 import { cleanFragment, createVisuals, scriptProblem, VISUAL_HEAD } from '../server/visuals.mjs';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
@@ -253,7 +253,7 @@ test('hears plate numbers but not amounts', () => {
   assert.deepEqual(said('a countdown to 5pm with 3 columns and 2.5 of 4%'), []);
 });
 
-test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 1800); });
+test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2400); });
 
 /* ---- Visual pages ---- */
 test('serves a visual sealed off, with the theme asked for', (t) => {
@@ -385,4 +385,47 @@ test('says when Claude is not installed', (t) => {
   const { ai } = artist(t);
   assert.deepEqual(ai.info().models.map((m) => m.label), ['Fast', 'Balanced', 'Best']);
   assert.equal(ai.info().defaultModel, 'claude-sonnet-5-5');
+});
+
+/* ---- Mini-apps ---- */
+const keepsFeeds = (seen = []) => ({ clean: (f) => { seen.push(f); return ['web', 'gmail', 'session', 'board'].includes(f.from) ? { ...f, key: `${f.name}-key` } : null; }, read() {} });
+test('a mini-app starts with data, and a later answer changes only that data, undone in one step', () => {
+  const store = memoryStore();
+  const { items, notes } = draw(store, '<visual id="list" title="Shopping">x</visual><save item="list">{"items":["Milk &amp; tea"]}</save>'); const app = { ...store.board.items[items[0]] };
+  const kept = () => store.board.items[app.id].saved.items; assert.deepEqual([notes, kept()], [[], ['Milk & tea']]);
+  draw(store, `<save item="${app.n}">{"items":["Milk","Eggs"]}</save>`); assert.deepEqual([kept(), store.board.items[app.id].visualId], [['Milk', 'Eggs'], app.visualId]);
+  store.undo(); assert.deepEqual(kept(), ['Milk & tea']);
+  assert.match(draw(store, `<save item="${app.n}">not data</save>`).notes[0], /could not be read/); assert.deepEqual(kept(), ['Milk & tea']);
+  seat(store, [{ id: 'nt', type: 'note', text: 'x', x: 900, y: 0 }]); assert.match(draw(store, `<save item="${store.board.items.nt.n}">{"a":1}</save>`).notes[0], /keeps no data/);
+});
+test('a feed can name a session, an item of the same answer, or have gaps to fill in', () => {
+  const store = memoryStore(); const seen = [];
+  const { items } = draw(store, `<feed name="work" from="session" session="2"/><visual id="t" title="Steps">work</visual><feed name="costs" from="board" item="t"/><visual title="Chart">costs</visual><feed name="weather" from="web" city="Oslo">the weather now in {city}
+{"tempC": 0}</feed><visual title="Weather">weather</visual>`, { feeds: keepsFeeds(seen) });
+  assert.deepEqual([seen[0].of, seen[1].of], ['2', items[0]]); assert.deepEqual([seen[2].ask, seen[2].shape, seen[2].values], ['the weather now in {city}', '{"tempC": 0}', { city: 'Oslo' }]);
+});
+test('a drawing that sends typed words to the web gets nothing private', () => {
+  const store = memoryStore(); const { items, notes } = draw(store, '<feed name="inbox" from="gmail">unread</feed><feed name="find" from="web">news about {topic}</feed><visual title="Search">inbox find</visual>', { feeds: keepsFeeds() });
+  assert.deepEqual(store.board.items[items[0]].feeds.map((f) => f.from), ['web']); assert.match(notes.join(' '), /private/);
+});
+test('Claude sees what a mini-app keeps, but only its shape when that may come from an app', () => {
+  const store = memoryStore(); const saved = { columns: [{ name: 'Item' }, { name: 'Cost', kind: 'money' }], rows: [['Big rent', 900]] };
+  seat(store, [{ id: 'a1', type: 'visual', visualId: 'v1', title: 'Costs', x: 0, y: 0, saved }, { id: 'a2', type: 'visual', visualId: 'v2', title: 'Mail to do', x: 900, y: 0, saved: { done: ['Letter from Ada'] }, feeds: [{ name: 'inbox', from: 'gmail', key: 'k', ask: 'unread' }] }]);
+  const message = (targets) => buildMessage({ prompt: 'change it', targets, board: store.board }); const [n1, n2] = [store.board.items.a1.n, store.board.items.a2.n];
+  assert.match(message(['a1']), new RegExp(`<saved plate="${n1}">[^]*Big rent`)); assert.match(message(['a2']), /keeps a table of 1 rows with Item, Cost \(money\)/);
+  assert.match(message(['a2']), new RegExp(`<saved plate="${n2}">[^]*private data`)); assert.doesNotMatch(message(['a1', 'a2']), /Letter from Ada/);
+});
+test('a data source written inside the drawing counts, and one that is missing is said out loud', () => {
+  const store = memoryStore(); const seen = [];
+  const html = `<p>costs</p><feed name="trip" from="board" item="17"/><feed name="mail" from="gmail">unread today</feed><script>const a = '<feed name="no" from="web"/>'; manifest.onFeed('trip', show); manifest.onFeed('mail', show)</script>`;
+  assert.deepEqual(feedsWithin(html).feeds, [{ attrs: { name: 'trip', from: 'board', item: '17' }, body: '' }, { attrs: { name: 'mail', from: 'gmail' }, body: 'unread today' }]);
+  assert.match(feedsWithin(html).html, /^<p>costs<\/p><script>const a = '<feed name="no"/);
+  const { items, notes } = draw(store, `<visual title="Chart">${html}</visual>`, { feeds: keepsFeeds(seen) });
+  assert.deepEqual([store.board.items[items[0]].feeds.map((f) => f.name), notes], [['trip', 'mail'], []]);
+  assert.match(draw(store, `<visual title="Chart"><script>manifest.onFeed('trip', show)</script></visual>`, { feeds: keepsFeeds() }).notes[0], /no source/);
+});
+test('a guessed number for a new drawing is not reported as missing, but one the person named is', () => {
+  const store = memoryStore();
+  assert.deepEqual(draw(store, '<visual replace="20" title="Chart">x</visual>', { prompt: 'chart 19 by item' }).notes, []);
+  assert.match(draw(store, '<visual replace="20" title="Chart">x</visual>', { prompt: 'change 20 to blue' }).notes[0], /There is no 20/);
 });

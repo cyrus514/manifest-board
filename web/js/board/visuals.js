@@ -1,8 +1,10 @@
 // Visuals: small pages Claude drew, each in a sandboxed iframe. This is the only place the board talks to them.
 import { icon } from '../shared/icons.js';
 import { make } from './items.js';
+import { asksOut, gapsIn, isBlank } from '../shared/ops.js';
 
 const SAY_NOTHING_MS = 8000;
+const SAVE_AFTER_MS = 400;
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const day = new Intl.DateTimeFormat('en', { day: 'numeric', month: 'short' });
 const when = (at) => (new Date(at).toDateString() === new Date().toDateString() ? clock.format(at) : day.format(at));
@@ -48,8 +50,31 @@ export function createVisuals(ctx) {
     view.change.setAttribute('aria-label', `Change ${it.n || ''} ${name}`);
     if (view.frame) view.frame.title = name;
     fresh(view, it);
-    if (view.visualId !== it.visualId) { view.visualId = it.visualId; if (view.frame) load(view); }
+    if (view.visualId !== it.visualId) { view.visualId = it.visualId; if (view.frame) load(view); return; }
+    if (!view.ready || !it.type) return;
+    // Something it keeps or reads was changed from outside: an undo, Claude, or the same board in another window.
+    const next = {};
+    if (!view.unsaved && kept(it) !== view.kept) { next.saved = it.saved ?? null; view.kept = kept(it); }
+    if (keys(it) !== view.keys) { next.feeds = feedValues(it); view.keys = keys(it); }
+    if (Object.keys(next).length) send(view, { type: 'manifest:data', ...next });
   }
+
+  /* ---- What a mini-app keeps ---- */
+  const kept = (it) => JSON.stringify(it?.saved ?? null);
+  const keys = (it) => feedsOf(it).map((f) => f.key).join();
+  /** Typing sends a change per word; the board is told when it pauses. */
+  function keep(view, value) {
+    view.unsaved = { value }; view.kept = JSON.stringify(value);
+    clearTimeout(view.saving); view.saving = setTimeout(() => flush(view), SAVE_AFTER_MS);
+  }
+  function flush(view) {
+    clearTimeout(view.saving); if (!view.unsaved) return;
+    const { value } = view.unsaved; view.unsaved = null;
+    if (!client.board.items[view.id]) return;
+    const refuse = (error) => send(view, { type: 'manifest:refused', message: `Not saved: ${error.message}` });
+    try { client.save(view.id, value).catch(refuse); } catch (error) { refuse(error); }
+  }
+  window.addEventListener('pagehide', () => { for (const view of frames.values()) flush(view); });
 
   /* ---- Data from other apps ---- */
   const feedsOf = (it) => it?.feeds || [];
@@ -59,7 +84,8 @@ export function createVisuals(ctx) {
   function fresh(view, it) {
     const list = feedsOf(it); view.again.hidden = view.fresh.hidden = !list.length; view.el.classList.toggle('has-feeds', Boolean(list.length));
     if (!list.length) return;
-    const reading = list.filter((f) => !valueOf(f) || valueOf(f).state === 'loading'); const failed = list.find((f) => valueOf(f)?.state === 'failed');
+    const waits = list.filter(isBlank); view.again.hidden = waits.length === list.length; if (view.again.hidden) { view.fresh.textContent = 'Nothing looked up yet'; view.fresh.classList.remove('is-failed'); view.fresh.title = ''; return; }
+    const reading = list.filter((f) => !waits.includes(f) && (!valueOf(f) || valueOf(f).state === 'loading')); const failed = list.find((f) => valueOf(f)?.state === 'failed');
     const ages = list.map((f) => valueOf(f)?.at).filter(Boolean); const old = ages.length ? when(Math.min(...ages)) : '';
     const text = reading.length ? `Reading ${appOf(reading[0])}` : failed ? (old ? `Not updated since ${old}` : 'Could not be read') : `Updated ${old}`;
     view.fresh.textContent = text; view.fresh.title = failed && !reading.length ? valueOf(failed).error : ''; view.fresh.classList.toggle('is-failed', Boolean(failed) && !reading.length);
@@ -71,13 +97,13 @@ export function createVisuals(ctx) {
       fresh(view, it); if (view.ready) send(view, { type: 'manifest:data', feeds: feedValues(it) });
     }
   });
-  const feedValues = (it) => Object.fromEntries(feedsOf(it).map((f) => { const { state = 'loading', data: value = null, at = null, error = null } = valueOf(f) || {}; return [f.name, { state, data: value, at, error, app: appOf(f) }]; }));
+  const feedValues = (it) => Object.fromEntries(feedsOf(it).map((f) => { const { state = isBlank(f) ? 'blank' : 'loading', data: value = null, at = null, error = null } = valueOf(f) || {}; return [f.name, { key: f.key, state, data: value, at, error, app: appOf(f), asked: gapsIn(f.ask).length > 0 }]; }));
 
   /** Loaded the first time it comes near the view, then kept. */
   function near(view, isNear) { if (isNear && (!view.frame || view.stale)) load(view); }
 
   function load(view) {
-    view.ready = false; view.stale = false;
+    flush(view); view.ready = false; view.stale = false;
     view.stage.classList.remove('is-ready');
     view.waiting.hidden = false; view.waiting.textContent = 'Loading this visual';
     problem(view, '');
@@ -99,7 +125,8 @@ export function createVisuals(ctx) {
   // A sandboxed frame has no origin to name, so messages to it go to '*'. They hold only what the page already shows.
   const send = (view, message) => view.frame?.contentWindow?.postMessage(message, '*');
   // Each drawing is handed the feeds it asked for, and never what another one reads.
-  const data = (view) => ({ type: 'manifest:data', sessions: client.sessions, stats: client.stats, now: Date.now(), feeds: feedValues(ctx.items.saved(view.id)) });
+  // One that can send typed words to the web is not handed any session, so that nothing private can go along.
+  const data = (view) => { const it = ctx.items.saved(view.id); const open = !asksOut(feedsOf(it)); return { type: 'manifest:data', sessions: open ? client.sessions : [], stats: open ? client.stats : null, now: Date.now(), feeds: feedValues(it) }; };
 
   window.addEventListener('message', (event) => {
     let view = null;
@@ -108,12 +135,20 @@ export function createVisuals(ctx) {
     if (!view || !message || typeof message !== 'object') return;
     if (message.type === 'manifest:ready') {
       view.ready = true; clearTimeout(view.timer); view.waiting.hidden = true; view.stage.classList.add('is-ready');
-      send(view, data(view));
+      const it = ctx.items.saved(view.id); view.kept = kept(it); view.keys = keys(it);
+      send(view, { ...data(view), saved: it?.saved ?? null });
+    } else if (message.type === 'manifest:save') {
+      if (message.value && typeof message.value === 'object') keep(view, message.value);
+    } else if (message.type === 'manifest:ask') {
+      const name = String(message.name); const values = message.values && typeof message.values === 'object' ? message.values : {};
+      client.ask(view.id, name, values).then(({ key }) => send(view, { type: 'manifest:asked', name, key }), (error) => send(view, { type: 'manifest:refused', name, message: error.message }));
+    } else if (message.type === 'manifest:pressed') {
+      use(view.id, true); view.frame.focus({ preventScroll: true });
     } else if (message.type === 'manifest:open-session') {
       const id = typeof message.id === 'string' ? message.id : '';
       if (client.session(id)) ctx.onOpen?.({ type: 'session', sessionId: id });
     } else if (message.type === 'manifest:size') {
-      if (feedsOf(ctx.items.saved(view.id)).length && Number.isFinite(message.h)) client.needsHeight(view.id, view.visualId, message.h).catch(() => {}); // it scrolls instead
+      const it = ctx.items.saved(view.id); if ((feedsOf(it).length || it?.saved) && Number.isFinite(message.h)) client.needsHeight(view.id, view.visualId, message.h).catch(() => {}); // it scrolls instead
     } else if (message.type === 'manifest:error') {
       problem(view, `Problem: ${String(message.message || 'the visual stopped').slice(0, 160)}`);
     }
@@ -147,7 +182,14 @@ export function createVisuals(ctx) {
   // Anywhere outside the visual puts the shield back.
   document.addEventListener('pointerdown', (event) => { if (using && !frames.get(using)?.el.contains(event.target)) use(using, false); }, true);
 
-  function drop(view) { clearTimeout(view.timer); if (using === view.id) using = null; frames.delete(view.id); }
+  /** A plain click on a drawing nobody is using: when a control is under it, it works at once. */
+  function press(id, event) {
+    const view = frames.get(id); if (!view?.ready || using === id) return;
+    const box = view.frame.getBoundingClientRect(); const scale = box.width / view.frame.offsetWidth || 1;
+    send(view, { type: 'manifest:press', x: (event.clientX - box.left) / scale, y: (event.clientY - box.top) / scale });
+  }
 
-  return { build, paint, near, drop, use, get using() { return using; } };
+  function drop(view) { clearTimeout(view.timer); clearTimeout(view.saving); if (using === view.id) using = null; frames.delete(view.id); }
+
+  return { build, paint, near, drop, use, press, get using() { return using; } };
 }

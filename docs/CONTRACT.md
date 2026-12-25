@@ -25,6 +25,8 @@ It watches the screen as live video, moves the real pointer, clicks, types. It *
 |---|---|
 | Core | `server/main.mjs` `server/store.mjs` `web/index.html` `web/app.css` `web/tokens.css` `web/js/app.js` `web/js/theme.js` `web/js/shared/*` |
 | Tracker | `server/sessions.mjs` `test/sessions.test.mjs` `test/fixtures/*` |
+| What sessions did | `server/work.mjs` `web/js/command/work.js` `test/work.test.mjs` |
+| Tables from pasted cells | `web/js/shared/rows.js` |
 | Artist | `server/ai.mjs` `server/visuals.mjs` `server/prompt.mjs` `web/js/visual-runtime.js` `test/ai.test.mjs` |
 | Canvas | `web/js/board/*` `web/board.css` `test/board.test.mjs` |
 | Session cards | `web/js/sessions/*` `web/sessions.css` |
@@ -35,10 +37,10 @@ It watches the screen as live video, moves the real pointer, clicks, types. It *
 Start with `web/js/shared/ops.js` and `client.js`: they are the data model.
 
 ## Item fields (see ops.js)
-`id type x y w h n? by createdAt` plus: session `sessionId` · agent `sessionId agentId title` · note `text color` · text `text size color` · shape `shape text color` · arrow `from to label style color` (from/to = `{id}` or `{x,y}`) · ink `points color width` (points relative to x,y) · visual `visualId title prompt live feeds` · image `assetId title` · frame `title color` · scene `title` (a saved view: a named box, never drawn, never numbered, left out of selection, bounds and findSpace; read them with `scenesOf(board)`, and skip types where `isDrawn(type)` is false).
+`id type x y w h n? by createdAt` plus: session `sessionId` · agent `sessionId agentId title` · note `text color` · text `text size color` · shape `shape text color` · arrow `from to label style color` (from/to = `{id}` or `{x,y}`) · ink `points color width` (points relative to x,y) · visual `visualId title prompt live feeds saved` (`saved` = what a table or a mini-app keeps: plain JSON, 200 KB at most) · image `assetId title` · frame `title color` · scene `title` (a saved view: a named box, never drawn, never numbered, left out of selection, bounds and findSpace; read them with `scenesOf(board)`, and skip types where `isDrawn(type)` is false).
 
 ## HTTP
-`GET /api/state` `{board, sessions, stats, jobs, ai, feeds, sources}` · `GET /api/events` SSE `board` `sessions` `job` `feed` `sources` · `POST /api/feeds/refresh {ids}` (none means all) → `{count, names}` · `POST /api/sources/look` · `POST /api/ready {name, at}` adds a ready-made drawing · `POST /api/visual-height {id, visualId, h}` · `POST /api/ops {ops,label,origin}` → `{rev,applied}` · `POST /api/undo|redo` → `{ok,say}` · `GET /api/sessions/:id` SessionDetail · `POST /api/ai {prompt, targets?:[itemId], selection?:[itemId], viewport?:{x,y,w,h}, model?}` → Job · `POST /api/ai/:id/cancel` · `GET /visual/:visualId?theme=day|night` · `POST /api/assets` (raw image) → `{assetId}` · `GET /api/skydive` `{instructions}`.
+`GET /api/state` `{board, sessions, stats, jobs, ai, feeds, sources}` · `GET /api/events` SSE `board` `sessions` `job` `feed` `sources` · `POST /api/feeds/refresh {ids}` (none means all) → `{count, names}` · `POST /api/sources/look` · `POST /api/feeds/ask {id, name, values}` fills the gaps of a feed (a city typed in a drawing) and reads it · `POST /api/saved {id, saved}` keeps what a mini-app holds, not an undo step · `POST /api/ready {name, at, of?, saved?, title?}` adds a ready-made drawing (`session-steps` needs `of`, `table` needs `saved`) · `POST /api/visual-height {id, visualId, h}` · `POST /api/ops {ops,label,origin}` → `{rev,applied}` · `POST /api/undo|redo` → `{ok,say}` · `GET /api/sessions/:id` SessionDetail · `POST /api/ai {prompt, targets?:[itemId], selection?:[itemId], viewport?:{x,y,w,h}, model?}` → Job · `POST /api/ai/:id/cancel` · `GET /visual/:visualId?theme=day|night` · `POST /api/assets` (raw image) → `{assetId}` · `GET /api/skydive` `{instructions}`.
 
 ## A. `createSessions({claudeDir, cacheDir})`
 Returns `{ start(): Promise, stop(), list(): SessionSummary[], detail(id): Promise<SessionDetail|null>, stats(): Stats, on('change', fn) }`.
@@ -62,10 +64,18 @@ Rules that must hold:
 - **Reading only.** A reader gets one app's reading tools (`APPS`, or `reads()` for an app nobody has looked at yet). Every other tool is passed to `--disallowedTools`.
 - **A drawing gets only the feeds it named**, inside a frame with no network.
 - `LOCAL` sources cost nothing and are read again on their own while a page is open. The rest use the person's Claude plan: only when made, on refresh, or at an interval they asked for (15 minutes or more).
+- **Two sources are the board's own.** `from="session" session="2"` is the record of what sessions did (below). `from="board" item="8"` is what a table or a mini-app keeps, live and free.
+- **A gap** such as `{city}` in the question is filled by `manifest.ask(name, {city})`. A drawing with a gap in a web feed gets no session data and no app data (`asksOut` in ops.js), because what is typed there leaves the Mac.
 - No passwords, tokens or keychain items are read. Plan usage comes from `claude -p /usage` and from `codex app-server`.
 
+## What sessions did: `server/work.mjs`
+`sessions.work(of)` reads the session's own log into requests: what was asked, the actions in plain words, the last reply, and how it ended. `of` is a session id, several, `today`, `yesterday` or `week`. Without Claude that is already shown, in the person's own words. With Claude the record is worded into steps, and these rules hold:
+- A step names the requests it rests on. Times and proof come from the record, never from the model, and a step that rests on nothing is dropped.
+- `hide()` takes out keys, tokens and passwords before anything is sent.
+- The answer is kept until the session changes. It is read again only when it is made or refreshed.
+
 ## Visual runtime (inside each visual's iframe, `sandbox="allow-scripts"`)
-`window.manifest = { sessions, stats, theme, onData(fn) /* called now and on every update */, onFeed(name, fn), openSession(id), fmt:{number, tokens, money, ago, duration} }`. The page posts `{type:'manifest:data', sessions, stats, now, feeds}` after the frame posts `{type:'manifest:ready'}`, then on every sessions event. The frame may post `{type:'manifest:open-session', id}`. The page checks `event.source` is one of its own visual frames and ignores anything else. CSS custom properties from tokens.css are available in the visual.
+`window.manifest = { sessions, stats, theme, onData(fn) /* called now and on every update */, onFeed(name, fn), ask(name, values), saved, onSaved(fn), save(value), sheet(el, {start, onChange}), steps(el, {rows}), openSession(id), fmt:{number, tokens, money, ago, duration} }`. The page posts `{type:'manifest:data', sessions, stats, now, feeds}` after the frame posts `{type:'manifest:ready'}`, then on every sessions event. The frame may post `manifest:open-session` `{id}`, `manifest:save` `{value}` and `manifest:ask` `{name, values}`. The page checks `event.source` is one of its own visual frames and ignores anything else. CSS custom properties from tokens.css are available in the visual.
 
 ## C. `createBoard({ root, client, renderers, onOpen, onStatus })`
 `renderers` maps an item type to `{ mount(el, item), update(el, item), unmount?(el) }` for session and agent; the board draws the rest. Returns `{ setTool(name), tool, zoomIn(), zoomOut(), zoomTo(scale), fit(ids?), reveal(ids), select(ids), selection:string[], viewport():{x,y,w,h,scale}, on('selection'|'viewport'|'tool', fn), refresh(type) /* re-run update on items of a type */, duplicate(), removeSelected(), editText(id) }`.
