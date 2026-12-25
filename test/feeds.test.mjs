@@ -78,7 +78,7 @@ test('a reader gets one app\'s reading tools, and everything else is taken away'
 /* ---- What a drawing asks for ---- */
 test('a feed is checked, and the same question shares one answer', () => {
   const apps = appsFrom(REPORT); const mail = cleanFeed({ name: 'inbox', from: 'Gmail', ask: 'unread', shape: '{"a":1}', every: '3' }, apps);
-  assert.equal(mail.from, 'gmail'); assert.equal(mail.every, 15, 'no app is read more than every 15 minutes'); assert.equal(cleanFeed({ from: 'gmail', ask: 'x' }, apps).every, 0); assert.equal(cleanFeed({ from: 'myspace' }, apps), null);
+  assert.equal(mail.from, 'gmail'); assert.equal(mail.every, 3); assert.equal(cleanFeed({ from: 'gmail', ask: 'x', every: '0.2' }, apps).every, 1, 'no other app is read more than once a minute'); assert.equal(cleanFeed({ from: 'gmail', ask: 'x' }, apps).every, 0); assert.equal(cleanFeed({ from: 'myspace' }, apps), null);
   assert.equal(mail.key, keyOf({ from: 'gmail', ask: 'unread', shape: '{"a":1}' })); assert.notEqual(mail.key, cleanFeed({ from: 'gmail', ask: 'starred', shape: '{"a":1}' }, apps).key);
   const local = cleanFeed({ name: 'u', from: 'ai-usage', ask: 'whatever', shape: '{}' }); assert.equal(local.key, keyOf({ from: 'ai-usage' })); assert.equal(local.every, LOCAL['ai-usage'].every); assert.equal(local.shape, null);
 });
@@ -119,7 +119,7 @@ test('a broken or an old feeds.json does no harm', async () => {
 /** A stand-in for claude: notes how it was started and answers with what ANSWER holds. */
 function fakeClaude(dir) {
   const bin = join(dir, 'bin'); mkdirSync(bin); const file = join(bin, 'claude');
-  writeFileSync(file, `#!${process.execPath}\nconst fs = require('fs'); const input = fs.readFileSync(0, 'utf8');\nfs.writeFileSync(process.env.SEEN, JSON.stringify({ args: process.argv.slice(2), input }));\nconsole.log(JSON.stringify({ type: 'result', is_error: process.env.BAD === '1', result: process.env.ANSWER }));\n`);
+  writeFileSync(file, `#!${process.execPath}\nconst fs = require('fs'); const input = fs.readFileSync(0, 'utf8');\nfs.writeFileSync(process.env.SEEN, JSON.stringify({ args: process.argv.slice(2), input }));\nif (process.env.RESETS) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Number(process.env.RESETS) } }));\nconsole.log(JSON.stringify({ type: 'result', is_error: process.env.BAD === '1', result: process.env.ANSWER }));\n`);
   chmodSync(file, 0o755); return bin;
 }
 test('an app is read by a Claude that can only read it, and only its answer reaches the board', async () => {
@@ -159,29 +159,35 @@ test('a page that does not answer is tried less often, and one the board cannot 
   let error = Object.assign(new Error('weather.example did not answer'), { plain: true, problem: 'no answer', wait: 60_000 }); const w = await weather({ answer: { degrees: 14 }, page: 'https://weather.example/lisbon' }, async () => { throw error; });
   try {
     w.forget(); await w.later(1); assert.deepEqual([w.value().live.state, w.value().live.note, w.value().state, w.value().data], ['away', 'weather.example did not answer', 'ready', { degrees: 14 }]); await w.later(59); assert.equal(w.asked.length, 1); await w.later(2); assert.equal(w.asked.length, 2); await w.later(110); assert.equal(w.asked.length, 2); await w.later(11); assert.equal(w.asked.length, 3);
-    error = Object.assign(new Error('weather.example only shows this page in a browser'), { plain: true, problem: 'needs a browser' }); await w.later(300); assert.deepEqual([w.value().live.state, w.value().live.every, w.value().live.note], ['slow', 600, 'weather.example only shows this page in a browser'], 'and it says why'); assert.throws(() => w.seen());
-    // Claude knows no better page: it is asked again after ten minutes, then after twenty.
-    w.env.ANSWER = '{"answer":{"degrees":14},"page":null}'; const claude = () => { try { w.seen(); return true; } catch { return false; } }; await w.later(590); assert.equal(claude(), false); await w.later(11); await wait(() => claude() && w.value().state === 'ready'); assert.deepEqual([w.value().live.every, w.value().live.note], [1200, 'Claude looks this up again now and then']); w.forget(); await w.later(1000); assert.equal(claude(), false);
-    w.env.ANSWER = '{"error":"There is no forecast."}'; await w.later(300); await wait(() => w.value().state === 'failed'); assert.deepEqual([w.value().error, w.value().data], ['There is no forecast', { degrees: 14 }]);
+    error = Object.assign(new Error('weather.example only shows this page in a browser'), { plain: true, problem: 'needs a browser' }); await w.later(300); assert.deepEqual([w.value().live.state, w.value().live.every, w.value().live.note], ['slow', 120, 'weather.example only shows this page in a browser'], 'and it says why'); assert.throws(() => w.seen());
+    // Claude knows no better page: it is asked again after two minutes, then after four.
+    w.env.ANSWER = '{"answer":{"degrees":14},"page":null}'; const claude = () => { try { w.seen(); return true; } catch { return false; } }; await w.later(110); assert.equal(claude(), false); await w.later(11); await wait(() => claude() && w.value().state === 'ready'); assert.deepEqual([w.value().live.every, w.value().live.note], [240, 'Claude looks this up again now and then']); w.forget(); await w.later(200); assert.equal(claude(), false);
+    w.env.ANSWER = '{"error":"There is no forecast."}'; await w.later(60); await wait(() => w.value().state === 'failed'); assert.deepEqual([w.value().error, w.value().data], ['There is no forecast', { degrees: 14 }]);
     // A page that is found again and again but cannot be read costs a question less and less often too.
-    w.env.ANSWER = '{"answer":{"degrees":14},"page":"https://other.example/"}'; for (const every of [3600, 3600]) { w.forget(); await w.later(3601); await wait(() => claude() && w.value().state === 'ready'); await w.later(1); assert.equal(w.asked.at(-1)[1], 'https://other.example/'); assert.equal(w.value().live.every, every); }
+    w.env.ANSWER = '{"answer":{"degrees":14},"page":"https://other.example/"}'; for (const every of [900, 900]) { w.forget(); await w.later(901); await wait(() => claude() && w.value().state === 'ready'); await w.later(1); assert.equal(w.asked.at(-1)[1], 'https://other.example/'); assert.equal(w.value().live.every, every); }
   } finally { w.end(); }
 });
-test('what the board asks Claude by itself has a limit, also after a restart, and Refresh always works', async () => {
-  let n = 14; const w = await weather({ answer: { degrees: n }, page: null }, async () => { throw new Error('no page'); }); let r = w.r; const asked = () => { try { w.seen(); w.forget(); return 1; } catch { return 0; } };
-  const hours = async (many) => { let count = 0; for (let i = 0; i < many * 6; i += 1) { w.env.ANSWER = JSON.stringify({ answer: { degrees: n += 1 }, page: null }); w.now.at += 601_000; r.feeds.pulse(); await new Promise((ok) => setTimeout(ok, 5)); await wait(() => w.value.now().state === 'ready'); count += asked(); } return count; };
-  w.value.now = () => r.feeds.values()[w.feed.key];
+test('what the board asks Claude by itself has no limit in an hour or a day', async () => {
+  let n = 14; const w = await weather({ answer: { degrees: n }, page: null }, async () => { throw new Error('no page'); }); const asked = () => { try { w.seen(); w.forget(); return 1; } catch { return 0; } };
   try {
-    w.forget(); const first = await hours(3); assert.ok(first > 10 && first <= 18, `${first} in three hours, and something new every time`); const day = first + await hours(20); assert.ok(day <= 48, `${day} in a day`); assert.deepEqual([w.value.now().live.state, w.value.now().live.note], ['slow', 'Rests for a while to spare your Claude plan. Refresh reads it now']);
-    r.feeds.stop(); r = { ...w.r, feeds: createFeeds({ store: w.r.store, dataDir: w.r.dataDir, follow: reading, clock: () => w.now.at, beat: 0, cleanEnv: () => ({ ...process.env, SEEN: join(w.r.dataDir, '..', 'none', 'x'), ...w.env }), page: async () => { throw new Error('no page'); } }) }; r.feeds.tend();
-    const spent = JSON.parse(readFileSync(join(w.r.dataDir, 'feeds.json'), 'utf8')).spent; assert.equal(spent.length, day); await w.later(0); w.now.at += 601_000; r.feeds.pulse(); await new Promise((ok) => setTimeout(ok, 40)); assert.notEqual(w.value.now().state, 'loading', 'a restart does not start the count anew');
-    r.feeds.refresh(['d1']); assert.equal(w.value.now().state, 'loading', 'the person asks, so it is read');
-  } finally { r.feeds.stop(); w.end(); }
+    w.forget(); let count = 0; for (let i = 0; i < 50; i += 1) { w.env.ANSWER = JSON.stringify({ answer: { degrees: n += 1 }, page: null }); w.now.at += 121_000; w.r.feeds.pulse(); await wait(() => w.value().data.degrees === n && w.value().state === 'ready'); count += asked(); }
+    assert.equal(count, 50, 'in less than two hours, something new every time'); assert.equal(w.value().live.every, 120, 'and it stays that quick');
+  } finally { w.end(); }
+});
+test('when the plan is used up nothing is asked until it starts again, but what the person asks for is tried', async () => {
+  const w = await weather({ answer: { degrees: 14 }, page: null }, async () => { throw new Error('no page'); }); const claude = () => { try { w.seen(); return true; } catch { return false; } }; const settled = () => wait(() => claude() && w.value().state !== 'loading'); const right = JSON.stringify({ answer: { degrees: 20 }, page: null });
+  try {
+    w.forget(); w.now.at += 3_600_000; const until = w.now.at + 3 * 3_600_000; Object.assign(w.env, { BAD: '1', ANSWER: 'Claude usage limit reached', RESETS: String(until / 1000) }); w.r.feeds.pulse(); await settled(); assert.match(w.value().error, /usage limit/); assert.equal(w.value().data.degrees, 14);
+    w.forget(); Object.assign(w.env, { BAD: '', ANSWER: right, RESETS: '' }); while (w.now.at < until - 1_000_000) await w.later(960); assert.equal(claude(), false, 'not once in all that time'); assert.match(w.value().live.note, /plan is used up for now/);
+    w.now.at = until + 1; await w.later(901); await settled(); assert.deepEqual([w.value().state, w.value().data.degrees], ['ready', 20], 'and it goes on by itself');
+    // Nobody says when it starts again: a few minutes later it is tried once more. Refresh does not wait for that.
+    Object.assign(w.env, { BAD: '1', ANSWER: 'Claude usage limit reached' }); w.forget(); await w.later(901); await settled(); assert.equal(w.value().state, 'failed'); w.forget(); await w.later(200); assert.equal(claude(), false); Object.assign(w.env, { BAD: '', ANSWER: right }); w.r.feeds.refresh(['d1']); await settled(); assert.equal(w.value().state, 'ready');
+  } finally { w.end(); }
 });
 test('why a page cannot be followed is said, whatever the reason', async () => {
   for (const problem of ['needs a browser', 'refused', 'not public', 'gone']) {
     const w = await weather({ answer: { degrees: 14 }, page: 'https://weather.example/lisbon' }, async () => { throw Object.assign(new Error(`weather.example: ${problem}`), { plain: true, problem }); });
-    try { await w.later(1); assert.deepEqual([w.value().live, w.value().data, w.value().state], [{ state: 'slow', every: 600, note: `weather.example: ${problem}` }, { degrees: 14 }, 'ready']); } finally { w.end(); }
+    try { await w.later(1); assert.deepEqual([w.value().live, w.value().data, w.value().state], [{ state: 'slow', every: 120, note: `weather.example: ${problem}` }, { degrees: 14 }, 'ready']); } finally { w.end(); }
   }
 });
 test('a site that asks programs to stay away is left alone until the person asks', async () => {

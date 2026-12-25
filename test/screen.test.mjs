@@ -595,11 +595,11 @@ test('a page in the browser is found again in its tab, and never opened a second
     app.at = 'alone'; await pause(); for (let i = 0; i < 6; i += 1) { await f.later(600); await quiet(s); } await f.later(1); assert.deepEqual([app.log.length, f.state(), f.note(), s.asks()], [2, 'away', 'Its page is not open in Helium any more', 1]);
   } finally { s.stop(); }
 });
-test('a way that leads nowhere any more is asked about once an hour, not every second', async () => {
+test('a way that leads nowhere any more is asked about once in ten minutes at most, not every second', async () => {
   const f = await following({}, { after: [{ error: 'There is no Usage page any more.' }] }); const { app, s } = f;
   try {
     await wait(() => app.followed === 1); app.at = 'chat'; app.before = () => { app.at = 'chat'; }; await turns();
-    for (let i = 0; i < 12; i += 1) { await f.later(60); await quiet(s); } const asked = s.asks(); assert.ok(asked > 3 && asked < 7, `${asked}`); for (let i = 0; i < 10; i += 1) { await f.later(120); await quiet(s); } assert.deepEqual([s.asks(), f.state(), f.value().state, f.first()], [asked, 'away', 'ready', 0.63]);
+    for (let i = 0; i < 12; i += 1) { await f.later(60); await quiet(s); } const asked = s.asks(); assert.ok(asked > 3 && asked < 7, `${asked}`); for (let i = 0; i < 10; i += 1) { await f.later(120); await quiet(s); } assert.ok(s.asks() - asked <= 3, `${s.asks() - asked} more in twenty minutes`); assert.deepEqual([f.state(), f.value().state, f.first()], ['away', 'ready', 0.63]);
   } finally { s.stop(); }
 });
 

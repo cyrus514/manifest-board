@@ -8,7 +8,7 @@ import { statfs } from 'node:fs/promises';
 import { cpus, freemem, homedir, loadavg, totalmem, uptime } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { asksOut, BLANKS, gapsIn, isBlank } from '../web/js/shared/ops.js';
-import { ANSWER_SYSTEM, answerInput, createFollower, PAGE_SYSTEM, pageIn, pageInput, readPage, SPARING } from './live.mjs';
+import { ANSWER_SYSTEM, answerInput, createFollower, PAGE_SYSTEM, pageIn, pageInput, readPage, USED_UP } from './live.mjs';
 import { appIn, channelsLinked, createScreen, FOLLOWING, hasGaps, homeOf, isLoading, isShorter, lookAt, MOVED, newLines, OLD_READER, pageOf, patternOf, PINS_QUESTION, PINS_SHAPE, pinsFrom, samePage, sameSpot, sameThing, SCREEN, SCREEN_SYSTEM, screenPart, stepIn, STEPS, tabOf, typedAs, wentOn, windowAt, wordsOf } from './screen.mjs';
 import { whoIsLive } from './twitch.mjs';
 import { newestVideos } from './youtube.mjs';
@@ -22,9 +22,11 @@ const AT_ONCE = 2;
 const APPS_FRESH = 24 * 60 * MINUTE;
 const MAX_JSON = 200_000;
 const KEEP = 200;
-const ASKS_AN_HOUR = 30; const ASKS_A_DAY = 120;
-// How often the board asks Claude by itself, however many drawings are left open: in this time, for one question, and for all together.
-const BY_ITSELF = [[60 * MINUTE, 6, 20], [24 * 60 * MINUTE, 48, 120]];
+// How often Claude is asked has no limit, for that is what the person wants. Only the plan has one, and once it is used up the board waits until it
+// starts again, or this long when nobody says when that is.
+const PLAN_RESTS = 5 * MINUTE;
+// A question of the web that no page answers by itself: how long until Claude looks it up again, longer each time that nothing was new.
+const LOOKS_AGAIN = [2 * MINUTE, 15 * MINUTE];
 // A drawing that is live: how long somebody has to be out of an app before the board goes back to its page there, how long each of two pages in
 // one app is read, how long a page may be gone before that is said, because a press leads past others, how often a web page is read, and how long
 // a page that says it is loading is given to do so.
@@ -345,7 +347,7 @@ export function cleanFeed({ name, from, ask, shape, every, of, values, app: show
   const plain = local || id === 'board' || (id === 'session' && !/^\s*[[{]/.test(example)); if (plain) example = null;
   const words = local?.ask ? local.ask : local || (id === 'session' && plain) || id === 'board' ? '' : String(ask || '').trim().slice(0, 600);
   const given = Object.fromEntries(gapsIn(words).map((g) => [g, tidyValue(values?.[g] ?? (local?.ask && !/[{}]/.test(ask || '') ? ask : ''), local?.ask ? LIST : 120)]).filter(([, v]) => v));
-  const feed = { name: String(name || id).trim().slice(0, 40) || id, from: id, ask: words, shape: example === null ? null : example.slice(0, 3000), every: local ? local.every : minutes > 0 ? Math.min(1440, Math.max(15, Math.round(minutes))) : 0, ...(about && { of: about }), ...(Object.keys(given).length && { values: given }), ...(id === 'web' && isYes(live) && { live: true }) };
+  const feed = { name: String(name || id).trim().slice(0, 40) || id, from: id, ask: words, shape: example === null ? null : example.slice(0, 3000), every: local ? local.every : minutes > 0 ? Math.min(1440, Math.max(1, Math.round(minutes))) : 0, ...(about && { of: about }), ...(Object.keys(given).length && { values: given }), ...(id === 'web' && isYes(live) && { live: true }) };
   return { ...feed, key: keyOf(feed) };
 }
 
@@ -366,7 +368,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
   const values = kept('values', plainOne);
   const told = kept('told', (v) => plainOne(v) && Array.isArray(v.steps)); // which sessions -> the steps Claude wrote for them, and up to where
   let apps = Array.isArray(saved.apps?.servers) && Array.isArray(saved.apps.tools) && [...saved.apps.servers.map((s) => s?.name), ...saved.apps.tools].every((x) => typeof x === 'string') ? saved.apps : { at: 0, servers: [], tools: [] };
-  let spent = (Array.isArray(saved.spent) ? saved.spent : []).filter((s) => Array.isArray(s) && typeof s[0] === 'string' && Number.isFinite(s[1])); // question and when, for every time the board asked Claude by itself. Kept, or each restart would start anew
+  let usedUp = 0; // until when the plan has nothing left
   const wished = new Map(); // question -> when the person asked for it, which is always answered
   let looking = null; let running = 0; let stopped = false; const queue = []; const children = new Set(); const busy = new Map();
   const claudeEnv = () => ({ ...cleanEnv(), ENABLE_TOOL_SEARCH: 'false' });
@@ -384,7 +386,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
   const save = () => { saving = null; try { forget(); write(); } catch (error) { console.error('Could not keep what was read:', error.message); } }; // it can all be read again, so a full disk is no reason to stop
   /** Answers that no drawing shows any more go in time, or a board that is never closed would keep them all. */
   const forget = () => { const need = wanted(); const old = [...values].filter(([key]) => !need.has(key) && !busy.has(key) && !lives.has(key)).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(KEEP); for (const [key] of old) { values.delete(key); wished.delete(key); records.delete(key); ways.delete(key); } };
-  const write = () => { const keep = [...values].filter(([, v]) => v.at && !v.quick).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP); const steps = [...told].sort((a, b) => b[1].at - a[1].at).slice(0, KEEP); writeFileSync(`${cacheFile}.tmp`, JSON.stringify({ apps, spent, values: Object.fromEntries(keep), told: Object.fromEntries(steps), ways: Object.fromEntries([...ways].filter(([key]) => values.has(key))), lives: Object.fromEntries([...records].filter(([key]) => values.has(key))) }), { mode: 0o600 }); renameSync(`${cacheFile}.tmp`, cacheFile); };
+  const write = () => { const keep = [...values].filter(([, v]) => v.at && !v.quick).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP); const steps = [...told].sort((a, b) => b[1].at - a[1].at).slice(0, KEEP); writeFileSync(`${cacheFile}.tmp`, JSON.stringify({ apps, values: Object.fromEntries(keep), told: Object.fromEntries(steps), ways: Object.fromEntries([...ways].filter(([key]) => values.has(key))), lives: Object.fromEntries([...records].filter(([key]) => values.has(key))) }), { mode: 0o600 }); renameSync(`${cacheFile}.tmp`, cacheFile); };
   const saveSoon = (wait = 500) => { const at = Date.now() + wait; if (stopped || (saving && savingAt <= at)) return; clearTimeout(saving); savingAt = at; saving = setTimeout(save, wait); };
 
   /** What a page sees: the last good data stays on screen while it is read again, or when reading fails. */
@@ -419,17 +421,12 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
   }
 
   /* ---- Reading ---- */
-  /** Whether the board may ask Claude about this now without the person. Learning what they have just asked for is theirs. */
-  function may(key) {
-    const t = clock(); if (t - (wished.get(key) ?? -Infinity) < 5 * MINUTE) return true;
-    spent = spent.filter(([, at]) => Math.abs(t - at) < BY_ITSELF.at(-1)[0]);
-    return BY_ITSELF.every(([time, one, all]) => { const now = spent.filter(([, at]) => Math.abs(t - at) < time); return now.length < all && now.filter(([k]) => k === key).length < one; });
-  }
-  const spend = (key) => { spent.push([key, clock()]); saveSoon(); };
+  /** Whether the board may ask Claude about this now without the person: always, unless the plan is used up. What they have just asked for is tried even then. */
+  const may = (key) => clock() >= usedUp || clock() - (wished.get(key) ?? -Infinity) < 5 * MINUTE;
   const quick = (feed) => feed.from === 'board' || (feed.from === 'session' && !feed.ask); // worked out again at any time, so never kept on disk
   /** `own`: the board does this by itself. */
   function read(feed, { fresh = false, own = false } = {}) {
-    if (busy.has(feed.key) || stopped) return busy.get(feed.key); if (own) spend(feed.key); else wished.set(feed.key, clock());
+    if (busy.has(feed.key) || stopped) return busy.get(feed.key); if (!own) wished.set(feed.key, clock());
     set(feed.key, { state: 'loading', from: feed.from, name: nameOf(feed.from, feed), ...(quick(feed) && { quick: true }) });
     const reading = async () => (LOCAL[feed.from] ? local[feed.from]({ claudeEnv, room, feed }) : feed.from === 'board' ? keptBy(feed) : feed.from === 'session' ? (feed.ask ? askRecord(feed) : readSession(feed, fresh)) : feed.from === 'screen' ? readScreen(feed) : readWithClaude(feed));
     const work = reading()
@@ -521,7 +518,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
         if (!step && only) { if ((!astray || deep || turned) && (windowAt(home, seen) || await lookAgain(3, () => windowAt(home, seen)))) return { seen, at, left: left() }; throw say(`The board did not find its page in ${seen.app} again`); }
         if (!step) {
           if (isLoading(seen) && wordsOf(seen) !== tired) { await lookAgain(3, () => !isLoading(seen)); tired = wordsOf(seen); } // waiting is free, asking is not
-          if (own) { if (!may(key)) throw say(SPARING); spend(key); } asks += 1; const from = seen; const answer = jsonIn(await askClaude(file, textArgs(SCREEN_SYSTEM), `${question}\nNow: ${new Date().toString()}\n\n${screenPart({ ...seen, done })}`, 'Claude', until - Date.now()));
+          if (own && !may(key)) throw say(USED_UP); asks += 1; const from = seen; const answer = jsonIn(await askClaude(file, textArgs(SCREEN_SYSTEM), `${question}\nNow: ${new Date().toString()}\n\n${screenPart({ ...seen, done })}`, 'Claude', until - Date.now()));
           if (answer === undefined) throw say('Claude gave an answer the board could not read');
           step = stepIn(answer, seen.things);
           if (!step) {
@@ -583,12 +580,13 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
     try {
       return await new Promise((ok, no) => {
         const child = spawn(file, args, { cwd: room, env: { ...claudeEnv(), MAX_THINKING_TOKENS: '0', CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
-        children.add(child); let rest = ''; let stderr = ''; let result = null;
+        children.add(child); let rest = ''; let stderr = ''; let result = null; let resetsAt = 0;
         const timer = setTimeout(() => { child.kill('SIGKILL'); no(say(`${upper(name)} took too long to answer`)); }, Math.min(readTimeout, Math.max(15_000, left)));
         child.on('error', no); child.stdin.on('error', () => {}); child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-        const take = (line) => { try { const m = JSON.parse(line); if (m.type === 'result') result = m; } catch { /* not ours */ } };
+        const take = (line) => { try { const m = JSON.parse(line); if (m.type === 'result') result = m; else if (m.type === 'rate_limit_event' && m.rate_limit_info?.status === 'rejected') resetsAt = Number(m.rate_limit_info.resetsAt) * 1000 || 0; } catch { /* not ours */ } };
         child.stdout.on('data', (chunk) => { const lines = (rest + chunk).split('\n'); rest = lines.pop(); lines.forEach(take); });
-        child.on('close', () => { clearTimeout(timer); children.delete(child); if (rest) take(rest); if (result && !result.is_error) ok(result.result); else no(/not logged in|\/login\b|invalid api key|oauth token/i.test(`${result?.result} ${stderr}`) ? say('Claude is not signed in, so it could not be read. Run claude in a terminal and sign in') : /limit/i.test(`${result?.result} ${stderr}`) ? say('You have reached your Claude usage limit, so it could not be read') : new Error(`claude: ${(result?.result || stderr || 'no answer').slice(0, 300)}`)); });
+        child.on('close', () => { clearTimeout(timer); children.delete(child); if (rest) take(rest); if (result && !result.is_error) { usedUp = 0; ok(result.result); return; } const why = `${result?.result} ${stderr}`; const signedOut = /not logged in|\/login\b|invalid api key|oauth token/i.test(why); if (!signedOut && /limit/i.test(why)) usedUp = Math.max(clock() + PLAN_RESTS, resetsAt);
+          no(signedOut ? say('Claude is not signed in, so it could not be read. Run claude in a terminal and sign in') : /limit/i.test(why) ? say('You have reached your Claude usage limit, so it could not be read') : new Error(`claude: ${(result?.result || stderr || 'no answer').slice(0, 300)}`)); });
         child.stdin.end(input);
       });
     } finally { free(); }
@@ -685,8 +683,8 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
     const f = { key: feed.key, feed, at: at && { id: at.id, app: at.app, site: at.site || null }, home, page, look: null, here: false, goneAt: clock(), hereAt: 0, bornAt: clock(), placed: wanted().has(feed.key), nextAt: 0, pause: 0, rested: 0, goes: 0, fails: 0, askedAt: 0, why: null, stop: null, tryAt: 0, tries: 0 };
     f.follower = at || page ? followWith({
       feed: about, name, every: at ? 1 : PAGE_EVERY / 1000, kept: before, now: clock, may: () => may(f.key),
-      askRecipe: (system, input) => (spend(f.key), askClaude(theClaude(), textArgs(system), input, 'Claude')),
-      askAnswer: async (text) => (spend(f.key), inShape(await askClaude(theClaude(), textArgs(ANSWER_SYSTEM), answerInput({ ...about, text, name, now: clock() }), 'Claude'), feed.shape, 'Claude')),
+      askRecipe: (system, input) => askClaude(theClaude(), textArgs(system), input, 'Claude'),
+      askAnswer: async (text) => inShape(await askClaude(theClaude(), textArgs(ANSWER_SYSTEM), answerInput({ ...about, text, name, now: clock() }), 'Claude'), feed.shape, 'Claude'),
       onChange: (value) => heardOf(f, value),
     }) : null;
     lives.set(f.key, f); if (beat && !beating) { beating = setInterval(pulse, beat); beating.unref?.(); }
@@ -782,9 +780,9 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
       if (!error.plain) console.error(`Could not go back to a page in ${f.at.app}:`, error.message); if (lives.get(f.key) !== f) return;
       f.fails += 1; f.why = f.feed.open && error.plain ? error.message : null; f.follower.away(f.why || ELSEWHERE(f.at.app)); if (error.problem === 'moved') { s.ours = false; s.frontAt = clock(); if (s.front) return; }
       if (error.problem === 'not open') return; // closed just now, and looking for a new way would open it
-      // The way is not what it was. Claude finds a new one, once an hour at most. Without a way it was the page that was open when it was
+      // The way is not what it was. Claude finds a new one, once in ten minutes at most, for it goes through the app. Without a way it was the page that was open when it was
       // asked about, and another one would not be the answer.
-      if (f.fails < 2 || f.feed.open || (f.askedAt && now - f.askedAt < 60 * MINUTE) || !may(f.key)) return; f.askedAt = now; const knew = ways.get(f.key)?.length; ways.delete(f.key);
+      if (f.fails < 2 || f.feed.open || (f.askedAt && now - f.askedAt < 10 * MINUTE) || !may(f.key)) return; f.askedAt = now; const knew = ways.get(f.key)?.length; ways.delete(f.key);
       try { const data = await readScreen(f.feed, { own: true, only: knew ? null : f.home }); if (lives.get(f.key) === f) set(f.key, { state: 'ready', data, error: null, at: Date.now() }); } catch (problem) { if (!problem.plain) console.error('Could not find a page again:', problem.message); }
     }
   }
@@ -795,15 +793,15 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
     const t = clock(); const f = start(feed, { page, before: page ? { v: 1, data, at: t, changedAt: t } : null }); f.rested = JSON.stringify(data) === JSON.stringify(values.get(feed.key)?.data) ? old?.rested || 0 : 0;
     if (page) { set(feed.key, { live: f.follower.state().live }); keepRecord(f); } else rest(f);
   }
-  /** Claude looks for it again after ten minutes, and each time that nothing was new or no page could be read, after twice as long. `note` says why. */
+  /** Claude looks for it again after two minutes, and each time that nothing was new or no page could be read, after twice as long. `note` says why. */
   function rest(f, note = f.why || 'Claude looks this up again now and then') {
-    f.why = note; f.follower?.stop(); f.follower = null; f.page = null; f.rested = Math.min(60 * MINUTE, Math.max(10 * MINUTE, f.rested * 2)); f.nextAt = clock() + f.rested; keepRecord(f);
+    f.why = note; f.follower?.stop(); f.follower = null; f.page = null; f.rested = Math.min(LOOKS_AGAIN[1], Math.max(LOOKS_AGAIN[0], f.rested * 2)); f.nextAt = clock() + f.rested; keepRecord(f);
     set(f.key, { live: { state: 'slow', every: f.rested / 1000, note } });
   }
   async function readAgain(f, now) {
     f.reading = true;
     try {
-      if (!f.page) { if (!may(f.key)) { rest(f, SPARING); return; } f.why = null; f.nextAt = now + 60 * MINUTE; await read(f.feed, { fresh: true, own: true }); if (lives.get(f.key) === f) rest(f); return; } // it goes on as a new one, unless that failed
+      if (!f.page) { if (!may(f.key)) { rest(f, USED_UP); return; } f.why = null; f.nextAt = now + 60 * MINUTE; await read(f.feed, { fresh: true, own: true }); if (lives.get(f.key) === f) rest(f); return; } // it goes on as a new one, unless that failed
       const got = await pageWith(f.page, { last: f.last }); if (lives.get(f.key) !== f) return; const looked = got.text !== null && got.at !== f.last?.at; f.last = got; f.pause = 0; f.rested = 0; f.nextAt = now + Math.max(PAGE_EVERY, got.wait || 0);
       if (looked) f.follower.see(got.text, { spot: f.page });
     } catch (error) {
@@ -824,7 +822,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
       if (feed.from === 'screen' && barred.has(record?.at?.id)) continue; if (feed.from === 'screen' && (tooOld || !screen.state().ready)) { if (value?.at && value.live?.state !== 'off') set(feed.key, { live: { state: 'off', every: 1, note: tooOld ? TOO_OLD : SWITCHED_OFF } }); continue; }
       if (record && value?.data != null) { const f = start(feed, { ...record, before: record.kept }); set(f.key, { live: { state: 'away', every: f.at ? 1 : PAGE_EVERY / 1000, note: 'Looking again' } }); if (f.at) { unknown(f); listen(f); } else if (!f.page) rest(f); } // the one case in which the board goes into an app by itself: the person asked for it to stay live
       else if (value?.at && value.state === 'ready') read(feed, { fresh: true }); // it was read on this Mac before, and only now it is live
-      else if (feed.from === 'web' && value?.state === 'failed' && Date.now() - (value.triedAt || 0) > 30 * MINUTE && may(feed.key)) read(feed, { fresh: true, own: true });
+      else if (feed.from === 'web' && value?.state === 'failed' && Date.now() - (value.triedAt || 0) > 5 * MINUTE && may(feed.key)) read(feed, { fresh: true, own: true });
     }
   }
 
@@ -852,7 +850,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
     }
     tendLive(now);
   }
-  const asked = new Map(); // drawing -> when it looked things up
+  const asked = new Map(); // drawing -> when it last looked something up
   const tick = setInterval(tend, 20_000); tick.unref?.();
   store.on('board', tend);
 
@@ -866,16 +864,13 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
     ask(id, name, given) {
       const item = store.board.items[id]; const at = (item?.feeds || []).findIndex((f) => f.name === name);
       if (at < 0 || !gapsIn(item.feeds[at].ask).length) throw say('This drawing cannot ask that');
-      const today = (asked.get(id) || []).filter((t) => Date.now() - t < 24 * 60 * MINUTE); const recent = today.filter((t) => Date.now() - t < 60 * MINUTE);
       const feed = cleanFeed({ ...item.feeds[at], values: given }, known(), store.board);
       if (!feed) throw say(`${upper(nameOf(item.feeds[at].from))} is not connected any more`);
       if (isBlank(feed)) throw say('Type something to look up first');
       const value = values.get(feed.key); const have = value?.state === 'ready' && Date.now() - value.at < 10 * MINUTE;
       if (!have && !LOCAL[feed.from]) {
-        if (recent.length && Date.now() - recent.at(-1) < 2000) throw say('One at a time. Try again in a moment');
-        if (recent.length >= ASKS_AN_HOUR) throw say(`That is ${ASKS_AN_HOUR} look-ups in an hour, so this one rests for a while to spare your plan`);
-        if (today.length >= ASKS_A_DAY) throw say(`That is ${ASKS_A_DAY} look-ups in a day, so this one rests until tomorrow to spare your plan`);
-        asked.set(id, [...today, Date.now()]);
+        if (Date.now() - (asked.get(id) || 0) < 2000) throw say('One at a time. Try again in a moment');
+        asked.set(id, Date.now());
       }
       store.commit([{ op: 'update', id, patch: { feeds: item.feeds.map((f, i) => (i === at ? feed : f)) } }], { label: 'Looked something up', undoable: false });
       if (value && value.state === 'failed') read(feed);

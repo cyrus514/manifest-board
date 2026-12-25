@@ -111,7 +111,7 @@ Say "live", "keep an eye on", "track" or "tell me when", and the drawing keeps c
 
 - The drawing says **Live**, when it last looked, or why it is not looking. Press **Stop** on it, or say "stop checking 2".
 - An app stays on the page that is being followed. If you go somewhere else in it, the drawing says so, and the board goes back after that app has not been in front for a minute. Two live drawings on different pages of one app take turns.
-- When a page changes so much that the board cannot read it any more, Claude looks again, a few times an hour at most, and at most 120 times a day for the whole board. That uses a little of your Claude plan.
+- When a page changes so much that the board cannot read it any more, Claude looks again, as often as the page changes and about once a minute at most. The board itself has no limit on questions. Each one uses some of your Claude plan, and when the plan is used up the drawing says so and goes on once it starts again.
 - Some sites ask programs not to check their pages. The board respects that and says so. Ask for the page in your browser instead.
 
 macOS ties the permission to one exact build of Manifest Reader. Most updates of the board leave it as it is. After one that changes it, press **Ask again** once. While it is allowed, another program on this Mac could also start Manifest Reader. The label would show then too, so turn it off in System Settings if you ever see it without asking.

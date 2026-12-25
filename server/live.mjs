@@ -869,18 +869,17 @@ export function pageIn(said) {
 
 /* ---------------- Following one question ---------------- */
 
-const AN_HOUR = 6; // times Claude may be asked for one question, recipes and answers together
-const RESTS = [0, 5, 10, 20, 40, 60].map((m) => m * MINUTE); // before it is asked again, longer each time that did not help
+const RESTS = [0, 1, 1, 2, 3, 5].map((m) => m * MINUTE); // before Claude is asked again, longer each time that did not help. How often in all has no limit
 const SETTLES = 6 * SECOND; // a page that is still filling itself in fits nothing for a moment
 const STEADY = 30 * MINUTE; // a recipe that worked this long starts with a clean slate
 const LEARNS = 3; const PULSE = 10 * SECOND;
-export const SPARING = 'Rests for a while to spare your Claude plan. Refresh reads it now';
+export const USED_UP = 'Your Claude plan is used up for now, so this waits. Refresh tries it again';
 /** The text without what every page changes by itself: clocks, and how long ago something was. */
 const still = (text) => hash(bareText(text).replace(/\b\d+:\d\d(?::\d\d)?\b(?: ?[ap]\.?m\b)?|\b\d+ ?(?:s|m|h|d|w|min|mins|hr|hrs|sec|secs|seconds?|minutes?|hours?|days?|weeks?)\b(?: ago)?|\bjust now\b/gi, ''));
 
 /** One followed question. It gets the text after every look and says what the drawing shows: { data, at, changedAt, live: { state, every, note } }.
     'on': read by its recipe. 'away': the page is not there now, and the last data stays. 'slow': Claude reads it now and then. 'off': stopped.
-    `may`: whether Claude may be asked at all, for all the drawings of a board share one allowance.
+    `may`: whether Claude can be asked at all, for the plan may be used up.
     Everything that takes time comes from outside, and so does the clock. */
 export function createFollower({ feed, name = 'The app', every = 1, kept = null, askRecipe, askAnswer, onChange = () => {}, now = Date.now, may = () => true }) {
   const was = isThing(kept) && kept.v === 1 ? kept : {}; const list = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === 'number') : []);
@@ -891,31 +890,30 @@ export function createFollower({ feed, name = 'The app', every = 1, kept = null,
   function tell() { const v = value(); const now1 = JSON.stringify([v.data, v.live]); const t = now(); if (now1 === sent && t - sentAt < PULSE) return v; sent = now1; sentAt = t; onChange(v); return v; }
   function be(next, words = null) { state = next; note = words; return tell(); }
   function take(next, t) { if (JSON.stringify(next) !== JSON.stringify(data)) { data = next; changedAt = t; } seenAt = t; }
-  const left = (t) => { asks = asks.filter((a) => t - a < HOUR); return may() ? AN_HOUR - asks.length : 0; };
-  const count = () => { asks.push(now()); };
+  const count = () => { const t = now(); asks = [...asks.filter((a) => t - a < HOUR), t]; };
 
   /** After an answer: does the old recipe still hold, or is there a new one to be had? */
   async function study(text, answer, t, { most = 2, old = recipe } = {}) {
-    const room = Math.min(most, left(t), learns < LEARNS || t - triedAt > 12 * HOUR ? 2 : 0); const got = await learn({ ask: feed.ask, shape: feed.shape, text, answer, now: t, old, most: room, askRecipe: (system, input) => { count(); return askRecipe(system, input); } });
+    const room = may() && (learns < LEARNS || t - triedAt > HOUR) ? most : 0; const got = await learn({ ask: feed.ask, shape: feed.shape, text, answer, now: t, old, most: room, askRecipe: (system, input) => { count(); return askRecipe(system, input); } });
     if (over) return null; if (got.recipe) { recipe = got.recipe; learns = 0; crawls = 0; fitAt = now(); last = null; since = 0; state = 'on'; note = null; } else { if (got.asked) { learns += 1; triedAt = t; } recipe = null; }
     return got.last || null;
   }
-  const slowly = () => (nothing(data) ? 'There is nothing to show yet. Claude looks again when the page changes' : tries < 2 ? 'This page is hard to follow by itself, so Claude reads it again now and then' : `This page is hard to follow by itself, so Claude reads it again at most every ${Math.round(pace / 60)} minutes`);
+  const slowly = () => (nothing(data) ? 'There is nothing to show yet. Claude looks again when the page changes' : tries < 2 ? 'This page is hard to follow by itself, so Claude reads it again now and then' : `This page is hard to follow by itself, so Claude reads it again ${pace < 90 ? 'every minute' : `every ${Math.round(pace / 60)} minutes`} at most`);
   /** Whatever goes wrong while Claude works is said, and the last data stays. */
   function work(job, words) {
-    busy = (async () => { try { be('slow', words); await job(); failed = null; if (!over && !recipe) { pace = rest() / SECOND; be('slow', slowly()); } else if (!over) tell(); } catch (error) { if (!error.plain) console.error('Could not read a followed page again:', error.message); if (!over) { pace = rest() / SECOND; failed = error.plain ? error.message : 'Claude could not read it this time'; be('slow', failed); } } finally { busy = null; } })();
+    busy = (async () => { try { be('slow', words); await job(); failed = null; if (!over && !recipe) { pace = rest() / SECOND; be('slow', slowly()); } else if (!over) tell(); } catch (error) { if (!error.plain) console.error('Could not read a followed page again:', error.message); asked = null; if (!over) { pace = rest() / SECOND; failed = error.plain ? error.message : 'Claude could not read it this time'; be('slow', failed); } } finally { busy = null; } })();
     return busy;
   }
-  const rest = () => Math.max(10 * MINUTE, RESTS[Math.min(tries, RESTS.length - 1)]);
+  const rest = () => Math.max(MINUTE, RESTS[Math.min(tries, RESTS.length - 1)]);
   /** Asks Claude for the answer in this text, when that is worth it and not too soon. */
   function again(text, t) {
     if (busy) return value(); if (recipe && fitAt && t - Math.max(fitAt, triedAt) > STEADY) tries = 0;
     const mark = still(text); if (!recipe && mark === asked) { seenAt = t; return be('slow', failed || slowly()); }
-    const wait = recipe ? RESTS[Math.min(tries, RESTS.length - 1)] : rest(); if (!may()) return be('slow', SPARING); if (left(t) < 1 || (asks.length && t - asks.at(-1) < wait)) return be('slow', failed || (recipe ? 'The page looks different now. Claude reads it again in a while' : slowly()));
+    const wait = recipe ? RESTS[Math.min(tries, RESTS.length - 1)] : rest(); if (!may()) return be('slow', USED_UP); if (asks.length && t - asks.at(-1) < wait) return be('slow', failed || (recipe ? 'The page looks different now. Claude reads it again in a moment' : slowly()));
     // The answer the drawing began with came a moment ago, often from this very page and well thought out. A recipe for exactly that saves a question, and loses nothing.
-    const begins = !recipe && !asks.length && !tries && !learns && !nothing(data) && Math.abs(t - seenAt) < 5 * MINUTE;
+    const begins = !recipe && !(asks.length && t - asks.at(-1) < HOUR) && !tries && !learns && !nothing(data) && Math.abs(t - seenAt) < 5 * MINUTE;
     work(async () => {
-      tries += 1; asked = mark; let old = recipe; if (begins) { old = await study(text, data, t); if (over || recipe) return; if (left(now()) < 1) return; }
+      tries += 1; asked = mark; let old = recipe; if (begins) { old = await study(text, data, t); if (over || recipe || !may()) return; }
       count(); const answer = await askAnswer(text); if (over) return; const same1 = JSON.stringify(answer) === JSON.stringify(data);
       if (!same1 && !recipe) tries = Math.min(tries, 1); if (!(lastFit && ranAt > t)) take(answer, t); await study(text, answer, t, begins ? { most: 1, old } : {});
     }, begins ? 'Learning to read this by itself' : recipe ? 'The page looks different now, so Claude is reading it again' : 'Claude is reading it');

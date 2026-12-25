@@ -648,7 +648,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
 const MAY_BE_NONE = /\b(?:any|anything|anyone|anybody|is there|are there|did|does|has|have|whether|if|new|unread|open|due|overdue|left|missing|today|tonight|errors?|whenever|tell me when|let me know|notify|alert)\b/i;
 /** Why a source gave nothing, from the sentence the board shows. Claude is told only the kind: the sentence itself may hold words of a page. */
 const TROUBLE = [
-  ['limit', /usage limit|spare your (?:Claude )?plan|Claude is not signed in/i, ''], // nothing Claude could repair
+  ['limit', /usage limit|plan is used up|Claude is not signed in/i, ''], // nothing Claude could repair
   ['not allowed', /may not look|turn on\b|on a mac$/i, 'the board may not look at apps yet'],
   ['signed out', /\b(?:sign|log)(?:ged|ed|ing)?[ -]?(?:in|out)\b/i, 'it asks to sign in there'],
   ['not there', /not open|no window|no browser|private window|no app called|not on this|not installed|was closed|is closed|older one|never (?:reads|presses)|not a browser|not connected/i, 'that app or source cannot be read here'],
