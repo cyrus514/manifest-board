@@ -429,3 +429,10 @@ test('a guessed number for a new drawing is not reported as missing, but one the
   assert.deepEqual(draw(store, '<visual replace="20" title="Chart">x</visual>', { prompt: 'chart 19 by item' }).notes, []);
   assert.match(draw(store, '<visual replace="20" title="Chart">x</visual>', { prompt: 'change 20 to blue' }).notes[0], /There is no 20/);
 });
+test('a changed drawing that now looks things up does not keep a source it cannot ask', () => {
+  const store = memoryStore(); const feeds = { clean: (f) => ({ ...f, key: `${f.name}-${f.ask.length}` }), read() {} };
+  const { items } = draw(store, '<feed name="tw" from="web">the 15 biggest</feed><visual title="Live"><script>manifest.onFeed(\'tw\', show)</script></visual>', { feeds }); const { n } = store.board.items[items[0]];
+  const asks = `<script>manifest.onFeed('tw', show); manifest.ask('tw', {names})</script>`;
+  assert.match(draw(store, `<visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes[0], /no source/); assert.equal((store.board.items[items[0]].feeds || []).length, 0);
+  assert.deepEqual(draw(store, `<feed name="tw" from="web">are {names} live</feed><visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes, []); assert.match(store.board.items[items[0]].feeds[0].ask, /names/);
+});

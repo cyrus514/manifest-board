@@ -27,6 +27,7 @@ What I say, then what to type:
 "Chart my tool calls this week" > chart tool calls per day this week
 "How much AI do I have left" > show my AI usage
 "What's on this week" > show my calendar for this week
+"Who's streaming" > who's live on Twitch
 "Any new mail" > show my unread email from today
 "Is number four up to date" > refresh 4
 "Turn number four into a table" > turn 4 into a table

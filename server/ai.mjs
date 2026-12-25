@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isDrawn, newId, SHAPES } from '../web/js/shared/ops.js';
+import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isDrawn, isOutside, newId, SHAPES } from '../web/js/shared/ops.js';
 import { jsonIn } from './feeds.mjs';
 import { SYSTEM, buildMessage, handles } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
@@ -286,12 +286,14 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (html.length > MAX_HTML) { problems.add('One drawing was too large to keep.'); return; }
     const visualId = visuals.save(html);
     // A drawing keeps the feeds its script reads: the new ones, and on a change the ones it already had.
-    const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || [])]; const wants = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);
+    // An old one that cannot be asked anything is no use to a drawing that now asks.
+    const asking = new Set([...html.matchAll(/manifest\s*\.\s*ask\(\s*['"`]([^'"`]+)/g)].map((m) => m[1])); const deaf = (f) => asking.has(f.name) && !gapsIn(f.ask).length;
+    const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || []).filter((f) => !deaf(f))]; const wants = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);
     // Words typed into this one go out to the web, so it is kept apart from everything private.
-    const apart = asksOut(wants); const named = wants.filter((f) => !apart || f.from === 'web');
+    const apart = asksOut(wants); const named = wants.filter((f) => !apart || isOutside(f));
     if (apart && named.length < wants.length) problems.add('A drawing that looks things up on the web cannot also hold your private data, so that part was left out.');
     const unfed = [...new Set([...html.matchAll(/manifest\s*\.\s*onFeed\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]))].filter((name) => !named.some((f) => f.name === name));
-    const warn = (id) => { const { n } = board().items[id]; if (unfed.length && !problems.size) problems.add(`${n} asks for data it has no source for, so that part stays empty. Say what ${n} should show.`); if (scriptProblem(html)) problems.add(`The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`); };
+    const warn = (id) => { const { n } = board().items[id]; if (unfed.length && !problems.size) problems.add(`${n} asks for data it has no source for, so that part stays empty. Say what ${n} should show.`); else if (named.some(deaf)) problems.add(`The look-up in ${n} has nothing to ask yet. Say what it should look up.`); if (scriptProblem(html)) problems.add(`The script in ${n} has a mistake, so it may stay blank. Ask to fix ${n}.`); };
     const isLive = attrs.live !== undefined ? yes(attrs.live) : /manifest\s*\.\s*(?:onData|sessions|stats)/.test(html);
     if (place.replace && board().items[place.replace.id]) {
       commit([{ op: 'update', id: place.replace.id, patch: { visualId, live: isLive, prompt, ...(named.length || board().items[place.replace.id].feeds ? { feeds: named } : {}), ...(attrs.title && attrs.title !== 'true' ? { title: attrs.title } : {}), ...(attrs.w || attrs.h ? { w: place.w, h: place.h } : {}) } }]);
@@ -416,7 +418,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
         // "unread email today", then the example shape from the first brace on.
         // A gap such as {city} belongs to the question: a brace starts the shape only when a key or a value follows it.
         const [, ask, shape] = body.trim().match(/^([^]*?)([{[]\s*["{[\]}][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source ?? (attrs.session !== undefined ? 'session' : undefined);
-        const of = attrs.session ?? attrs.item ?? attrs.of; const values = Object.fromEntries(gapsIn(ask).filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
+        const of = attrs.session ?? attrs.item ?? attrs.of; const values = Object.fromEntries([...gapsIn(ask), 'names'].filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
         const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: names.get(of) ?? of, values });
         if (!feed && /^(?:sessions?|board)$/i.test(from || '')) { problems.add(of ? `There is no ${/board/i.test(from) ? 'item' : 'session'} ${of} to read, so its part stays empty.` : 'It was not clear which session to read.'); return; }
         if (!feed) { problems.add(`${upperFirst(from || 'That app')} is not connected, so its part stays empty. Say "show my apps" to see what is.`); return; }

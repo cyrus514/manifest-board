@@ -8,6 +8,7 @@ import { statfs } from 'node:fs/promises';
 import { cpus, freemem, homedir, loadavg, totalmem, uptime } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { asksOut, BLANKS, gapsIn, isBlank } from '../web/js/shared/ops.js';
+import { whoIsLive } from './twitch.mjs';
 import { checkSteps, digest, outcomeOf, plainStep, requestsOf, STEPS_SYSTEM } from './work.mjs';
 
 const MINUTE = 60_000;
@@ -31,6 +32,11 @@ export const LOCAL = {
   github: {
     name: 'GitHub', every: 10, say: 'show my GitHub activity', about: 'your repositories, open pull requests, issues and contributions',
     shape: { login: 'ada', contributions: { total: 512, days: [{ date: '2026-12-24', count: 4 }] }, repos: [{ name: 'site', url: '', private: true, pushedAt: 1798158830000, stars: 2, openIssues: 1, openPRs: 0, language: 'Swift', commits: 40, lastCommit: 'Fix the header' }], pullRequests: [{ title: '', number: 1, repo: 'site', url: '', updatedAt: 1798158830000, draft: false, review: null }], issues: [{ title: '', number: 2, repo: 'site', url: '', updatedAt: 1798158830000 }] },
+  },
+  twitch: {
+    // The names are a gap the person fills, so a drawing can ask again when one is added.
+    name: 'Twitch', every: 5, ask: '{names}', how: 'names="ada, bob", or manifest.ask(name, {names: "ada, bob"}) as they are typed; no viewer counts', say: "show who's live on Twitch", about: 'whether the streamers you name are live, since when, with their logos',
+    shape: { channels: [{ name: 'ada', shown: 'Ada', found: true, live: true, title: 'Building a robot', since: 1798158830000, logo: 'data:image/png;base64,', url: '' }] },
   },
   mac: {
     name: 'This Mac', every: 1, say: 'show how my Mac is doing', about: 'battery, storage, memory and the busiest apps',
@@ -181,6 +187,8 @@ function askCodex(codex, timeout = 15_000) {
 }
 
 const readLocal = {
+  twitch: ({ feed }) => whoIsLive(filled(feed)),
+
   async 'ai-usage'({ claudeEnv, room }) {
     const claude = async () => {
       const file = findTool('claude'); if (!file) return null;
@@ -259,12 +267,13 @@ export function readerArgs(source, apps) {
 }
 
 /* ---- Questions with a gap: "the weather in {city}". The drawing fills it in while it is used. ---- */
-const tidyValue = (v) => String(v ?? '').replace(/[\u0000-\u001f{}<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-export const filled = (feed) => String(feed.ask || '').replace(BLANKS, (_, name) => tidyValue(feed.values?.[name]) || '');
+const tidyValue = (v, most = 120) => String(v ?? '').replace(/[\u0000-\u001f{}<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, most);
+const LIST = 500; // a list of names is longer than one word
+export const filled = (feed) => String(feed.ask || '').replace(BLANKS, (_, name) => tidyValue(feed.values?.[name], LIST) || '');
 
 export const keyOf = (feed) => {
   const { from, of = null, shape = null } = feed;
-  const about = LOCAL[from] ? [from] : [from, filled(feed), shape, ...(of ? [of] : [])];
+  const about = LOCAL[from] ? [from, ...(LOCAL[from].ask ? [filled(feed).toLowerCase()] : [])] : [from, filled(feed), shape, ...(of ? [of] : [])];
   return createHash('sha256').update(JSON.stringify(about)).digest('hex').slice(0, 20);
 };
 
@@ -287,8 +296,8 @@ export function cleanFeed({ name, from, ask, shape, every, of, values }, apps = 
   const minutes = Number.parseFloat(every); let example = typeof shape === 'string' ? shape : JSON.stringify(shape ?? null);
   // Without a shape of its own, a session comes in the shape every drawing knows.
   const plain = local || id === 'board' || (id === 'session' && !/^\s*[[{]/.test(example)); if (plain) example = null;
-  const words = local || (id === 'session' && plain) || id === 'board' ? '' : String(ask || '').trim().slice(0, 600);
-  const given = Object.fromEntries(gapsIn(words).map((g) => [g, tidyValue(values?.[g])]).filter(([, v]) => v));
+  const words = local?.ask ? local.ask : local || (id === 'session' && plain) || id === 'board' ? '' : String(ask || '').trim().slice(0, 600);
+  const given = Object.fromEntries(gapsIn(words).map((g) => [g, tidyValue(values?.[g] ?? (local?.ask && !/[{}]/.test(ask || '') ? ask : ''), local?.ask ? LIST : 120)]).filter(([, v]) => v));
   const feed = { name: String(name || id).trim().slice(0, 40) || id, from: id, ask: words, shape: example === null ? null : example.slice(0, 3000), every: local ? local.every : minutes > 0 ? Math.min(1440, Math.max(15, Math.round(minutes))) : 0, ...(about && { of: about }), ...(Object.keys(given).length && { values: given }) };
   return { ...feed, key: keyOf(feed) };
 }
@@ -346,7 +355,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
   function read(feed, { fresh = false } = {}) {
     if (busy.has(feed.key) || stopped) return busy.get(feed.key);
     set(feed.key, { state: 'loading', from: feed.from, name: nameOf(feed.from), ...(quick(feed) && { quick: true }) });
-    const reading = async () => (LOCAL[feed.from] ? local[feed.from]({ claudeEnv, room }) : feed.from === 'board' ? keptBy(feed) : feed.from === 'session' ? (feed.ask ? askRecord(feed) : readSession(feed, fresh)) : readWithClaude(feed));
+    const reading = async () => (LOCAL[feed.from] ? local[feed.from]({ claudeEnv, room, feed }) : feed.from === 'board' ? keptBy(feed) : feed.from === 'session' ? (feed.ask ? askRecord(feed) : readSession(feed, fresh)) : readWithClaude(feed));
     const work = reading()
       .then((data) => { const at = Date.now(); set(feed.key, { state: 'ready', data, error: null, at, firstAt: values.get(feed.key)?.firstAt || at }); })
       .catch((error) => { if (!error.plain) console.error(`Could not read ${feed.from}:`, error.message); set(feed.key, { state: 'failed', error: error.plain ? error.message : `${nameOf(feed.from)} could not be read. Try again.`, triedAt: Date.now() }); })
@@ -501,7 +510,7 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
       if (!feed) throw say(`${upper(nameOf(item.feeds[at].from))} is not connected any more`);
       if (isBlank(feed)) throw say('Type something to look up first');
       const value = values.get(feed.key); const have = value?.state === 'ready' && Date.now() - value.at < 10 * MINUTE;
-      if (!have) {
+      if (!have && !LOCAL[feed.from]) {
         if (recent.length && Date.now() - recent.at(-1) < 2000) throw say('One at a time. Try again in a moment');
         if (recent.length >= ASKS_AN_HOUR) throw say(`That is ${ASKS_AN_HOUR} look-ups in an hour, so this one rests for a while to spare your plan`);
         asked.set(id, [...recent, Date.now()]);

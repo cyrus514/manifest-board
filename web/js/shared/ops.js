@@ -113,7 +113,8 @@ export const gapsIn = (ask) => [...new Set([...String(ask || '').matchAll(BLANKS
 /** A question whose gaps are all empty waits for the person to type something. */
 export const isBlank = (feed) => { const gaps = gapsIn(feed.ask); return gaps.length > 0 && !gaps.some((g) => feed.values?.[g]); };
 /** A drawing that sends typed words to the web may hold nothing private, or its script could send that along. */
-export const asksOut = (feeds) => (feeds || []).some((f) => f.from === 'web' && gapsIn(f.ask).length > 0);
+export const isOutside = (feed) => feed.from === 'web' || feed.from === 'twitch';
+export const asksOut = (feeds) => (feeds || []).some((f) => isOutside(f) && gapsIn(f.ask).length > 0);
 
 const REQUIRED = {
   session: ['sessionId'], agent: ['sessionId', 'agentId'], note: [], text: [], shape: ['shape'],

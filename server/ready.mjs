@@ -81,6 +81,45 @@ manifest.onFeed('work', (data) => { work = data; draw(); });
 setInterval(draw, 60000);
 </script>`,
   },
+  'twitch-live': {
+    title: 'Live on Twitch', w: 560, h: 480, feeds: [{ name: 'live', from: 'twitch' }], saved: { names: [] },
+    /** What is typed in it is what it asks for. */
+    values: ({ names }) => ({ names: names.join(', ') }), valid: (saved) => Array.isArray(saved?.names) && saved.names.every((n) => typeof n === 'string'),
+    html: `<style>
+#rows { display: flex; flex-direction: column; overflow-y: auto; }
+.who { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto 40px; gap: var(--space-sm); align-items: center; padding: var(--space-xs) 0; border-top: 1px solid var(--color-rule); }
+.who:first-child { border-top: 0; }
+.who img, .who i { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--color-paper-3); font-style: normal; font-weight: 600; }
+.who.is-off img { opacity: 0.55; }
+.who b { display: block; font-weight: 600; } .who p { margin: 0; color: var(--color-muted); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: none; }
+.is-live { color: var(--color-success); font-weight: 600; } .is-live::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: currentColor; }
+.who button { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: none; }
+</style>
+<p class="lead" id="found">Add the streamers you want to follow</p>
+<form class="row" id="form"><input id="name" type="text" aria-label="Streamer names" placeholder="Streamer name" autocomplete="off" spellcheck="false" style="flex:1;height:40px"><button class="button primary" id="add" style="height:40px">Add</button></form>
+<div class="fill" id="rows"></div>
+<script>
+const { h, fmt } = manifest; const el = (id) => document.getElementById(id);
+let names = []; let asked = null; let seen = new Map();
+const tidy = (text) => String(text || '').split(/[\\s,;]+/).map((w) => w.replace(/^(https?:..)?(www[.]|m[.])?twitch[.]tv./i, '').replace(/^@/, '').replace(/[^a-z0-9_].*$/i, '').toLowerCase()).filter((w) => w.length > 1);
+function look() { const text = names.join(', '); if (text === asked) return; asked = text; if (names.length) manifest.ask('live', { names: text }); }
+function draw() {
+  const rows = names.map((name, i) => ({ name, i, ...(seen.get(name) || { shown: name, waiting: true }) })).sort((a, b) => (b.live === true) - (a.live === true) || a.i - b.i);
+  const live = rows.filter((r) => r.live); const waiting = rows.some((r) => r.waiting);
+  el('found').textContent = !rows.length ? 'Add the streamers you want to follow' : waiting && !live.length ? 'Looking on Twitch' : !live.length ? (rows.length > 1 ? 'Nobody on your list is live' : rows[0].shown + (rows[0].found === false ? ' is not on Twitch' : rows[0].found === null ? ' could not be checked' : ' is offline')) : live.length === 1 ? live[0].shown + ' is live' : live.length + ' of ' + rows.length + ' are live';
+  el('rows').replaceChildren(...rows.map((r) => h('div', { class: 'who' + (r.live ? '' : ' is-off') },
+    r.logo ? h('img', { src: r.logo, alt: '' }) : h('i', { 'aria-hidden': 'true', text: r.shown.charAt(0).toUpperCase() }),
+    h('div', null, h('b', { text: r.shown }), h('p', { text: r.live ? r.title || 'No title given' : r.found === false ? 'Check the spelling' : '', title: r.title || '' })),
+    h('span', { class: r.live ? 'is-live' : 'muted', text: r.waiting ? 'Checking' : r.live ? 'Live' + (r.since ? ' for ' + fmt.duration(Date.now() - r.since) : '') : r.found === false ? 'Not on Twitch' : r.found === null ? 'No answer' : 'Offline' }),
+    h('button', { 'aria-label': 'Remove ' + r.shown, title: 'Remove', 'data-key': 'x-' + r.name, onclick: () => { names = names.filter((n) => n !== r.name); keep(); } }, h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': 'true' }, h('path', { d: 'M3 3l8 8M11 3l-8 8', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }))))));
+}
+function keep() { manifest.save({ names }); draw(); look(); }
+el('form').onsubmit = (e) => { e.preventDefault(); const more = tidy(el('name').value).filter((n) => !names.includes(n)); el('name').value = ''; if (more.length) { names = [...new Set([...names, ...more])].slice(0, 20); keep(); } el('name').focus(); };
+manifest.onSaved((saved) => { names = [...new Set(((saved && saved.names) || []).flatMap(tidy))].slice(0, 20); draw(); if (asked !== null) look(); });
+manifest.onFeed('live', (data) => { for (const c of (data && data.channels) || []) seen.set(c.name, c); if (asked === null) { asked = ''; if (names.some((n) => !seen.has(n))) look(); else asked = names.join(', '); } draw(); });
+setInterval(draw, 60000);
+</script>`,
+  },
   table: {
     title: 'Table', saved: { columns: [{ name: 'Name' }, { name: 'Amount', kind: 'number' }], rows: [[null, null], [null, null], [null, null]] },
     /** Wide and tall enough for what is in it, up to a size that still fits on the screen. */

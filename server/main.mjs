@@ -169,8 +169,8 @@ async function route(req, res) {
     // Drawings that are the same for everybody come straight from the board: no wait, and nothing off the Claude plan.
     const { name, at, of, saved, title } = await readJson(req); const made = Object.hasOwn(READY, name) && READY[name];
     if (!made) throw new HttpError(404, 'There is no ready-made drawing with that name');
-    const asked = (made.feeds || []).map((f) => feeds.clean({ ...f, of })); if (asked.includes(null)) throw new HttpError(404, 'That session is no longer on this Mac');
-    const called = String(title || made.title).slice(0, 200); const keep = saved ?? made.saved;
+    const called = String(title || made.title).slice(0, 200); const keep = saved ?? made.saved; if (made.valid && !made.valid(keep)) throw new HttpError(400, 'That is not what this drawing keeps');
+    const asked = (made.feeds || []).map((f) => feeds.clean({ ...f, of, ...(made.values && { values: made.values(keep) }) })); if (asked.includes(null)) throw new HttpError(404, 'That session is no longer on this Mac');
     if (made.size && !(Array.isArray(keep?.columns) && Array.isArray(keep?.rows))) throw new HttpError(400, 'A table needs columns and rows');
     const { w, h } = made.size ? made.size(keep) : made;
     const near = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: at.x, y: at.y } : { x: 0, y: 0 };

@@ -30,7 +30,7 @@ It watches the screen as live video, moves the real pointer, clicks, types. It *
 | Artist | `server/ai.mjs` `server/visuals.mjs` `server/prompt.mjs` `web/js/visual-runtime.js` `test/ai.test.mjs` |
 | Canvas | `web/js/board/*` `web/board.css` `test/board.test.mjs` |
 | Session cards | `web/js/sessions/*` `web/sessions.css` |
-| Data from other apps | `server/feeds.mjs` `server/ready.mjs` `web/js/apps.js` `web/js/command/apps.js` `test/feeds.test.mjs` |
+| Data from other apps | `server/feeds.mjs` `server/twitch.mjs` `server/ready.mjs` `web/js/apps.js` `web/js/command/apps.js` `test/feeds.test.mjs` |
 | Mac app | `app/Manifest.swift` `app/Manifest.icns` `scripts/make-app.sh` |
 | Command | `web/js/command/*` `web/command.css` `bin/manifest.mjs` `docs/skydive-instructions.txt` `test/command.test.mjs` |
 
@@ -65,7 +65,7 @@ Rules that must hold:
 - **A drawing gets only the feeds it named**, inside a frame with no network.
 - `LOCAL` sources cost nothing and are read again on their own while a page is open. The rest use the person's Claude plan: only when made, on refresh, or at an interval they asked for (15 minutes or more).
 - **Two sources are the board's own.** `from="session" session="2"` is the record of what sessions did (below). `from="board" item="8"` is what a table or a mini-app keeps, live and free.
-- **A gap** such as `{city}` in the question is filled by `manifest.ask(name, {city})`. A drawing with a gap in a web feed gets no session data and no app data (`asksOut` in ops.js), because what is typed there leaves the Mac.
+- **A gap** such as `{city}` in the question is filled by `manifest.ask(name, {city})`. A drawing with a gap in a web feed gets no session data and no app data (`asksOut` in ops.js), because what is typed there leaves the Mac. Twitch names count the same.
 - No passwords, tokens or keychain items are read. Plan usage comes from `claude -p /usage` and from `codex app-server`.
 
 ## What sessions did: `server/work.mjs`

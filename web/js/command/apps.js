@@ -40,6 +40,22 @@ function usage(cmd, ctx) {
   return view('ready', { name: 'ai-usage', added: 'Added your AI usage' }, 'Added your AI usage');
 }
 
+/** "Tell me who's live on Twitch", "is ninja live on twitch", "track ninja and shroud on twitch". Anything longer goes to Claude, which can read Twitch too. */
+const ASK = "(?:(?:show|tell|give|get|check|see|track|find(?: out)?|let me know|make|add|put up|open)(?: me)?(?: (?:a|the|my))?(?: (?:list|table|board) (?:of|with))? )?";
+const PEOPLE = "(?:(?:of )?(?:my |the )?(?:favou?rite |pinned |followed )?(?:streamers?|channels?|people|streams?)(?: (?:i (?:follow|have pinned|like|pinned)|that|who))*)";
+const WHO = new RegExp(`^${ASK}(?:(?:who(?:'?s| is| are)?|which|what)(?: ${PEOPLE})?(?: (?:is|are))?(?: currently| now)? (?:live|streaming|online)|live (?:streams?|streamers?|channels?)|${PEOPLE}(?: (?:is|are))? (?:live|streaming|online)|live)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight| at the moment)?$`, 'i');
+const THEM = [/^(?:(?:tell me|check|see|find out|let me know|show me)(?: if| whether)? )?(?:is|are)? ?(.+?) (?:is |are )?(?:live|streaming|online)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight)?$/i, /^(?:track|follow|watch|show(?: me)?|add) (.+?) on twitch$/i];
+function twitch(cmd, ctx) {
+  if (!/\btwitch\b/i.test(cmd)) return null;
+  const old = seen(ctx.board).find((i) => fed(i) && i.by === 'board' && i.feeds.some((f) => f.from === 'twitch'));
+  if (WHO.test(cmd) || /^(?:open |show (?:me )?)?twitch$/i.test(cmd)) return old ? view('refresh', { ids: [old.id], show: true }, `Number ${old.n} shows who is live`) : view('ready', { name: 'twitch-live', added: 'Added Twitch. Type the streamers you want in it' }, 'Added Twitch');
+  const said = THEM.map((form) => cmd.match(form)?.[1]).find(Boolean); if (!said) return null;
+  const names = said.split(/\s*,\s*(?:and |or )?|\s+(?:and|or)\s+/i).map((w) => w.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+  // A name with a space in it is a guess, and Claude is better at guessing.
+  if (!names.length || !names.every((n) => /^[a-z0-9_]{2,25}$/.test(n)) || names.some((n) => /^(?:who|anyone|anybody|someone|my|me|it|they|he|she|them|streamers?|channels?|everyone)$/.test(n))) return null;
+  return view('ready', { name: 'twitch-live', saved: { names }, added: `Added Twitch with ${listed(names)}` }, `Added Twitch with ${listed(names)}`);
+}
+
 function apps(cmd, ctx) { return PANEL.test(cmd) ? view('panel', { name: 'apps' }, ctx.sources?.length ? `Opened your apps. The board can read ${listed(ctx.sources.filter((s) => s.state === 'ready').map((s) => s.name))}` : 'Opened your apps') : null; }
 
-export const reading = [apps, again, usage];
+export const reading = [apps, again, usage, twitch];

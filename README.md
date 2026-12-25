@@ -36,6 +36,7 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | See how much AI you have left | show my AI usage |
 | See data from an app | show my calendar for this week; show my unread email from today |
 | Read it again | refresh 7; refresh everything |
+| See who is live | who's live on Twitch; is ada live on Twitch |
 | See which apps it can read | show my apps |
 | Add and join things | add a note next to 3 saying call Sam; connect 3 to 5 |
 | Move around | show everything; zoom to 3; find billing |
@@ -69,6 +70,7 @@ Say what you want and name the app. The board reads it and draws it. It only rea
 |---|---|---|
 | AI plan usage (Claude and ChatGPT) | from `claude` and `codex` on this Mac, every 5 minutes | none |
 | GitHub | with the `gh` command, every 10 minutes | none |
+| Twitch (who is live, with logos) | from each channel's public page, every 5 minutes, for the names you give it | none |
 | This Mac (battery, storage, memory, apps) | directly, every minute | none |
 | The web (weather, prices, scores, news) | by Claude, with web search only | a little of your Claude plan |
 | Apps connected to Claude, such as Gmail, Notion and Spotify | by Claude, with that app's reading tools only | a little of your Claude plan |

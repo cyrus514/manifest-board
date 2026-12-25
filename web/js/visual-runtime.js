@@ -107,27 +107,41 @@
 
   /* ---- The first click on a control works at once, before anybody has pressed Use ---- */
   const CONTROL = 'button, input, select, textarea, label, summary, a, [role="button"], [role="checkbox"], [role="switch"], [role="tab"], [contenteditable=""], [contenteditable="true"], [data-press]';
+  // The board gives this frame the keyboard a moment after the click. Until then some browsers ignore focus(), so it is asked for again.
+  let held = null;
+  const hold = () => { if (held && held.isConnected && (!document.activeElement || document.activeElement === document.body)) held.focus({ preventScroll: true }); };
+  window.addEventListener('focus', hold);
+  window.addEventListener('pointerdown', (event) => { if (event.isTrusted) held = null; }, true);
   function press({ x, y }) {
     const at = document.elementFromPoint(x, y); const control = at && at.closest(CONTROL);
     if (!control || control.disabled) return;
     post({ type: 'manifest:pressed' });
     const target = control.matches('label') && control.control ? control.control : control;
     if (target.focus) target.focus({ preventScroll: true });
+    held = target; setTimeout(() => { held = null; }, 1000);
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) && !/^(checkbox|radio|button|submit|reset|color|file)$/.test(target.type)) return;
     const point = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) at.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, point));
     if (at.closest('svg') || at === target || !target.click) at.dispatchEvent(new MouseEvent('click', point)); else target.click();
   }
 
-  let cover = null;
+  /* ---- A sealed frame may not send a form, and then says nothing at all. The drawing only wants to hear about it. ---- */
+  const submit = (form, event) => { event.preventDefault(); form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); };
+  window.addEventListener('click', (event) => { const b = event.target.closest && event.target.closest('button, input'); if (b && b.form && b.type === 'submit' && !b.disabled && !event.defaultPrevented) submit(b.form, event); });
+  window.addEventListener('keydown', (event) => { const i = event.target; if (event.key === 'Enter' && !event.isComposing && !event.defaultPrevented && i.tagName === 'INPUT' && i.form && !/^(checkbox|radio|button|submit|reset|file|color|range)$/.test(i.type)) submit(i.form, event); });
+
+  let cover = null; let grumble = false;
   /** Covers the drawing until something it asked for is there, and says what is being read or why it cannot be. */
   function waiting() {
     const names = [...feedReaders.keys()];
     const show = () => {
-      if (!names.length || names.some(seen) || names.some((n) => feeds[n] && (feeds[n].state === 'blank' || feeds[n].asked))) { if (cover) { cover.remove(); cover = null; } return; }
+      if (!names.length || names.some(seen) || names.some((n) => feeds[n] && (feeds[n].state === 'blank' || feeds[n].asked))) { if (cover) { cover.remove(); cover = null; } if (grumble) { grumble = false; note(''); } return; }
+      const failed = names.map((n) => feeds[n]).find((f) => f && f.state === 'failed'); const loading = names.map((n) => feeds[n]).find((f) => f && f.state === 'loading'); const sourceless = page && names.some((n) => !feeds[n]);
+      const why = failed ? `${failed.error}${/[.!?]$/.test(failed.error) ? '' : '.'} Press Refresh to try again.` : 'This drawing asks for data it has no source for. Choose Change and say what it should show.';
+      // A drawing people use stays usable when one thing in it could not be read. It says so at the foot.
+      if (!loading && (failed || sourceless) && (keepers.size || document.querySelector('input, textarea, select, button'))) { if (cover) { cover.remove(); cover = null; } grumble = true; note(why); return; }
       if (!cover) { cover = document.createElement('p'); cover.className = 'manifest-wait'; cover.setAttribute('role', 'status'); document.body.append(cover); }
-      const failed = names.map((n) => feeds[n]).find((f) => f && f.state === 'failed'); const loading = names.map((n) => feeds[n]).find((f) => f && f.state === 'loading');
-      cover.textContent = loading ? `Reading ${loading.app}` : failed ? `${failed.error}${/[.!?]$/.test(failed.error) ? '' : '.'} Then press Refresh.` : !page ? 'Open this drawing on the board to see its data' : names.some((n) => !feeds[n]) ? 'This drawing asks for data it has no source for. Choose Change and say what it should show.' : 'Reading';
+      cover.textContent = loading ? `Reading ${loading.app}` : failed || sourceless ? why : !page ? 'Open this drawing on the board to see its data' : 'Reading';
     };
     if (document.body) show(); else document.addEventListener('DOMContentLoaded', waiting, { once: true });
   }

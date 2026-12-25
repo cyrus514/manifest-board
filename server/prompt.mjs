@@ -3,7 +3,7 @@ import { boxOf, isDrawn, isNumbered } from '../web/js/shared/ops.js';
 import { scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 import { LOCAL, SESSION_SHAPE } from './feeds.mjs';
 
-const localShapes = Object.entries(LOCAL).map(([id, s]) => `${id}: ${JSON.stringify(s.shape)}`).join('\n');
+const localShapes = Object.entries(LOCAL).map(([id, s]) => `${id}${s.how ? ` (${s.how})` : ''}: ${JSON.stringify(s.shape)}`).join('\n');
 
 export const SYSTEM = `You draw on Manifest, a whiteboard on one person's Mac that tracks their Claude Code sessions. They ask, often by voice, and you answer by drawing. Dictation may drop a doubled letter ("sesion", "al"): read through it, and spell words right in what you draw. Each tag appears on the board the moment you close it.
 
@@ -154,7 +154,7 @@ export function mentioned(prompt, board) {
 }
 
 /** What a mini-app keeps may have come from an app it reads, and that is never shown to the one who draws. */
-const isPrivate = (item) => (item.feeds || []).some((f) => !['web', 'board'].includes(f.from));
+const isPrivate = (item) => (item.feeds || []).some((f) => !['web', 'twitch', 'board'].includes(f.from));
 const kindOf = (v) => (v === null ? null : Array.isArray(v) ? (v.length ? [kindOf(v[0])] : []) : typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 30).map(([k, x]) => [k, kindOf(x)])) : typeof v);
 function outline(item) {
   const { columns, rows } = item.saved;
@@ -250,7 +250,7 @@ export function buildMessage({ prompt, targets = [], selection = [], viewport = 
   for (const visual of visuals.slice(0, DATA_LIMIT.visuals)) {
     const html = readVisual(visual.visualId);
     if (html) parts.push(`<source plate="${visual.n}" w="${round(visual.w)}" h="${round(visual.h - VISUAL_HEAD)}">\n${html.slice(0, DATA_LIMIT.html)}\n</source>`);
-    if (visual.feeds?.length) parts.push(`<feeds plate="${visual.n}">\nAlready there for its script, no new feed tag needed:\n${visual.feeds.map((f) => `${plain(f.name, 40)} from ${f.from}${f.of ? ` ${f.of}` : ''}${f.values ? ` with ${plain(JSON.stringify(f.values), 300)}` : ''}${f.ask ? `: ${plain(f.ask, 600)} ${plain(f.shape, 1500)}` : ''}`).join('\n')}\n</feeds>`);
+    if (visual.feeds?.length) parts.push(`<feeds plate="${visual.n}">\nAlready there for its script, no new feed tag needed. To ask anything else, or to look things up with a gap, give a new feed tag:\n${visual.feeds.map((f) => `${plain(f.name, 40)} from ${f.from}${f.of ? ` ${f.of}` : ''}${f.values ? ` with ${plain(JSON.stringify(f.values), 300)}` : ''}${f.ask ? `: ${plain(f.ask, 600)} ${plain(f.shape, 1500)}` : ''}`).join('\n')}\n</feeds>`);
     if (visual.saved) parts.push(savedPart(visual));
     const broken = html && scriptProblem(html);
     if (broken) parts.push(`<problem plate="${visual.n}">Its script does not run: ${plain(broken, 200)}</problem>`);
