@@ -40,7 +40,8 @@ export function renderApps(panel, { client, run }) {
       make('div', { className: 'apps-buttons' }, button('Try it', 'eye', () => run(open.say)), button('Turn off', 'x', tell('off')))]
       : screen.asking || (screen.on && screen.allowed === false) ? [
         status(screen.asking ? 'Waiting for you to allow it.' : 'Not allowed yet.'), make('ol', { className: 'apps-how' }, ...['Open System Settings, then Privacy & Security, then Accessibility.', 'Switch on Manifest Reader. Your Mac asks for your password or fingerprint.', 'Come back here. The board notices by itself.'].map((words) => make('li', {}, words))),
-        make('div', { className: 'apps-buttons' }, settings(), screen.asking ? null : button('Check again', 'refresh-cw', tell('on')), button('Not now', 'x', tell('off')))]
+        ...say('Is it on there already, and still not working? Then that switch belongs to an older version. Select Manifest Reader in the list, press the minus button, then press Ask again here.'),
+        make('div', { className: 'apps-buttons' }, settings(), button('Ask again', 'refresh-cw', tell('on')), button('Not now', 'x', tell('off')))]
         : screen.on ? [status('Checking whether it is allowed')] : [
           ...say(`The board can read what ${browser} shows, with the sites you are signed in to, and any other open app. Then it draws what you ask for.`, 'macOS asks you first. It calls this “control this computer”, but Manifest Reader only reads. It never clicks or types.'),
           make('div', { className: 'apps-buttons' }, button('Turn on', 'eye', tell('on'), 'btn btn--primary'))];

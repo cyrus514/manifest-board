@@ -108,7 +108,7 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, app
   const file = join(dataDir, 'screen.json'); const room = join(dataDir, 'reads'); mkdirSync(room, { recursive: true, mode: 0o700 });
   for (const old of readdirSync(room)) if (/^[\w-]{36}\.json$/.test(old)) rmSync(join(room, old), { force: true }); // left by a read that was cut off
   let on = (() => { try { return JSON.parse(readFileSync(file, 'utf8')).on === true; } catch { return false; } })();
-  let allowed = null; let asking = false; let open = []; let openAt = 0; let last = null; let line = Promise.resolve(); let later = null;
+  let allowed = null; let asking = false; let open = []; let openAt = 0; let last = null; let line = Promise.resolve(); let later = null; let asks = 0;
   const change = (patch) => { const was = JSON.stringify(state()); if ('on' in patch) { on = patch.on; writeFileSync(file, JSON.stringify({ on }), { mode: 0o600 }); } if ('allowed' in patch) allowed = patch.allowed; if ('asking' in patch) asking = patch.asking; if (JSON.stringify(state()) !== was) onChange(state()); };
   /** `ready` is true when a read would work as far as anybody knows. */
   function state() { return { there: Boolean(reader), on, asking, allowed, ready: Boolean(reader) && on && !asking && allowed !== false, last }; }
@@ -131,9 +131,9 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, app
     names: () => { openApps(); return open.map((a) => ({ name: a.name, usual: Boolean(a.usual) })); },
     /** Pressed by the person. macOS then asks them, and only they can say yes. */
     async turnOn() {
-      if (!reader) throw say('This works in the Manifest app on a Mac'); if (asking) return state();
-      change({ on: true, asking: true });
-      ask(reader, room, ['ask'], 260_000).then((a) => a.allowed === true, (error) => { console.error('Could not ask for the permission:', error.message); return false; }).then((yes) => { change({ asking: false, allowed: yes }); keepLooking(); });
+      if (!reader) throw say('This works in the Manifest app on a Mac'); 
+      const mine = asks += 1; change({ on: true, asking: true }); // pressed again: macOS asks again, and only the newest answer counts
+      ask(reader, room, ['ask'], 260_000).then((a) => a.allowed === true, (error) => { console.error('Could not ask for the permission:', error.message); return false; }).then((yes) => { if (mine !== asks && !yes) return; change({ asking: false, allowed: yes }); keepLooking(); });
       return state();
     },
     turnOff() { clearTimeout(later); change({ on: false }); return state(); },
