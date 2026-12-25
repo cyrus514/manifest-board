@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { applyOps, asksOut, boundsOf, boxOf, COLORS, DEFAULT_SIZE, findSpace, gapsIn, isDrawn, isOutside, newId, SHAPES } from '../web/js/shared/ops.js';
-import { jsonIn } from './feeds.mjs';
+import { jsonIn, LOCAL } from './feeds.mjs';
 import { SYSTEM, buildMessage, handles } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
@@ -286,6 +286,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     if (html.length > MAX_HTML) { problems.add('One drawing was too large to keep.'); return; }
     const visualId = visuals.save(html);
     // A drawing keeps the feeds its script reads: the new ones, and on a change the ones it already had.
+    // onFeed('twitch') with no <feed> tag: there is only one thing that can mean.
+    for (const [, name] of html.matchAll(/manifest\s*\.\s*(?:onFeed|ask)\(\s*['"`]([^'"`]+)/g)) if (Object.hasOwn(LOCAL, name) && !asked.some((f) => f.name === name) && !(place.replace && board().items[place.replace.id]?.feeds || []).some((f) => f.name === name && f.from === name)) { const feed = feeds?.clean({ name, from: name }); if (feed) { asked.push(feed); feeds.read(feed); } }
     // An old one that cannot be asked anything is no use to a drawing that now asks.
     const asking = new Set([...html.matchAll(/manifest\s*\.\s*ask\(\s*['"`]([^'"`]+)/g)].map((m) => m[1])); const deaf = (f) => asking.has(f.name) && !gapsIn(f.ask).length;
     const usable = [...asked, ...((place.replace && board().items[place.replace.id]?.feeds) || []).filter((f) => !deaf(f))]; const wants = usable.filter((f, i) => html.includes(f.name) && usable.findIndex((g) => g.name === f.name) === i).slice(0, 6);

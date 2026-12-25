@@ -44,15 +44,27 @@ function usage(cmd, ctx) {
 const ASK = "(?:(?:show|tell|give|get|check|see|track|find(?: out)?|let me know|make|add|put up|open)(?: me)?(?: (?:a|the|my))?(?: (?:list|table|board) (?:of|with))? )?";
 const PEOPLE = "(?:(?:of )?(?:my |the )?(?:favou?rite |pinned |followed )?(?:streamers?|channels?|people|streams?)(?: (?:i (?:follow|have pinned|like|pinned)|that|who))*)";
 const WHO = new RegExp(`^${ASK}(?:(?:who(?:'?s| is| are)?|which|what)(?: ${PEOPLE})?(?: (?:is|are))?(?: currently| now)? (?:live|streaming|online)|live (?:streams?|streamers?|channels?)|${PEOPLE}(?: (?:is|are))? (?:live|streaming|online)|live)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight| at the moment)?$`, 'i');
-const THEM = [/^(?:(?:tell me|check|see|find out|let me know|show me)(?: if| whether)? )?(?:is|are)? ?(.+?) (?:is |are )?(?:live|streaming|online)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight)?$/i, /^(?:track|follow|watch|show(?: me)?|add) (.+?) on twitch$/i];
+const THEM = [/^(?:(?:tell me|check|see|find out|let me know|show me)(?: if| whether)? )?(?:is|are)? ?(.+?) (?:is |are )?(?:live|streaming|online)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight)?$/i, /^(?:track|follow|watch|add) (.+?) (?:on|to|from) (?:my )?twitch(?: list)?$/i];
+/** Only a person, or Skydive, can see what is pinned in a browser. The board opens the list and says so. */
+const PINS = /\b(?:pinned|pins?|follow(?:ing|ed)?|favou?rites?|browser|side ?bar)\b/i;
 function twitch(cmd, ctx) {
   if (!/\btwitch\b/i.test(cmd)) return null;
   const old = seen(ctx.board).find((i) => fed(i) && i.by === 'board' && i.feeds.some((f) => f.from === 'twitch'));
   if (WHO.test(cmd) || /^(?:open |show (?:me )?)?twitch$/i.test(cmd)) return old ? view('refresh', { ids: [old.id], show: true }, `Number ${old.n} shows who is live`) : view('ready', { name: 'twitch-live', added: 'Added Twitch. Type the streamers you want in it' }, 'Added Twitch');
+  if (PINS.test(cmd) && !/^(?:track|follow|watch|add)\b/i.test(cmd) && /\b(?:live|streaming|online|streamers?|channels?|ones)\b/i.test(cmd)) {
+    const how = 'I cannot see inside your browser. Type the names in it, or have Skydive read them and say "track ada and bob on Twitch"';
+    return old ? view('refresh', { ids: [old.id], show: true }, `Your Twitch list is number ${old.n}. ${how}`) : view('ready', { name: 'twitch-live', added: `Added a Twitch list. ${how}` }, `Added a Twitch list. ${how}`);
+  }
   const said = THEM.map((form) => cmd.match(form)?.[1]).find(Boolean); if (!said) return null;
-  const names = said.split(/\s*,\s*(?:and |or )?|\s+(?:and|or)\s+/i).map((w) => w.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
-  // A name with a space in it is a guess, and Claude is better at guessing.
+  const names = said.split(/\s*,\s*(?:and |or )?|\s+(?:and|or)\s+/i).map((w) => w.trim().replace(/^@/, '').toLowerCase()).filter(Boolean)
+    // Said out loud, "kai cenat" has a space. On Twitch no name has one.
+    .map((w) => (w.split(' ').length <= 3 && !/\b(?:a|an|the|my|any|some|of|note|who|what)\b/.test(w) ? w.replace(/ /g, '') : w));
   if (!names.length || !names.every((n) => /^[a-z0-9_]{2,25}$/.test(n)) || names.some((n) => /^(?:who|anyone|anybody|someone|my|me|it|they|he|she|them|streamers?|channels?|everyone)$/.test(n))) return null;
+  if (old) {
+    const had = old.saved?.names || []; const more = names.filter((n) => !had.includes(n));
+    if (!more.length) return view('refresh', { ids: [old.id], show: true }, `Number ${old.n} already has ${listed(names)}`);
+    return { kind: 'ops', ops: [{ op: 'update', id: old.id, patch: { saved: { names: [...had, ...more].slice(0, 20) } } }], label: `Added ${listed(more)} to Twitch`, say: `Added ${listed(more)} to your Twitch list, number ${old.n}`, reveal: [old.id] };
+  }
   return view('ready', { name: 'twitch-live', saved: { names }, added: `Added Twitch with ${listed(names)}` }, `Added Twitch with ${listed(names)}`);
 }
 

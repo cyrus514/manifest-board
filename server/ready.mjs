@@ -100,7 +100,7 @@ setInterval(draw, 60000);
 <div class="fill" id="rows"></div>
 <script>
 const { h, fmt } = manifest; const el = (id) => document.getElementById(id);
-let names = []; let asked = null; let seen = new Map();
+let names = []; let asked = null; let told = false; let seen = new Map();
 const tidy = (text) => String(text || '').split(/[\\s,;]+/).map((w) => w.replace(/^(https?:..)?(www[.]|m[.])?twitch[.]tv./i, '').replace(/^@/, '').replace(/[^a-z0-9_].*$/i, '').toLowerCase()).filter((w) => w.length > 1);
 function look() { const text = names.join(', '); if (text === asked) return; asked = text; if (names.length) manifest.ask('live', { names: text }); }
 function draw() {
@@ -115,8 +115,9 @@ function draw() {
 }
 function keep() { manifest.save({ names }); draw(); look(); }
 el('form').onsubmit = (e) => { e.preventDefault(); const more = tidy(el('name').value).filter((n) => !names.includes(n)); el('name').value = ''; if (more.length) { names = [...new Set([...names, ...more])].slice(0, 20); keep(); } el('name').focus(); };
-manifest.onSaved((saved) => { names = [...new Set(((saved && saved.names) || []).flatMap(tidy))].slice(0, 20); draw(); if (asked !== null) look(); });
+manifest.onSaved((saved) => { names = [...new Set(((saved && saved.names) || []).flatMap(tidy))].slice(0, 20); draw(); if (told) look(); told = true; });
 manifest.onFeed('live', (data) => { for (const c of (data && data.channels) || []) seen.set(c.name, c); if (asked === null) { asked = ''; if (names.some((n) => !seen.has(n))) look(); else asked = names.join(', '); } draw(); });
+setTimeout(() => { if (asked === null) look(); }, 1500);
 setInterval(draw, 60000);
 </script>`,
   },

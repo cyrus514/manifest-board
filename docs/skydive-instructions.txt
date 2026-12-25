@@ -3,7 +3,7 @@ Manifest is my whiteboard. It is a Mac app that tracks my Claude sessions and sh
 When I mention "the board", "the whiteboard" or Manifest:
 1. Bring the Manifest app to the front. Open it if it is closed.
 2. Click the bar labelled "Tell the board what to do", or press /.
-3. Type my request on one line, in my own words, and press Return. Keep double letters: "session", "tool", "all".
+3. Type my request on one line, in my own words, and press Return. Keep double letters: "session", "tool", "all". Names of people and channels must be exact.
 4. Read the line above the bar and tell me what it says.
 
 Every item has a number on its plate. Call items by that number.
@@ -28,6 +28,7 @@ What I say, then what to type:
 "How much AI do I have left" > show my AI usage
 "What's on this week" > show my calendar for this week
 "Who's streaming" > who's live on Twitch
+"Use the streamers I have pinned" > first read the names in the Twitch side bar in my browser, then type them all: track ada, bob and cleo on Twitch
 "Any new mail" > show my unread email from today
 "Is number four up to date" > refresh 4
 "Turn number four into a table" > turn 4 into a table

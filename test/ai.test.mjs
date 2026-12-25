@@ -436,3 +436,7 @@ test('a changed drawing that now looks things up does not keep a source it canno
   assert.match(draw(store, `<visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes[0], /no source/); assert.equal((store.board.items[items[0]].feeds || []).length, 0);
   assert.deepEqual(draw(store, `<feed name="tw" from="web">are {names} live</feed><visual replace="${n}" title="Live">${asks}</visual>`, { feeds, prompt: `change ${n}` }).notes, []); assert.match(store.board.items[items[0]].feeds[0].ask, /names/);
 });
+test('a drawing that reads a source of the board by its own name gets it, even without a feed tag', () => {
+  const store = memoryStore(); const { items, notes } = draw(store, "<visual title=\"Live\"><script>manifest.onFeed('twitch', show); manifest.ask('twitch', {names})</script></visual>", { feeds: { clean: (f) => ({ ...f, key: f.name, ask: '{names}' }), read() {} } });
+  assert.deepEqual([store.board.items[items[0]].feeds.map((f) => f.from), notes], [['twitch'], []]);
+});

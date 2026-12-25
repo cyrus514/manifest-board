@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { channelsIn, readChannel, whoIsLive } from '../server/twitch.mjs';
 import { cleanFeed } from '../server/feeds.mjs';
-import { asksOut, emptyBoard, isBlank } from '../web/js/shared/ops.js';
+import { applyOps, asksOut, emptyBoard, isBlank } from '../web/js/shared/ops.js';
 import { parse } from '../web/js/command/parse.js';
 
 const page = ({ title, live, image = 'https://static-cdn.jtvnw.net/jtv_user_pictures/ab-profile_image-300x300.png' }) => `<html><head><title>${title}</title><script type="application/ld+json">${JSON.stringify({ '@graph': [{ '@type': 'ProfilePage', mainEntity: { name: 'Ada', image } }, ...(live ? [{ '@type': 'VideoObject', description: 'Building a robot', publication: { isLiveBroadcast: true, startDate: '2026-12-24T12:00:00Z' } }] : [])] })}</script></head></html>`;
@@ -34,5 +34,13 @@ test('people ask for it in their own words, and longer wishes go to Claude', () 
   const read = (text) => parse(text, { board: emptyBoard() });
   for (const text of ['tell me whos live on twitch', "Show who's live on Twitch.", 'who is live on twitch right now', 'which streamers are live on twitch', 'show me my pinned streamers live on twitch', 'twitch']) { const r = read(text); assert.deepEqual([r.action, r.args?.name, r.args?.saved], ['ready', 'twitch-live', undefined], text); }
   assert.deepEqual(read('are Ada and bob_2 live on twitch').args.saved, { names: ['ada', 'bob_2'] }); assert.deepEqual(read('track ada, bob and cleo on twitch').args.saved.names, ['ada', 'bob', 'cleo']);
-  for (const text of ['draw the history of twitch', 'for live on twitch only make a table with their logo. the streamers i want are the ones i have pinned']) assert.equal(read(text).kind, 'ai', text);
+  assert.deepEqual(read('track kai cenat and ada on twitch').args.saved.names, ['kaicenat', 'ada']);
+  for (const text of ['draw the history of twitch', 'add a note on twitch', 'write about what makes twitch work']) assert.notEqual(read(text).args?.name, 'twitch-live', text);
+  // Said to the real board on 24 December 2026.
+  for (const text of ['for live on twitch only make a table with their logo. the streamers i want are the ones i have pinned', 'Make it so you take all the ones that are pinned on my browser called Helium. Go on Twitch and you will be able to see all the ones that are pinned and check whether they are live.']) { const r = read(text); assert.equal(r.args?.name, 'twitch-live', text); assert.match(r.say, /cannot see inside your browser/); }
+});
+test('more names go into the list that is there, in one step that can be undone', () => {
+  const board = emptyBoard(); applyOps(board, [{ op: 'add', item: { id: 'tw', type: 'visual', visualId: 'v1', title: 'Live on Twitch', by: 'board', x: 0, y: 0, createdAt: 1, saved: { names: ['ada'] }, feeds: [{ name: 'live', from: 'twitch', key: 'k', ask: '{names}', values: { names: 'ada' } }] } }]);
+  const r = parse('track ada, bob and cleo on twitch', { board }); assert.equal(r.kind, 'ops'); assert.deepEqual(r.ops[0].patch.saved.names, ['ada', 'bob', 'cleo']); assert.match(r.say, /Added bob and cleo to your Twitch list, number 1/);
+  assert.match(parse('track ada on twitch', { board }).say, /already has ada/);
 });
