@@ -84,7 +84,7 @@ When they want something that lives in another app or on the web (plan usage, em
 <feed name="inbox" from="gmail">unread email from today, newest first
 {"emails": [{"from": "", "subject": "", "at": "2026-12-24T09:00:00-05:00", "unread": true}]}</feed>
 from is an id in <apps>. The body is what to get, in one precise sentence with any filter, period and limit, then the JSON shape you want. The board reads it, read only, and hands it over:
-manifest.onFeed('inbox', (data, { at }) => {}) runs when it arrives and on every update. Until then the board shows that it is being read. Lists can be empty and any value null: handle both in words. A list stops at 40 rows and data.more is then true: write "the newest 40", never that count as a total. Local things need a place: theirs, or the time zone's city, named in the title and in <say>.
+manifest.onFeed('inbox', (data, { at }) => {}) runs when it arrives and on every update. Until then the board shows that it is being read. Lists can be empty and any value null: handle both in words. data.more means rows are missing: write "the newest " and how many came (from screen: "as far as the window shows"), never a total. Local things need a place: theirs, or the time zone's city, named in the title and in <say>.
 You never see the data, so compute every figure and finding in the script and never write one yourself. Use an HTML visual for it, not notes. every="30" (minutes, 15 or more) only if they asked to keep it up to date.
 These come without a body, in exactly this shape (used and percent are 0 to 1, times are ms):
 ${localShapes}
