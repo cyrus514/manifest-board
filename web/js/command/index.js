@@ -141,8 +141,26 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       recent = [id]; if (client.board.items[id]) board.reveal([id]);
       return { say: `${added}. It is number ${n}.`, buttons: [UNDO()] };
     },
+    /** Reads the pinned streamers in their browser. Not allowed yet: the button to allow it opens, and it goes on by itself once they did. */
+    async pins({ said }) {
+      const v = board.viewport(); const middle = { x: v.x + v.w / 2, y: v.y + v.h / 2 }; const able = () => client.sources.list.some((s) => s.id === 'screen' && s.state === 'ready');
+      if (!able()) {
+        openPanel('apps'); goOn?.();
+        const off = client.on('sources', () => { if (able() && client.sources.screen?.allowed) { goOn(); run(said); } }); const late = setTimeout(() => goOn(), 600000);
+        goOn = () => { off(); clearTimeout(late); goOn = null; };
+        return { say: 'To see who you have pinned, the board has to read your browser. Press Turn on under Your apps. Then it goes on by itself.' };
+      }
+      show('Reading who you follow on Twitch, in your browser. This can take a minute');
+      try {
+        const { id, n, names, pinned, app, added } = await client.pins(said, middle);
+        for (let i = 0; i < 40 && !client.board.items[id]; i += 1) await new Promise((ok) => setTimeout(ok, 50));
+        recent = [id]; if (client.board.items[id]) board.reveal([id]);
+        return { say: `${added ? `Added your Twitch list as number ${n}` : `Your Twitch list is number ${n}`}, with ${names.length} ${pinned ? 'pinned' : 'followed'} ${names.length === 1 ? 'channel' : 'channels'} from ${app}.${!pinned && /\bpin/i.test(said) ? ' The page did not say which ones are pinned.' : ''}`, buttons: [UNDO()] };
+      } catch (error) { if (/^Manifest may not look/.test(error.message)) openPanel('apps'); return { say: sentence(error.message), tone: 'problem' }; }
+    },
     say: () => null,
   };
+  let goOn = null; // stops waiting for the person to allow something
 
   /** Runs what was said. Resolves to { ok, say } once it is done, or once Claude has started. */
   async function run(text, { fromBar = false } = {}) {

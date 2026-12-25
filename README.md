@@ -37,6 +37,8 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | See data from an app | show my calendar for this week; show my unread email from today |
 | Read it again | refresh 7; refresh everything |
 | See who is live | who's live on Twitch; is ada live on Twitch |
+| See what an open app or a signed-in site shows | list my last orders from Amazon in Helium; chart who writes most in my Discord |
+| Fill the Twitch list from your browser | show my pinned streamers on Twitch |
 | See which apps it can read | show my apps |
 | Add and join things | add a note next to 3 saying call Sam; connect 3 to 5 |
 | Move around | show everything; zoom to 3; find billing |
@@ -74,8 +76,22 @@ Say what you want and name the app. The board reads it and draws it. It only rea
 | This Mac (battery, storage, memory, apps) | directly, every minute | none |
 | The web (weather, prices, scores, news) | by Claude, with web search only | a little of your Claude plan |
 | Apps connected to Claude, such as Gmail, Notion and Spotify | by Claude, with that app's reading tools only | a little of your Claude plan |
+| Any app that is open, and sites you are signed in to in your browser | from the words in its window, once you allow it (below) | a little of your Claude plan |
 
 Press **Apps** on the board to see what is connected. To add an app, connect it at https://claude.ai/settings/connectors and press Check again. Drawings that Claude reads for are read once, and again when you refresh. To keep one up to date, say how often: "show my calendar for today, every 30 minutes".
+
+### Your open apps and your browser
+
+The board can read what an open app shows, and open a page in your browser with the sign-ins you already have there. You allow this once: press **Apps**, then **Turn on**. macOS asks you, and you switch on **Manifest Reader** in System Settings, Privacy & Security, Accessibility. macOS calls this "control this computer", because it has one permission for reading and controlling.
+
+- It only reads. Manifest Reader has no code that clicks, types or presses anything.
+- It reads when you ask or press Refresh, never on a timer or when the board opens. A small label shows while it reads.
+- For a web page it opens a tab in your browser and leaves it open. If a window is covered and shows nothing, it comes to the front for a moment and goes back.
+- Password boxes, password managers, Keychain and private windows are never read. Keys and long card numbers are taken out before anything is sent.
+- The words in the window go to Claude, on your plan, to answer your question. Your browser's cookies, saved passwords and files are not touched.
+- To stop: press **Turn off**, or switch Manifest Reader off in System Settings.
+
+macOS ties the permission to Manifest Reader, which stays the same when you update the board. While it is allowed, another program on this Mac could also start Manifest Reader. The label would show then too, so turn it off in System Settings if you ever see it without asking.
 
 Cursor, GitHub Copilot and Gemini do not share how much of their plan is used.
 

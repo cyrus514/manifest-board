@@ -17,7 +17,7 @@ function facts({ board, sessions = [], sources = [], selection = [] }) {
     items: plates, cards, pair, scenes: scenesOf(board), picked: selection.map((id) => board.items[id]).filter((i) => i?.n),
     swarm: cards.find((c) => byId.get(c.sessionId)?.subagents?.total > 0 && !shown.has(c.sessionId)),
     fed: plates.filter((i) => i.type === 'visual' && i.feeds?.length).at(-1), usage: plates.some((i) => i.feeds?.some((x) => x.from === 'ai-usage')),
-    apps: sources.filter((s) => s.state === 'ready' && !['session', 'ai-usage', 'web', 'github', 'mac'].includes(s.id)),
+    apps: sources.filter((s) => s.state === 'ready' && !['session', 'ai-usage', 'web', 'github', 'mac', 'screen'].includes(s.id)), screen: sources.find((s) => s.id === 'screen' && s.state === 'ready'),
     drawing: plates.filter((i) => i.type === 'visual').at(-1),
     waiting: sessions.some((s) => s.state === 'waiting'), working: sessions.some((s) => s.state === 'working'), any: sessions.length > 0,
   };
@@ -43,7 +43,7 @@ export function examples(state) {
   return [
     ['Track', [now(f.waiting ? 'Show waiting sessions' : f.working ? 'Show working sessions' : 'Show sessions'), f.swarm && now(`Show the swarm of ${f.swarm.n}`), f.cards[0] && now(`Show what ${f.cards[0].n} did`), f.any && now('What did I do today')]],
     ['Draw', [claude('Chart tool calls per day for the last two weeks'), f.drawing ? claude(`Turn ${f.drawing.n} into a table`) : claude('Make a habit tracker for this week'), now('Make a table with columns item, cost and due date'), now(first ? `Add a note next to ${first.n} saying check this first` : 'Add a note saying ship on Friday')]],
-    ['Your apps', [now('Show my AI usage'), claude(upper(f.apps[0]?.say || 'show the weather this week')), now(f.fed ? `Refresh ${f.fed.n}` : 'Show my apps')]],
+    ['Your apps', [now('Show my AI usage'), claude(upper(f.apps[0]?.say || 'show the weather this week')), f.screen && claude(upper(f.screen.say)), now(f.fed ? `Refresh ${f.fed.n}` : 'Show my apps')]],
     ['Arrange', [b && now(`Connect ${a.n} to ${b.n}`), now('Tidy up'), first && now(`Zoom to ${first.n}`), now(f.scenes[0] ? `Go to ${f.scenes[0].title}` : 'Save this view as Launch')]],
   ].map(([title, list]) => [title, list.filter(Boolean)]);
 }

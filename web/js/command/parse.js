@@ -5,7 +5,7 @@ import { reading } from './apps.js';
 import { changing } from './change.js';
 import { looking, plainZoom } from './look.js';
 import { mend, working } from './work.js';
-import { BOARD_COLOR, NUMBER, noSuch, Problem, straighten, stripLead, stripTail, wordToNumber } from './words.js';
+import { elsewhere, BOARD_COLOR, NUMBER, noSuch, Problem, straighten, stripLead, stripTail, wordToNumber } from './words.js';
 
 const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], sources: [], viewport: null, ...ctx, board: ctx.board || { items: {}, order: [] } });
 
@@ -119,7 +119,7 @@ function readAll(text, options) {
     if (step.kind === 'ai') return [parse(text, ctx)];
     if (step.kind === 'problem' && step.tone !== 'info') {
       const whole = parse(text, ctx);
-      return [whole.kind === 'ops' || whole.kind === 'view' ? whole : { kind: 'problem', say: `${step.say.replace(/\.?$/, '.')} Nothing was changed.` }];
+      return [whole.kind === 'ops' || whole.kind === 'view' || (whole.kind === 'ai' && elsewhere(text, ctx.sources)) ? whole : { kind: 'problem', say: `${step.say.replace(/\.?$/, '.')} Nothing was changed.` }];
     }
     if (step.kind === 'ops') { applyOps(now.board, step.ops); if (step.scene) now.scene = step.scene; }
     if (step.args?.box) now.scene = step.args.id;

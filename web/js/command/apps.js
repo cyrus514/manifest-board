@@ -45,13 +45,15 @@ const ASK = "(?:(?:show|tell|give|get|check|see|track|find(?: out)?|let me know|
 const PEOPLE = "(?:(?:of )?(?:my |the )?(?:favou?rite |pinned |followed )?(?:streamers?|channels?|people|streams?)(?: (?:i (?:follow|have pinned|like|pinned)|that|who))*)";
 const WHO = new RegExp(`^${ASK}(?:(?:who(?:'?s| is| are)?|which|what)(?: ${PEOPLE})?(?: (?:is|are))?(?: currently| now)? (?:live|streaming|online)|live (?:streams?|streamers?|channels?)|${PEOPLE}(?: (?:is|are))? (?:live|streaming|online)|live)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight| at the moment)?$`, 'i');
 const THEM = [/^(?:(?:tell me|check|see|find out|let me know|show me)(?: if| whether)? )?(?:is|are)? ?(.+?) (?:is |are )?(?:live|streaming|online)(?: right)?(?: now)? on twitch(?: right now| now| today| tonight)?$/i, /^(?:track|follow|watch|add) (.+?) (?:on|to|from) (?:my )?twitch(?: list)?$/i];
-/** Only a person, or Skydive, can see what is pinned in a browser. The board opens the list and says so. */
+/** What is pinned is only in their browser. The Mac app can read it there once they allow it; a board without it opens the list and says how. */
 const PINS = /\b(?:pinned|pins?|follow(?:ing|ed)?|favou?rites?|browser|side ?bar)\b/i;
 function twitch(cmd, ctx) {
   if (!/\btwitch\b/i.test(cmd)) return null;
   const old = seen(ctx.board).find((i) => fed(i) && i.by === 'board' && i.feeds.some((f) => f.from === 'twitch'));
+  const pins = PINS.test(cmd) && !/^(?:track|follow|watch|add)\b/i.test(cmd) && /\b(?:live|streaming|online|streamers?|channels?|ones|who(?:m|ever)?|people)\b/i.test(cmd);
+  if (pins && ctx.sources?.some((s) => s.id === 'screen')) return view('pins', { said: cmd });
   if (WHO.test(cmd) || /^(?:open |show (?:me )?)?twitch$/i.test(cmd)) return old ? view('refresh', { ids: [old.id], show: true }, `Number ${old.n} shows who is live`) : view('ready', { name: 'twitch-live', added: 'Added Twitch. Type the streamers you want in it' }, 'Added Twitch');
-  if (PINS.test(cmd) && !/^(?:track|follow|watch|add)\b/i.test(cmd) && /\b(?:live|streaming|online|streamers?|channels?|ones)\b/i.test(cmd)) {
+  if (pins) {
     const how = 'I cannot see inside your browser. Type the names in it, or have Skydive read them and say "track ada and bob on Twitch"';
     return old ? view('refresh', { ids: [old.id], show: true }, `Your Twitch list is number ${old.n}. ${how}`) : view('ready', { name: 'twitch-live', added: `Added a Twitch list. ${how}` }, `Added a Twitch list. ${how}`);
   }
@@ -68,6 +70,11 @@ function twitch(cmd, ctx) {
   return view('ready', { name: 'twitch-live', saved: { names }, added: `Added Twitch with ${listed(names)}` }, `Added Twitch with ${listed(names)}`);
 }
 
-function apps(cmd, ctx) { return PANEL.test(cmd) ? view('panel', { name: 'apps' }, ctx.sources?.length ? `Opened your apps. The board can read ${listed(ctx.sources.filter((s) => s.state === 'ready').map((s) => s.name))}` : 'Opened your apps') : null; }
+/** "Let Manifest look at my apps", "turn on screen reading": only they can press it, so the panel opens at the button. */
+const ALLOW = /^(?:(?:let|allow) (?:manifest|the board|yourself|it|you) (?:to )?(?:look at|read|see|use)|turn on (?:reading|looking at|access to)|(?:give|grant) (?:manifest|the board|it|yourself) (?:access|permission) to)(?: all)?(?: of)?(?: my| the)? (?:open |other )?(?:apps?|screen|windows?|browser)$|^turn on (?:screen|app|window) reading$/i;
+function apps(cmd, ctx) {
+  if (ALLOW.test(cmd)) return view('panel', { name: 'apps' }, ctx.sources?.find((s) => s.id === 'screen')?.state === 'ready' ? 'The board can already read your open apps. Say what you want to see' : 'Opened your apps. Press Turn on');
+  return PANEL.test(cmd) ? view('panel', { name: 'apps' }, ctx.sources?.length ? `Opened your apps. The board can read ${listed(ctx.sources.filter((s) => s.state === 'ready').map((s) => s.name))}` : 'Opened your apps') : null;
+}
 
 export const reading = [apps, again, usage, twitch];

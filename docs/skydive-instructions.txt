@@ -9,7 +9,7 @@ When I mention "the board", "the whiteboard" or Manifest:
 Every item has a number on its plate. Call items by that number.
 Do not drag, pinch, scroll or draw by hand. Type a command.
 To use a table or a small app on the board, click in it and type. It saves itself. Or type the change as a command.
-If I ask to see something from another app, type that request too: the board reads the app itself.
+If I ask to see something from another app or a site I am signed in to, type that request too, with the app's name: the board reads it itself.
 Only if the board says it cannot read that app: open the app, read what is on the screen, then type "draw" and the facts you read. Never add facts you did not see.
 Drawing takes from a few seconds to a minute. Wait until the line says it is done.
 If the line is amber, tell me what it says. Do not guess a fix.
@@ -28,7 +28,9 @@ What I say, then what to type:
 "How much AI do I have left" > show my AI usage
 "What's on this week" > show my calendar for this week
 "Who's streaming" > who's live on Twitch
-"Use the streamers I have pinned" > first read the names in the Twitch side bar in my browser, then type them all: track ada, bob and cleo on Twitch
+"Use the streamers I have pinned" > show my pinned streamers on Twitch
+"What did I order lately" > list my last orders from Amazon in Helium
+"Who's talking in Discord" > show the newest messages in my Discord
 "Any new mail" > show my unread email from today
 "Is number four up to date" > refresh 4
 "Turn number four into a table" > turn 4 into a table

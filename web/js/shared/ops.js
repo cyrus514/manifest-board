@@ -92,7 +92,7 @@ const FIELD = {
   // What a drawing reads from other apps: a name for its script, where it comes from, and what to ask for.
   feeds: (v) => {
     if (!Array.isArray(v) || v.length > 6) fail('feeds must be a list of up to 6');
-    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))), ...(f.of && { of: /^[\w,-]{1,400}$/.test(f.of) ? f.of : fail('feed of is not valid') }), ...(f.values && { values: words(f.values) }) }));
+    return v.map((f) => ({ name: str(f?.name, 'feed name', 40), from: idText(f.from, 'feed source'), key: idText(f.key, 'feed key'), ask: str(f.ask ?? '', 'feed ask', 600), shape: f.shape ? str(f.shape, 'feed shape', 3000) : null, every: Math.min(1440, Math.max(0, num(f.every ?? 0, 'every', 1e6))), ...(f.of && { of: /^[\w,-]{1,400}$/.test(f.of) ? f.of : fail('feed of is not valid') }), ...(f.app && { app: str(f.app, 'feed app', 60) }), ...(f.open && { open: /^https:\/\/[^\s"'<>]{4,200}$/.test(f.open) ? f.open : fail('feed open must be a web address') }), ...(f.values && { values: words(f.values) }) }));
   },
   // What a mini-app keeps: the rows of a table, a list, a score. Any plain data, nothing that runs.
   saved: (v) => {

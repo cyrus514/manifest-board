@@ -85,3 +85,6 @@
 .app-words .app-say { color: var(--color-ink); }
 .apps-buttons { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
 .apps-checked { color: var(--color-ink-2); font-size: var(--text-sm); }
+.apps-look:not([hidden]) { padding: var(--space-md); border-radius: var(--radius-control); background: var(--color-paper-2); }
+.apps-status { font-weight: 600; }
+.apps-how { display: grid; gap: var(--space-2xs); margin: 0; padding-left: 1.4em; }

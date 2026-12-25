@@ -421,8 +421,9 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
         // A gap such as {city} belongs to the question: a brace starts the shape only when a key or a value follows it.
         const [, ask, shape] = body.trim().match(/^([^]*?)([{[]\s*["{[\]}][^]*)?$/) || [null, body, '']; const from = attrs.from ?? attrs.source ?? (attrs.session !== undefined ? 'session' : undefined);
         const of = attrs.session ?? attrs.item ?? attrs.of; const values = Object.fromEntries([...gapsIn(ask), 'names'].filter((g) => attrs[g.toLowerCase()] !== undefined).map((g) => [g, attrs[g.toLowerCase()]]));
-        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: names.get(of) ?? of, values });
+        const feed = feeds && feeds.clean({ name: attrs.name || attrs.id, from, ask: words(ask), shape: decode(shape || '').trim(), every: attrs.every, of: names.get(of) ?? of, values, app: attrs.app, open: attrs.open ?? attrs.url ?? attrs.page });
         if (!feed && /^(?:sessions?|board)$/i.test(from || '')) { problems.add(of ? `There is no ${/board/i.test(from) ? 'item' : 'session'} ${of} to read, so its part stays empty.` : 'It was not clear which session to read.'); return; }
+        if (!feed && /^(?:screen|browser|window|app)$/i.test(from || '')) { problems.add(attrs.open || attrs.url || attrs.page ? 'That is not a page the board may open, so its part stays empty.' : 'Looking at your apps works in the Manifest app on a Mac.'); return; }
         if (!feed) { problems.add(`${upperFirst(from || 'That app')} is not connected, so its part stays empty. Say "show my apps" to see what is.`); return; }
         asked.push(feed); feeds.read(feed); // started now, so it is often there before the drawing is
         return;

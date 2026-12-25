@@ -1,4 +1,5 @@
 // Manifest: a local whiteboard for Claude Code sessions. Serves the page, the board and live events on this Mac only.
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -121,6 +122,19 @@ function makeRoom(id, visualId, need) {
   return store.board.items[id].h;
 }
 
+/** Drawings that are the same for everybody come straight from the board: no wait, and nothing off the Claude plan. */
+function addReady({ name, at, of, saved, title }) {
+  const made = Object.hasOwn(READY, name) && READY[name];
+  if (!made) throw new HttpError(404, 'There is no ready-made drawing with that name');
+  const called = String(title || made.title).slice(0, 200); const keep = saved ?? made.saved; if (made.valid && !made.valid(keep)) throw new HttpError(400, 'That is not what this drawing keeps');
+  const asked = (made.feeds || []).map((f) => feeds.clean({ ...f, of, ...(made.values && { values: made.values(keep) }) })); if (asked.includes(null)) throw new HttpError(404, 'That session is no longer on this Mac');
+  if (made.size && !(Array.isArray(keep?.columns) && Array.isArray(keep?.rows))) throw new HttpError(400, 'A table needs columns and rows');
+  const { w, h } = made.size ? made.size(keep) : made;
+  const near = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: at.x, y: at.y } : { x: 0, y: 0 };
+  const item = { type: 'visual', visualId: ai.saveVisual(made.html), title: called, prompt: called, live: Boolean(asked.length), ...(asked.length && { feeds: asked }), ...(keep && { saved: keep }), w, h, by: 'board', ...findSpace(store.board, w, h, near) };
+  try { return store.commit([{ op: 'add', item }], { label: `Added ${called}` }); } catch (error) { throw new HttpError(400, error.message); }
+}
+
 async function route(req, res) {
   const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
   let path;
@@ -165,18 +179,22 @@ async function route(req, res) {
     try { return json(res, 200, { rev: store.commit([{ op: 'update', id, patch: { saved } }], { label: 'Saved', origin: String(origin || 'cli').slice(0, 40), undoable: false }).rev }); } catch (error) { throw new HttpError(400, error.message); }
   }
   if (key === 'POST /api/sources/look') { await readJson(req); feeds.look(); return json(res, 202, feeds.sources()); }
-  if (key === 'POST /api/ready') {
-    // Drawings that are the same for everybody come straight from the board: no wait, and nothing off the Claude plan.
-    const { name, at, of, saved, title } = await readJson(req); const made = Object.hasOwn(READY, name) && READY[name];
-    if (!made) throw new HttpError(404, 'There is no ready-made drawing with that name');
-    const called = String(title || made.title).slice(0, 200); const keep = saved ?? made.saved; if (made.valid && !made.valid(keep)) throw new HttpError(400, 'That is not what this drawing keeps');
-    const asked = (made.feeds || []).map((f) => feeds.clean({ ...f, of, ...(made.values && { values: made.values(keep) }) })); if (asked.includes(null)) throw new HttpError(404, 'That session is no longer on this Mac');
-    if (made.size && !(Array.isArray(keep?.columns) && Array.isArray(keep?.rows))) throw new HttpError(400, 'A table needs columns and rows');
-    const { w, h } = made.size ? made.size(keep) : made;
-    const near = at && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: at.x, y: at.y } : { x: 0, y: 0 };
-    const item = { type: 'visual', visualId: ai.saveVisual(made.html), title: called, prompt: called, live: Boolean(asked.length), ...(asked.length && { feeds: asked }), ...(keep && { saved: keep }), w, h, by: 'board', ...findSpace(store.board, w, h, near) };
-    try { return json(res, 200, store.commit([{ op: 'add', item }], { label: `Added ${called}` })); } catch (error) { throw new HttpError(400, error.message); }
+  // Looking at other apps' windows. Turning it on makes macOS ask the person; nothing here can say yes for them.
+  if (key === 'POST /api/screen/on') { await readJson(req); try { return json(res, 202, await feeds.screen.turnOn()); } catch (error) { throw new HttpError(400, error.message); } }
+  if (key === 'POST /api/screen/off') { await readJson(req); return json(res, 200, feeds.screen.turnOff()); }
+  if (key === 'POST /api/screen/check') { await readJson(req); return json(res, 200, await feeds.screen.check()); }
+  if (key === 'POST /api/screen/settings') { await readJson(req); if (process.platform === 'darwin') execFile('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'], () => {}); return json(res, 202, {}); }
+  if (key === 'POST /api/twitch/pins') {
+    // The streamers their own browser shows as pinned go into the list, in front of the ones they typed.
+    const { said, at } = await readJson(req); let found;
+    try { found = await feeds.pins(String(said || '').slice(0, 600)); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
+    const old = Object.values(store.board.items).find((i) => i.type === 'visual' && i.by === 'board' && i.feeds?.some((f) => f.from === 'twitch'));
+    const had = old?.saved?.names || []; const names = [...new Set([...found.names, ...had])].slice(0, 20);
+    const result = old ? store.commit([{ op: 'update', id: old.id, patch: { saved: { names } } }], { label: 'Filled your Twitch list' }) : addReady({ name: 'twitch-live', at, saved: { names } });
+    const id = old?.id || result.applied[0].item.id;
+    return json(res, 200, { id, n: store.board.items[id].n, names: found.names, pinned: found.pinned, app: found.app, added: !old });
   }
+  if (key === 'POST /api/ready') return json(res, 200, addReady(await readJson(req)));
   if (key === 'POST /api/visual-height') { const { id, visualId, h } = await readJson(req); return json(res, 200, { h: makeRoom(id, visualId, h) }); }
   let match = path.match(/^\/api\/ai\/([\w-]+)\/cancel$/);
   if (match && req.method === 'POST') return json(res, 200, ai.cancel(match[1]));
@@ -219,6 +237,7 @@ server.on('error', (error) => {
 await sessions.start();
 if (store.isNew) seatSessions([...sessions.list()].sort((a, b) => Number(b.live) - Number(a.live) || b.updatedAt - a.updatedAt).slice(0, 6), { rows: true });
 else seatSessions(sessions.list().filter((s) => s.live));
+feeds.screen.check();
 server.listen(PORT, '127.0.0.1', () => console.log(`Manifest is open at http://localhost:${PORT}`));
 
 // Started by the Mac app: stop when it does, even if it was forced to quit.

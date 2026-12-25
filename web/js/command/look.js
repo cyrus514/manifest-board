@@ -2,7 +2,7 @@
 import { sceneBox, scenesOf } from '../shared/ops.js';
 import { change } from './add.js';
 import { removed } from './change.js';
-import { counted, fold, keywords, listed, mentions, nameOf, NUMBER, Problem, refs, said, seen, STATE_WORD, STATES, wordsOfItem, wordToNumber } from './words.js';
+import { counted, elsewhere, fold, keywords, listed, mentions, nameOf, NUMBER, Problem, refs, said, seen, STATE_WORD, STATES, wordsOfItem, wordToNumber } from './words.js';
 
 const rx = (source) => new RegExp(source, 'i');
 const view = (action, args = {}, say = '') => ({ kind: 'view', action, args, say });
@@ -204,6 +204,7 @@ function find(cmd, ctx) {
   const away = ctx.sessions.find((s) => mentions(s.title || '', terms));
   if (away) throw new Problem(`"${away.title}" is not on the board. Say "add session ${query} back" to put it there.`);
   if (go && !/^(?:zoom|go|jump|take me)/i.test(cmd)) return null;
+  if (elsewhere(cmd, ctx.sources)) return null; // "Find my grades in Helium" is about that app, and Claude can have it read.
   throw new Problem(`Nothing on the board mentions "${query}"`);
 }
 

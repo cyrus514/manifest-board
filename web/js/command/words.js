@@ -1,6 +1,16 @@
 // Reads the words people say: numbers, lists of numbers, names, colours and filler. Pure, no DOM.
 import { byNumber, isDrawn, isNumbered } from '../shared/ops.js';
 
+/** Whether a sentence names a place outside the board: their browser, an app that is open or connected, or a website. */
+export function elsewhere(text, sources = []) {
+  if (/\b(?:my|the|in|on|from) (?:browser|screen|other apps?)\b|\b[\w-]+\.(?:com|org|net|edu|io|tv|co|app|dev)\b/i.test(text)) return true;
+  // "Go to Canvas and chart my grades": nobody says that about a card.
+  if (/^(?:go (?:to|on|in|into)|open|check|look (?:at|in|on|through)|log ?in to) (?!#?\d)(?!(?:the |my )?(?:cards?|notes?|sessions?|board|table|chart|list|drawing)\b).+? and (?:then )?(?:chart|graph|plot|make|draw|show|list|tell|put|visuali[sz]e|get|pull|check|see|find|count|compare|read)\b/i.test(text)) return true;
+  const names = (sources || []).flatMap((s) => (s.id === 'screen' ? (s.open || []).map((n) => n.replace(/ \(.*\)$/, '')) : ['session', 'web', 'mac'].includes(s.id) ? [] : [s.name]));
+  const low = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ')} `;
+  return names.some((n) => n && low.includes(` ${n.toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ').trim()} `));
+}
+
 /** Thrown by the grammar when a command is clear but cannot be done. `parse` turns it into {kind:'problem'}. */
 export class Problem extends Error {
   constructor(say, tone = 'problem') { super(say); this.tone = tone; }

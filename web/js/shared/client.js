@@ -25,6 +25,9 @@ export function createClient() {
     refresh: (ids) => api('POST', '/api/feeds/refresh', { ids }),
     needsHeight: (id, visualId, h) => api('POST', '/api/visual-height', { id, visualId, h }),
     lookAtSources: () => api('POST', '/api/sources/look', {}),
+    /** Reading other apps' windows: 'on', 'off', 'check' or 'settings'. The new state arrives as 'sources'. */
+    screen: (what) => api('POST', `/api/screen/${what}`, {}),
+    pins: (said, at) => api('POST', '/api/twitch/pins', { said, at }),
     detail: (id) => api('GET', `/api/sessions/${id}`),
     draw: (request) => api('POST', '/api/ai', request),
     cancel: (id) => api('POST', `/api/ai/${id}/cancel`, {}),

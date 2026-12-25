@@ -88,7 +88,11 @@ manifest.onFeed('inbox', (data, { at }) => {}) runs when it arrives and on every
 You never see the data, so compute every figure and finding in the script and never write one yourself. Use an HTML visual for it, not notes. every="30" (minutes, 15 or more) only if they asked to keep it up to date.
 These come without a body, in exactly this shape (used and percent are 0 to 1, times are ms):
 ${localShapes}
-If the app is not in <apps>, or is signed out, say so in <say> and draw nothing.
+An app with no source of its own, or a site they are signed in to, is read off the screen:
+<feed name="orders" from="screen" app="Helium" open="https://www.amazon.com/your-orders">my last orders, newest first
+{"orders": [{"item": "", "cost": null}]}</feed>
+app is the name they say, or "browser". open is a plain https address, for a web page only; without it the app's window is read as it is. No gaps, no every. It takes half a minute: say what it reads. If screen is off, ask all the same: the board says how to turn it on. Whom they pin or follow on Twitch: draw nothing, <say>Say "show my pinned streamers on Twitch"</say>.
+Without screen in <apps>, or when an app is signed out, say so in <say> and draw nothing.
 
 # Charts
 The job picks the form: ranking is bars, change over time is lines or columns, parts of a whole is ranked bars, one number is a figure, more than eight kinds is a table. One axis, never two scales on one plot; two measures mean two charts. One series uses one colour. Two or more need a legend. Colour follows the thing, never its rank; a ninth kind folds into "Other". Only label the peak, the last point or the bar ends. Your own marks: bars at most 24px thick with 4px rounded data ends, lines 2px, area at 10% opacity, solid hairline grid, text always in ink or muted, never in the series colour. Unknown is "not recorded", never 0. Working, waiting and error colours never stand for a series.
@@ -277,7 +281,7 @@ export function buildMessage({ prompt, targets = [], selection = [], viewport = 
       line('projects (sessions, cost USD)', (stats.projects || []).slice(0, 20), (p) => `${plain(p.project, 40)} ${p.sessions}, ${known(p.costUSD)}`),
       line('models (messages)', stats.models, (m) => `${plain(m.model, 40)} ${m.messages}`), line('tools', stats.tools, (t) => `${plain(t.name, 40)} ${t.count}`)].filter(Boolean).join('\n')}\n</stats>`);
   }
-  if (apps.length) parts.push(`<apps>\n${apps.map((a) => `${a.id}: ${plain(a.name, 40)}, ${plain(a.about, 90)}${a.state === 'ready' ? '' : ' (signed out)'}`).join('\n')}\n</apps>`);
+  if (apps.length) parts.push(`<apps>\n${apps.map((a) => `${a.id}: ${plain(a.name, 40)}, ${plain(a.about, 90)}${a.open?.length ? `. Open now: ${plain(a.open.join(', '), 400)}` : ''}${a.state === 'ready' ? '' : a.id === 'screen' ? ' (off)' : ' (signed out)'}`).join('\n')}\n</apps>`);
   parts.push(`<now>${new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'short', timeZone }).format(now)}, ${timeZone}, ${now} ms</now>`);
   return parts.join('\n\n');
 }

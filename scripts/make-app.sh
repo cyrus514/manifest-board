@@ -28,6 +28,20 @@ cat > "$NEW/Contents/Info.plist" <<PLIST
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
+# The small app that reads other apps' windows. macOS ties the person's permission to this exact file, so the one they
+# already have is kept as it is, and it is only built again when its own code changes.
+READER="$NEW/Contents/Helpers/Manifest Reader.app"; mkdir -p "$NEW/Contents/Helpers"
+MADE="$(cat app/Reader.swift app/Reader.plist | shasum -a 256 | cut -d' ' -f1)"; FRESH=1
+for OLD in "$APP/Contents/Helpers/Manifest Reader.app" "$HOME/Applications/Manifest.app/Contents/Helpers/Manifest Reader.app"; do
+  if [ "$(cat "$OLD/Contents/Resources/made-from" 2>/dev/null)" = "$MADE" ] && codesign --verify "$OLD" 2>/dev/null; then ditto "$OLD" "$READER"; FRESH=0; break; fi
+done
+if [ $FRESH = 1 ]; then
+  mkdir -p "$READER/Contents/MacOS" "$READER/Contents/Resources"
+  swiftc -O -swift-version 5 -o "$READER/Contents/MacOS/Manifest Reader" app/Reader.swift
+  cp app/Reader.plist "$READER/Contents/Info.plist"; cp app/Manifest.icns "$READER/Contents/Resources/"; echo "$MADE" > "$READER/Contents/Resources/made-from"
+  codesign --force --sign - "$READER" 2>/dev/null
+  echo "Manifest Reader is new. If you let it read your apps before, macOS asks once more."
+fi
 codesign --force --sign - "$NEW" 2>/dev/null
 # Boards used to be kept beside the code. The app keeps them in the usual place; the old copy stays where it is.
 KEEP="$HOME/Library/Application Support/Manifest"

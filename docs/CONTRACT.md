@@ -30,7 +30,7 @@ It watches the screen as live video, moves the real pointer, clicks, types. It *
 | Artist | `server/ai.mjs` `server/visuals.mjs` `server/prompt.mjs` `web/js/visual-runtime.js` `test/ai.test.mjs` |
 | Canvas | `web/js/board/*` `web/board.css` `test/board.test.mjs` |
 | Session cards | `web/js/sessions/*` `web/sessions.css` |
-| Data from other apps | `server/feeds.mjs` `server/twitch.mjs` `server/ready.mjs` `web/js/apps.js` `web/js/command/apps.js` `test/feeds.test.mjs` |
+| Data from other apps | `server/feeds.mjs` `server/screen.mjs` `app/Reader.swift` `server/twitch.mjs` `server/ready.mjs` `web/js/apps.js` `web/js/command/apps.js` `test/feeds.test.mjs` `test/screen.test.mjs` |
 | Mac app | `app/Manifest.swift` `app/Manifest.icns` `scripts/make-app.sh` |
 | Command | `web/js/command/*` `web/command.css` `bin/manifest.mjs` `docs/skydive-instructions.txt` `test/command.test.mjs` |
 
@@ -66,6 +66,8 @@ Rules that must hold:
 - `LOCAL` sources cost nothing and are read again on their own while a page is open. The rest use the person's Claude plan: only when made, on refresh, or at an interval they asked for (15 minutes or more).
 - **Two sources are the board's own.** `from="session" session="2"` is the record of what sessions did (below). `from="board" item="8"` is what a table or a mini-app keeps, live and free.
 - **A gap** such as `{city}` in the question is filled by `manifest.ask(name, {city})`. A drawing with a gap in a web feed gets no session data and no app data (`asksOut` in ops.js), because what is typed there leaves the Mac. Twitch names count the same.
+- **`from="screen"`** is what another app shows: `<feed name="orders" from="screen" app="Helium" open="https://…">question and shape</feed>`. `app/Reader.swift` (Manifest Reader, its own small app, so the permission stays valid when the board changes) walks the window with the Accessibility API and hands over a tree. `server/screen.mjs` turns it into lines, takes out secrets, and a Claude with no tools answers. It is off until the person presses Turn on (`screen.json`), and macOS then asks them; nothing may work around that. It never clicks or types, has no gaps and no interval, is read only when made or refreshed, and never when a board opens. `pageOf` decides which addresses may be opened. Password boxes, password managers and private windows are left out in the reader itself. Change `app/Reader.swift` only when you must: a new build has to be allowed again.
+- `POST /api/screen/on|off|check|settings`, and `POST /api/twitch/pins {said, at}`, which puts the channels pinned in the browser into the Twitch list. That goes through the server, because a drawing that asks Twitch may not hold private data.
 - No passwords, tokens or keychain items are read. Plan usage comes from `claude -p /usage` and from `codex app-server`.
 
 ## What sessions did: `server/work.mjs`
