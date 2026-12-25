@@ -12,9 +12,9 @@ const note = (id, x = 0, y = 0) => ({ op: 'add', item: { id, type: 'note', text:
 test('numbers are the lowest free, and arrows have none', () => {
   const b = emptyBoard();
   applyOps(b, [note('a'), note('b'), note('c')]);
-  applyOps(b, [{ op: 'remove', ids: ['b'] }]);
+  applyOps(b, [{ op: 'remove', ids: ['b'] }]); assert.equal(b.items.c.n, 2, 'the numbers close up');
   applyOps(b, [note('d'), { op: 'add', item: { id: 'r', type: 'arrow', from: { id: 'a' }, to: { id: 'c' } } }]);
-  assert.equal(b.items.d.n, 2);
+  assert.equal(b.items.d.n, 3);
   assert.equal(b.items.r.n, undefined);
 });
 
@@ -23,7 +23,7 @@ test('removing an item takes its arrows, and undo restores order, numbers and ar
   s.commit([note('a'), note('b'), note('c'), { op: 'add', item: { id: 'r', type: 'arrow', from: { id: 'a' }, to: { id: 'b' } } }]);
   const before = structuredClone({ items: s.board.items, order: s.board.order });
   s.commit([{ op: 'remove', ids: ['a', 'c'] }], { label: 'Removed' });
-  assert.deepEqual(s.board.order, ['b']);
+  assert.deepEqual(s.board.order, ['b']); assert.equal(s.board.items.b.n, 1);
   assert.equal(s.undo().say, 'Undid: Removed');
   assert.deepEqual({ items: s.board.items, order: s.board.order }, before);
   assert.equal(s.redo().ok, true);

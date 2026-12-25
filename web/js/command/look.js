@@ -1,7 +1,7 @@
 // Rules that change what is on screen, not the board: zoom, find, scenes, panels, undo, the drawing model. Pure, no DOM.
 import { sceneBox, scenesOf } from '../shared/ops.js';
 import { change } from './add.js';
-import { removed } from './change.js';
+import { removed } from './clear.js';
 import { counted, elsewhere, fold, keywords, listed, mentions, nameOf, NUMBER, Problem, refs, said, seen, STATE_WORD, STATES, wordsOfItem, wordToNumber } from './words.js';
 
 const rx = (source) => new RegExp(source, 'i');
@@ -137,7 +137,7 @@ function swarm(cmd, ctx) {
     const agents = seen(ctx.board).filter((i) => i.type === 'agent' && (!card || i.sessionId === card.sessionId));
     if (!agents.length) throw new Problem('There are no subagent cards on the board', 'info');
     const owners = new Set(agents.map((a) => a.sessionId));
-    const frames = seen(ctx.board).filter((i) => i.type === 'frame' && i.by === 'board' && seen(ctx.board).some((c) => c.type === 'session' && owners.has(c.sessionId) && i.title === `Swarm of ${c.n}`));
+    const frames = seen(ctx.board).filter((i) => i.type === 'frame' && i.by === 'board' && /^Swarm of /.test(i.title || '') && seen(ctx.board).some((c) => c.type === 'session' && owners.has(c.sessionId) && (i.title === `Swarm of ${c.n}` || seen(ctx.board).some((a) => a.type === 'arrow' && a.from.id === c.id && a.to.id === i.id))));
     return removed({ ids: [...frames, ...agents].map((i) => i.id) }, ctx, counted(agents.length, 'subagent card'));
   }
   m = cmd.match(/^(?:show|open|see|expand|reveal|display|view)?(?: me)?(?: ?the)? ?(?:swarm|subagents?|sub-?agents?|agents)(?: (?:of|for|from|in|on|under) (.+)| (\S+))?$/i) || cmd.match(/^(?:show|open|see|expand)(?: me)? (.+?)'s (?:swarm|subagents|sub-?agents|agents)$/i);

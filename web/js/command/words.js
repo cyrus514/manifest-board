@@ -190,6 +190,7 @@ export function refs(phrase, ctx, options = {}) {
     const found = listOf(ctx).filter((i) => kind.test(i) && (!color || i.color === color.token) && (!many[1] || ((i.type === 'session') && stateOf(i, ctx.sessions) === STATES[many[1]])));
     const name = [many[1], color?.word, kind.name].filter(Boolean).join(' ');
     if (many[1] && !['session', 'card'].includes(kind.name)) return null;
+    if (!found.length && name === 'card' && listOf(ctx).some((i) => i.n)) return { ids: listOf(ctx).filter((i) => i.n).map((i) => i.id) }; // no session cards: people mean what is there
     if (!found.length) throw new Problem(`There are no ${plural(name)} on the board`);
     return { ids: found.map((i) => i.id), kind: name };
   }

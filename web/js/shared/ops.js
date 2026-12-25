@@ -48,6 +48,19 @@ export function byNumber(board, n) {
   return board.order.map((id) => board.items[id]).find((item) => item.n === n) || null;
 }
 
+/** The numbers have no gaps: with 1, 2, 4 and 5 left, 4 becomes 3 and 5 becomes 4. Gives { id: new number } for those that change. */
+export function closedUp(board, without = []) {
+  const gone = new Set(without);
+  const left = board.order.map((id) => board.items[id]).filter((i) => isNumbered(i.type) && !gone.has(i.id)).sort((a, b) => (a.n || 1e6) - (b.n || 1e6));
+  return Object.fromEntries(left.map((item, i) => [item, i + 1]).filter(([item, n]) => item.n !== n).map(([item, n]) => [item.id, n]));
+}
+/** Says which numbers changed after a removal, for people who call things by number. Empty when none did. */
+export function sayClosedUp(board, without) {
+  const moved = Object.entries(closedUp(board, without)).map(([id, n]) => [board.items[id].n, n]); if (!moved.length) return '';
+  const list = (all) => (all.length < 2 ? String(all[0]) : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`);
+  return moved.length > 4 ? 'The numbers after it closed up.' : `${list(moved.map(([a]) => a))} ${moved.length > 1 ? 'are' : 'is'} now ${list(moved.map(([, b]) => b))}.`;
+}
+
 const fail = (message) => { throw new Error(message); };
 const num = (v, name, max) => (Number.isFinite(v) && Math.abs(v) <= max ? Math.round(v * 100) / 100 : fail(`${name} must be a number up to ${max}`));
 const str = (v, name, max) => (typeof v === 'string' ? v.slice(0, max) : fail(`${name} must be text`));
@@ -146,7 +159,8 @@ export function cleanItem(raw) {
 
 /**
  * Apply ops to a board in place. All or nothing: a bad op throws and the board is left as it was.
- * Ops: {op:'add', item, index?} · {op:'update', id, patch} · {op:'remove', ids} · {op:'order', id, to:'front'|'back'|index}
+ * Ops: {op:'add', item, index?} · {op:'update', id, patch} · {op:'remove', ids} · {op:'order', id, to:'front'|'back'|index} · {op:'number', of:{id: number}}
+ * Whatever is removed, the numbers left close up in the same change.
  * Returns { applied, inverse }. `applied` is what other clients replay; `inverse` undoes it.
  */
 export function applyOps(board, ops) {
@@ -156,6 +170,7 @@ export function applyOps(board, ops) {
   const inverse = [];
   try {
     for (const op of ops) applyOne(board, op, applied, inverse);
+    if (applied.some((o) => o.op === 'remove') && !applied.some((o) => o.op === 'number')) { const of = closedUp(board); if (Object.keys(of).length) applyOne(board, { op: 'number', of }, applied, inverse); }
   } catch (error) {
     for (const op of inverse) applyOne(board, op, [], []);
     throw error;
@@ -205,6 +220,19 @@ function applyOne(board, op, applied, inverse) {
       for (const { id } of removed) delete board.items[id];
       board.order = board.order.filter((id) => !gone.has(id));
       applied.push({ op: 'remove', ids: [...gone] });
+      return;
+    }
+    case 'number': {
+      const of = Object.fromEntries(Object.entries(op.of || {}).filter(([id, n]) => itemAt(board, id) && isNumbered(board.items[id].type) && Number.isInteger(n) && n > 0 && n < 1e5));
+      // An item that came meanwhile and holds one of these numbers gets the next free one.
+      const taken = new Set(Object.values(of)); if (taken.size !== Object.keys(of).length) fail('two items cannot have one number');
+      const held = board.order.map((id) => board.items[id]).filter((i) => i.n && !Object.hasOwn(of, i.id)); const used = new Set([...taken, ...held.map((i) => i.n)]);
+      for (const item of held) if (taken.has(item.n)) { let n = 1; while (used.has(n)) n += 1; used.add(n); of[item.id] = n; }
+      const before = Object.fromEntries(Object.keys(of).map((id) => [id, board.items[id].n]));
+      if (!Object.keys(of).length) return;
+      for (const [id, n] of Object.entries(of)) board.items[id].n = n;
+      applied.push({ op: 'number', of });
+      undo({ op: 'number', of: before });
       return;
     }
     case 'order': {

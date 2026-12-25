@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
+import { applyOps, closedUp, emptyBoard } from '../web/js/shared/ops.js';
 
 const HISTORY = 200;
 
@@ -41,6 +41,7 @@ export function createStore({ dataDir }) {
 
   const isNew = !board;
   if (!board) board = emptyBoard();
+  for (const [id, n] of Object.entries(closedUp(board))) board.items[id].n = n; // a board from before the numbers closed up by themselves
 
   function commit(ops, { label = 'Change', origin = 'server', undoable = true } = {}) {
     const { applied, inverse } = applyOps(board, ops);

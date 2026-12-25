@@ -1,6 +1,7 @@
 // Rules that change what is already on the board: connect, move, resize, colour, rename, copy, remove, arrange. Pure, no DOM.
 import { boundsOf, boxOf, newId } from '../shared/ops.js';
 import { adder, change, SIDE, sideOf, SIDE_SAY } from './add.js';
+import { clearing, removing } from './clear.js';
 import { arrange, beside, lookingAt, moveOps, spaceNear, tidy } from './layout.js';
 import { COLOR, colorOf, counted, leadingRefs, listed, nameOf, NUMBER, Problem, refs, said, seen, wordToNumber } from './words.js';
 
@@ -245,38 +246,6 @@ function duplicate(cmd, ctx) {
   return change(ops, `Copied ${nameOf(list, ctx.board, found.kind)}. ${numbers.length === 1 ? `The copy is ${numbers[0]}.` : numbers.length <= 5 && numbers.length ? `The copies are ${listed(numbers)}.` : 'The copies are beside them.'}`, ops.map((o) => o.item.id));
 }
 
-/* ---- Remove ---- */
-const DROP = '(?:remove|delete|erase|clear|get rid of|take away|throw away|throw out|trash|bin|wipe|rub out|discard|scrap)';
-/** "The board" keeps the session cards, which are what it is for. "Everything" means everything. */
-function clearBoard(ctx, everything = false) {
-  const all = seen(ctx.board); const ids = all.filter((i) => everything || (i.type !== 'session' && i.type !== 'agent')).map((i) => i.id);
-  if (everything && ids.length) return change([{ op: 'remove', ids }], `Cleared everything.${all.some((i) => i.type === 'session') ? ' The sessions themselves are not affected.' : ''} Undo brings ${ids.length > 1 ? 'them' : 'it'} back.`);
-  const cards = all.length - ids.length;
-  if (!ids.length) throw new Problem(cards ? 'There is nothing to clear. Session cards stay. To take one off, say "remove 3".' : 'The board is already empty', 'info');
-  return change([{ op: 'remove', ids }], `Cleared ${counted(ids.length, 'drawing')}.${cards ? ' Session cards stay.' : ''} Undo brings ${ids.length > 1 ? 'them' : 'it'} back.`);
-}
-function remove(cmd, ctx) {
-  if (rx(`^(?:${DROP}|empty|reset|clean off)(?: off| out| down)?(?: all)?(?: of)?(?: (?:the|this|my))?(?: whole| entire)? (?:board|whiteboard|canvas|screen|everything|all|it all|all of it|drawings)(?: (?:on|from|off)(?: of)? (?:the|this|my) (?:board|whiteboard|canvas|screen))?(?: (?:off|out|away|up|completely|entirely))?$`).test(cmd)) return clearBoard(ctx, /\b(?:everything|all)\b/i.test(cmd));
-  if (/^(?:start (?:over|again|fresh|from scratch)|(?:a )?(?:blank|fresh|clean) (?:board|slate))$/i.test(cmd)) return clearBoard(ctx);
-  if (rx(`^${DROP}$`).test(cmd)) throw new Problem('Say what to remove, for example "remove 3" or "clear the board".');
-  const m = cmd.match(rx(`^${DROP} (.+?)(?: (?:from|off)(?: of)? (?:the|this|my) (?:board|whiteboard|canvas))?$`)) || cmd.match(/^take (.+?) (?:off|away|down)(?: (?:of )?(?:the|this|my) (?:board|whiteboard))?$/i);
-  const found = m && refs(m[1], ctx, SURE); if (!found) return null;
-  if (found.everything) return clearBoard(ctx, true);
-  return removed(found, ctx);
-}
-export function removed(found, ctx, as) {
-  const items = itemsOf(found.ids, ctx); const ops = [{ op: 'remove', ids: found.ids }];
-  if (items.length > 1) {
-    const plates = items.map((i) => i.n).filter(Boolean); const sessions = items.every((i) => i.type === 'session');
-    const what = as || (found.kind ? counted(items.length, found.kind) : items.every((i) => i.type === items[0].type) && !items[0].n ? nameOf(found.ids, ctx.board) : counted(items.length, items.every((i) => i.type === 'note') ? 'note' : sessions ? 'session card' : 'item'));
-    return change(ops, `Removed ${what}${plates.length === items.length && plates.length <= 5 ? `: ${listed(plates)}` : ''}. Undo brings them back.`);
-  }
-  const [item] = items;
-  if (item.type === 'session') return change(ops, `Removed card ${item.n}. The session itself is not affected.`);
-  if (item.type === 'frame') return change(ops, `Removed frame ${item.n}. What was inside stays.`);
-  return change(ops, `Removed ${nameOf(found.ids, ctx.board)}`);
-}
-
 /* ---- Arrange ---- */
 function rows(cmd, ctx) {
   let m = cmd.match(rx(`^(?:put|place|arrange|line up|line|lay out|lay|align|stack|organi[sz]e|set|sort|order|move|make|tidy(?: up)?) (.+?)(?: up| out)? (?:in|into|as|on|to)(?: an?| the| one)?(?: single| straight| neat| nice| tidy| vertical| horizontal)*\\s*(row|line|column|col|grid|stack|pile|(${NUMBER}) (?:columns|cols)|(${NUMBER}) rows)$`));
@@ -307,4 +276,4 @@ function tidyUp(cmd, ctx) {
 }
 
 /** In this order: the first rule that fits the whole sentence wins. */
-export const changing = { free: [rename], cmd: [tidyUp, connect, disconnect, stack, rows, move, resize, color, dash, duplicate, remove] };
+export const changing = { free: [rename], cmd: [clearing, tidyUp, connect, disconnect, stack, rows, move, resize, color, dash, duplicate, removing] };

@@ -112,7 +112,7 @@ async function showSwarm(item) {
   const box = boxOf(client.board, item);
   const at = findSpace(client.board, size.w, size.h, { x: box.x + box.w + 160 + size.w / 2, y: box.y + size.h / 2 });
   const frameId = newId();
-  const ops = [{ op: 'add', item: { id: frameId, type: 'frame', ...at, ...size, title: `Swarm of ${item.n}`, by: 'board' } }];
+  const ops = [{ op: 'add', item: { id: frameId, type: 'frame', ...at, ...size, title: `Swarm of ${client.sessions.find((s) => s.id === item.sessionId)?.title || 'a session'}`.slice(0, 80), by: 'board' } }];
   fresh.forEach((agent, i) => ops.push({ op: 'add', item: { type: 'agent', sessionId: item.sessionId, agentId: agent.id, title: agent.title.slice(0, 200), x: at.x + 32 + (i % columns) * (w + gap), y: at.y + 72 + Math.floor(i / columns) * (h + gap), w, h, by: 'board' } }));
   ops.push({ op: 'add', item: { type: 'arrow', from: { id: item.id }, to: { id: frameId }, color: 'ink', by: 'board' } });
   const applied = client.dispatch(ops, `Showed the swarm of ${item.n}`);

@@ -1,5 +1,5 @@
 // The board: puts the camera, the items, the pointer and the keys together and gives app.js one small surface.
-import { findSpace, isDrawn, lowestFreeNumber, newId } from '../shared/ops.js';
+import { findSpace, isDrawn, lowestFreeNumber, newId, sayClosedUp } from '../shared/ops.js';
 import { createCamera } from './camera.js';
 import { createConnect } from './connect.js';
 import { createEditor } from './editor.js';
@@ -141,8 +141,8 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
   }
   function removeSelected(verb = 'Removed') {
     const ids = [...ctx.selection].filter((id) => client.board.items[id]); if (!ids.length) { ctx.say('Select something to remove first'); return; }
-    const label = named(verb, ids);
-    if (commit([{ op: 'remove', ids }], label, { quiet: true })) ctx.say(`${label}. Undo brings ${ids.length > 1 ? 'them' : 'it'} back`);
+    const label = named(verb, ids); const now = sayClosedUp(client.board, ids);
+    if (commit([{ op: 'remove', ids }], label, { quiet: true })) ctx.say(`${label}. ${now && `${now} `}Undo brings ${ids.length > 1 ? 'them' : 'it'} back`);
     stage.focus({ preventScroll: true });
   }
   function bringForward() {
@@ -274,6 +274,7 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
     for (const op of ops) {
       if (op.op === 'add') { touched.add(op.item.id); if (origin !== client.origin) arrived.push(op.item.id); }
       else if (op.op === 'update') touched.add(op.id);
+      else if (op.op === 'number') Object.keys(op.of).forEach((id) => touched.add(id));
       else if (op.op === 'remove') removed.push(...op.ids);
     }
     if (ctx.editor.id && removed.includes(ctx.editor.id) && !client.board.items[ctx.editor.id]) ctx.editor.finish();

@@ -80,10 +80,20 @@ eighteen fifteen fill fourteen free full green happened keep label labelled midd
 sheet sixteen small spreadsheet still summary swarm tall tell thirteen three wall week weekly will yellow zoom zoomed chatgpt planning stopped agree bigger`.split(/\s+/);
 const collapse = (word) => word.replace(/([a-z])\1/g, '$1');
 const MEND = new Map(DOUBLED.map((w) => [collapse(w), w]).filter(([bad, good]) => bad !== good));
+// A slip of the finger in the words that change the board: "clear evrything", "delte 3", "conect". Real words that look like them stay.
+const SPELLED = 'everything except delete remove connect disconnect duplicate rename refresh select arrange organize between beside bigger smaller number usage whiteboard'.split(' ');
+const REAL = new Set('excepts expect accept accepts deleted deletes removed removes remover remote connects connected renamed renames refreshed selects selected arranged arranges organized organizes organizer beside besides numbers numbered bigger biggest smaller usages duplicated duplicates whiteboards'.split(' '));
+const SLIPS = { claer: 'clear', cler: 'clear', clera: 'clear', celar: 'clear', clar: 'clear', clearr: 'clear', evything: 'everything', evrthing: 'everything', everyhting: 'everything', everthing: 'everything', eveyrthing: 'everything', evreything: 'everything', bord: 'board', baord: 'board', borad: 'board', unod: 'undo', udno: 'undo', zoon: 'zoom', moev: 'move', delet: 'delete', delte: 'delete', remov: 'remove' };
+function oneOff(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i += 1; const x = a.slice(i), y = b.slice(i);
+  return x.slice(1) === y.slice(1) || x === y.slice(1) || x.slice(1) === y || (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+}
+const spelled = (w) => SLIPS[w] || (w.length > 4 && !REAL.has(w) && !SPELLED.includes(w) ? SPELLED.find((good) => oneOff(w, good)) : null);
 const OWN_WORDS = /\b(?:saying|says?|cal+ed|named|titled|label+ed)\b|:|"/i;
 
 /** The same sentence with the board's own words spelled out. What a note should say, or a name, is left exactly as it is. */
 export function mend(text) {
   const at = text.search(OWN_WORDS); const head = at < 0 ? text : text.slice(0, at); const tail = at < 0 ? '' : text.slice(at).replace(/^(?:caled|labeled)\b/i, (w) => (/^c/i.test(w) ? 'called' : 'labelled'));
-  return head.replace(/[a-z]+/gi, (w) => { const good = MEND.get(w.toLowerCase()); return good ? (/^[A-Z]/.test(w) ? upper(good) : good) : w; }) + tail;
+  return head.replace(/[a-z]+/gi, (w) => { const good = MEND.get(w.toLowerCase()) || spelled(w.toLowerCase()); return good ? (/^[A-Z]/.test(w) ? upper(good) : good) : w; }) + tail;
 }

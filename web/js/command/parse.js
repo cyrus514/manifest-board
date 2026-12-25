@@ -113,7 +113,9 @@ function readOrMend(text, options) {
 function readAll(text, options) {
   const ctx = context(options); const parts = split(text);
   if (parts.length < 2 || parts.length > 12) return [parse(text, ctx)];
-  const steps = []; const now = { ...ctx, board: clone(ctx.board) };
+  const steps = []; const now = { ...ctx, board: clone(ctx.board) }; const real = clone(ctx.board);
+  // "Remove 3 and move 4 left": 4 is the one they see as 4, although it is 3 once the other is gone. So the numbers they see stay valid.
+  const change = (ops) => { applyOps(real, ops); now.real = real; now.board = clone(real); for (const item of Object.values(ctx.board.items)) if (item.n && now.board.items[item.id]) now.board.items[item.id].n = item.n; };
   for (const part of parts) {
     const step = parse(part, now);
     if (step.kind === 'ai') return [parse(text, ctx)];
@@ -121,7 +123,7 @@ function readAll(text, options) {
       const whole = parse(text, ctx);
       return [whole.kind === 'ops' || whole.kind === 'view' || (whole.kind === 'ai' && elsewhere(text, ctx.sources)) ? whole : { kind: 'problem', say: `${step.say.replace(/\.?$/, '.')} Nothing was changed.` }];
     }
-    if (step.kind === 'ops') { applyOps(now.board, step.ops); if (step.scene) now.scene = step.scene; }
+    if (step.kind === 'ops') { change(step.ops); if (step.scene) now.scene = step.scene; }
     if (step.args?.box) now.scene = step.args.id;
     const about = touched(step).filter((id) => now.board.items[id]);
     if (about.length) { now.selection = about; now.recent = about; }

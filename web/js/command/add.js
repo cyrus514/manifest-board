@@ -17,7 +17,7 @@ export const SIDE_SAY = { left: 'left of', right: 'right of', above: 'above', be
 
 /** Makes add ops, with the number each new item will get so the answer can say it. */
 export function adder(ctx) {
-  const used = new Set(seen(ctx.board).map((i) => i.n));
+  const used = new Set(seen(ctx.real || ctx.board).map((i) => i.n)); // see `readAll`: numbers close up after a removal
   return (item) => {
     let n;
     if (isNumbered(item.type)) { n = 1; while (used.has(n)) n += 1; used.add(n); }
