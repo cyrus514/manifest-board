@@ -252,8 +252,13 @@ const isNamed = (said, board) => { const words = new Set((said.toLowerCase().mat
 /**
  * Whether the short instruction will do: the sentence is about what is on the board, not about something to draw or to look up. A wrong yes costs a second,
  * because Claude then answers <draw/> and the full instruction runs; a wrong no costs only time. `unclear`: the page took it for a command and did not get all of it.
+ * `heard`: what a spoken sentence could have been as well. One that is about the board is enough, unless the words themselves ask for something new.
  */
-export function aboutBoard(prompt, { board, targets = [], quickly = false, unclear = false }) {
+export function aboutBoard(prompt, { heard = [], ...options }) {
+  if (aboutThis(prompt, options)) return true; const said = spelled(prompt).replace(/\s+/g, ' ').trim().replace(LEAD, '');
+  return !(MAKES.test(said) && !AROUND.test(said)) && heard.some((text) => aboutThis(text, options));
+}
+function aboutThis(prompt, { board, targets = [], quickly = false, unclear = false }) {
   const said = spelled(prompt).replace(/\s+/g, ' ').trim().replace(LEAD, ''); if (!said || said.length > 400 || !board.order.length) return false;
   if (MAKES.test(said) && !AROUND.test(said)) return false;
   const named = [...new Set([...targets, ...mentioned(prompt, board)])].map((id) => board.items[id]).filter(Boolean); const drawings = named.length > 0 && named.every((i) => i.type === 'visual');
@@ -273,13 +278,18 @@ function briefly(item, board, names, sessions, now) {
   const from = item.feeds?.length ? [...new Set(item.feeds.map((f) => f.app || f.from))].filter((f) => f !== 'board').join(', ') : '';
   return `${names.get(item.id)} ${item.color ? `${item.color} ` : ''}${kind} ${item.type === 'session' ? stateOf(item, sessions) : words ? `"${plain(words, 80)}"` : item.type === 'ink' ? '' : 'with no words'}${from ? ` reads ${plain(from, 60)}` : ''}, ${round(b.w)}x${round(b.h)} at ${round(b.x)},${round(b.y)}${item.createdAt ? `, ${Math.max(0, round((now - item.createdAt) / 60000))} min old` : ''}`.replace(/ {2,}/g, ' ');
 }
+/** Only for what was spoken. `heard` is what the same sound could have been as well, likeliest first. */
+const heardPart = (heard) => `<heard>
+This was spoken, and a machine wrote it down, so any word can be a wrong one that sounds like the right one.${heard.length ? ` The same sound could also have been:\n${heard.map((text) => `- ${plain(text, 300)}`).join('\n')}` : ''}
+When the words make little sense for this board, say them aloud: take the number, name or command that sounds like them and does make sense here. Never write down or draw words that were only misheard.
+</heard>`;
 /** The request as the one who only moves and changes things gets it. */
-export function buildAct({ prompt, targets = [], selection = [], viewport = null, board, sessions = [], now = Date.now(), before = [] }) {
+export function buildAct({ prompt, heard = null, targets = [], selection = [], viewport = null, board, sessions = [], now = Date.now(), before = [] }) {
   const { byId: names } = handles(board); const there = (ids) => ids.filter((id) => board.items[id]); const last = before.at(-1); const lately = there(last?.items || []);
   const named = [...new Set([...targets, ...mentioned(prompt, board)])]; const about = [...new Set([...named, ...(named.length && !pointsBack(prompt) ? [] : [...selection, ...lately])])];
   const all = new Map(sessions.map((s) => [s.id, s])); const drawn = board.order.map((id) => board.items[id]).filter((i) => isDrawn(i.type)); const first = (i) => (about.includes(i.id) ? 0 : 1);
   const lines = [...drawn].sort((a, b) => first(a) - first(b) || (a.n || 1e6) - (b.n || 1e6)).slice(0, DATA_LIMIT.items).map((i) => briefly(i, board, names, all, now)); const scenes = board.order.map((id) => board.items[id]).filter((i) => i.type === 'scene').map((i) => plain(i.title, 40));
-  return [`<request>\n${String(prompt).trim()}\n</request>`, before.length ? beforePart(before, (at) => (at ? `${Math.max(0, round((now - at) / 60000))} min ago` : 'not recorded')) : '',
+  return [`<request>\n${String(prompt).trim()}\n</request>`, heard ? heardPart(heard) : '', before.length ? beforePart(before, (at) => (at ? `${Math.max(0, round((now - at) / 60000))} min ago` : 'not recorded')) : '',
     `<things>\n${lines.join('\n') || 'The board is empty.'}${drawn.length > DATA_LIMIT.items ? `\nand ${drawn.length - DATA_LIMIT.items} more` : ''}${scenes.length ? `\nSaved views: ${scenes.join(', ')}` : ''}\n</things>`,
     `<picture>\n${whereAll(board, { viewport, about: there(about), selection, last: { ids: lately }, now }).join('\n')}\n</picture>`].filter(Boolean).join('\n\n');
 }
@@ -407,7 +417,7 @@ ${last ? 'This is the last try. ' : ''}When it cannot be had at all, change the 
 
 const table = (head, rows) => [head.join(' | '), ...rows.map((r) => r.join(' | '))].join('\n');
 
-export function buildMessage({ prompt, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, before = [], mend = null }) {
+export function buildMessage({ prompt, heard = null, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, before = [], mend = null }) {
   const { byId: names } = handles(board);
   const sessionsById = new Map(sessions.map((s) => [s.id, s]));
   const onBoard = (ids) => [...new Set(ids)].map((id) => board.items[id]).filter((i) => i && isDrawn(i.type));
@@ -421,7 +431,7 @@ export function buildMessage({ prompt, targets = [], selection = [], viewport = 
 
   const wish = mend ? null : wishOf(prompt); if (wish && !visuals.length) visuals.push(...insideOf(prompt, board));
 
-  const parts = [`<request>\n${String(prompt).trim()}\n</request>`]; if (wish) parts.push(howPart(wish)); if (mend) parts.push(mendPart(mend, names));
+  const parts = [`<request>\n${String(prompt).trim()}\n</request>`]; if (heard && !mend) parts.push(heardPart(heard)); if (wish) parts.push(howPart(wish)); if (mend) parts.push(mendPart(mend, names));
   const ago = (at) => (at ? `${Math.max(0, round((now - at) / 60000))} min ago` : 'not recorded');
   if (before.length && !mend) parts.push(beforePart(before, ago));
   // "The Twitch one", "what you just drew": only a change needs these to find what is meant.

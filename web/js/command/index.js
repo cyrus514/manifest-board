@@ -200,8 +200,8 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   };
   let goOn = null; // stops waiting for the person to allow something
 
-  /** Runs what was said. Resolves to { ok, say } once it is done, or once Claude has started. `keep` leaves what is being typed alone. */
-  async function run(text, { fromBar = false, keep = false } = {}) {
+  /** Runs what was said. Resolves to { ok, say } once it is done, or once Claude has started. `keep` leaves what is being typed alone. `heard`: it was spoken, and this is what else it could have been. */
+  async function run(text, { fromBar = false, keep = false, heard = null } = {}) {
     const words = String(text || '').trim();
     suggesting(false);
     if (!keep) {
@@ -209,11 +209,11 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       at = history.length; fill('');
     }
     const steps = parseAll(words, context());
-    if (steps[0].kind === 'ai') { if (fromBar) refocus(); return ask(steps[0]); }
+    if (steps[0].kind === 'ai') { if (fromBar) refocus(); return ask(steps[0], null, undefined, heard); }
     const said = []; const changes = []; const of = []; let tone = 'info'; let buttons = []; let focus = true;
     for (const part of steps) {
       let done = null;
-      if (part.kind === 'ai') { if (fromBar) refocus(); const job = await ask(part, null, { changes, said: said.filter(Boolean).map(ended).join(' ') }); return { ...job, changes: [...changes] }; }
+      if (part.kind === 'ai') { if (fromBar) refocus(); const job = await ask(part, null, { changes, said: said.filter(Boolean).map(ended).join(' ') }, heard && []); return { ...job, changes: [...changes] }; }
       try {
         if (part.kind === 'problem') { said.push(part.say); if (part.tone !== 'info') { tone = 'problem'; if (words) buttons = [['Edit', 'pencil', () => prefill(words)]]; } continue; }
         const was = boxesOf(touched(part), client.board); const count = changes.length; const view = board.viewport();
@@ -247,14 +247,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     return client.settings.usedUpUntil > Date.now() ? `Your Claude plan is used up until ${new Date(client.settings.usedUpUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
   }
   /** `first`: what was done already for the same sentence. It is said along with the rest, and one Undo takes all of it back. */
-  async function ask(part, again, first = { changes: [], said: '' }) {
+  async function ask(part, again, first = { changes: [], said: '' }, heard = null) {
     // Only not understood: then what would be, and why Claude did not work it out, in that order.
     const off = part?.otherwise && away(); if (off) { const text = `${first.said ? `${first.said} ` : ''}${ended(part.otherwise)} Claude could not be asked: ${ended(off)}`; if (!(client.settings.usedUpUntil > Date.now())) client.getReady('claude', 'offer').catch(() => {}); show(text, { tone: 'problem', buttons: [...(first.changes.length ? [UNDO(...first.changes)] : []), ['Edit', 'pencil', () => prefill(part.prompt)]] }); return { ok: false, say: text }; }
     if (client.ai && client.ai.available === false) { const text = `Drawing is off: ${ended(client.ai.reason || 'Claude Code was not found')} Commands such as "tidy up" still work.`; client.getReady('claude', 'offer').catch(() => {}); show(text, { tone: 'problem' }); return { ok: false, say: text }; }
     const { x, y, w, h, scale, clear } = board.viewport();
     // Trying again later: what was 4 then may be 3 now.
     if (again) for (const [id, n] of again.plates) { const now = client.board.items[id]?.n; if (now && now !== n) again = { ...again, prompt: again.prompt.replace(new RegExp(`(?<![\\w.])${n}(?![\\w%])`), `\u0000${now}`) }; }
-    const { plates, ...request } = again ? { ...again, prompt: again.prompt.replaceAll('\u0000', '') } : { plates: part.targets.map((id) => [id, client.board.items[id].n]).filter(([, n]) => n), prompt: part.prompt, targets: part.targets, selection: board.selection, viewport: { x, y, w, h, scale, clear }, ...(part.otherwise && { unclear: true }), ...(chosen()?.id && { model: chosen().id }) };
+    const { plates, ...request } = again ? { ...again, prompt: again.prompt.replaceAll('\u0000', ''), ...(again.heard && { heard: [] }) } : { plates: part.targets.map((id) => [id, client.board.items[id].n]).filter(([, n]) => n), prompt: part.prompt, targets: part.targets, selection: board.selection, viewport: { x, y, w, h, scale, clear }, ...(part.otherwise && { unclear: true }), ...(heard && { heard }), ...(chosen()?.id && { model: chosen().id }) };
     show('Asking Claude');
     try {
       const job = await client.draw(request);

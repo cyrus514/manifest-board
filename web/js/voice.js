@@ -13,9 +13,11 @@ export const PACE = {
   give: 9000, // after this an unfinished sentence is put aside
   ahead: 280, // so long before the end the Mac is asked for its last word, which is better than its first guess
   grace: 200, // and so long after the end it is still waited for
+  second: 1700, // or so long when the Mac listens to the sentence a second time, with more care
   hush: 300, // the room has to be quiet at least this long
   most: 2, // but a noisy room can stretch a pause only this many times
   last: 1200, // how long the last words may take after Stop
+  lastSecond: 2600, // and with a second look
   again: 700, // new words that do not follow on the old ones, after a pause this long, are the next words and not a second guess
   recent: 30000, // "no, I meant 4" is about a sentence no older than this
   regret: 12000, // and "never mind" takes back one no older than this
@@ -50,8 +52,14 @@ export const silence = (past = 0) => ({ runs: [], past });
 const whole = (r) => [r.kept, r.text].filter(Boolean).join(' ');
 const unsaid = (r) => restOf(whole(r), r.used) ?? '';
 export const sentenceOf = (ear) => ear.runs.map(unsaid).filter(Boolean).join(' ');
+/** What the sentence could have been as well, likeliest first. One run at a time is read another way: two at once would only be guessing. */
+export function othersOf(ear) {
+  const now = sentenceOf(ear); const all = [];
+  ear.runs.forEach((run, at) => { for (const text of run.others || []) { const said = ear.runs.map((r, i) => unsaid(i === at ? { ...r, text } : r)).filter(Boolean).join(' '); if (unsaid({ ...run, text }) && ![now, ...all].some((t) => sameWords(t, said))) all.push(said); } });
+  return all.slice(0, 5);
+}
 /** `gap` is how long ago the words last changed. */
-export function hear(ear, { run, text, final = false, gap = 0 }) {
+export function hear(ear, { run, text, others = [], final = false, gap = 0 }) {
   if (run <= ear.past) return ear;
   const runs = ear.runs.some((r) => r.id === run) ? ear.runs : [...ear.runs, { id: run, kept: '', text: '', used: '', closed: false, final: false }].sort((a, b) => a.id - b.id);
   const next = wordsIn(text).join(' ');
@@ -59,9 +67,9 @@ export function hear(ear, { run, text, final = false, gap = 0 }) {
     if (r.id !== run || r.final) return r;
     if (!next) return { ...r, final }; // it can end without a word more, and what it had stands
     // After a pause macOS may begin its text anew, with only the new words. What was there before is kept.
-    if (!r.closed && !final && r.text && gap > PACE.again && restOf(next, r.text) === null && restOf(r.text, next) === null) return { ...r, kept: whole(r), text: next };
+    if (!r.closed && !final && r.text && gap > PACE.again && restOf(next, r.text) === null && restOf(r.text, next) === null) return { ...r, kept: whole(r), text: next, others };
     const repeats = r.kept && restOf(next, r.kept) !== null && keys(next).length >= keys(r.kept).length;
-    return { ...r, kept: repeats ? '' : r.kept, text: next, final };
+    return { ...r, kept: repeats ? '' : r.kept, text: next, others, final };
   }) };
 }
 /** The sentence is over: these words are used, also when they come again. */
@@ -113,6 +121,33 @@ export function ending(text) {
 const NOISE = /^(?:(?:ok(?:ay)?|yeah|yes|yep|no|nope|thanks?|thank you|great|cool|nice|good|perfect|right|alright|well|so|oh|ah|wow|hmm+|u+m+|u+h+|er+m*|wait|sorry|please|and|the|a|i|you|very much|a lot|there we go|there you go|got it|i see|sure|fine|lovely|awesome|hello|hi|hey|bye)[\s,.!?]*)+$/i;
 /** Nothing the board could do anything with. */
 export const isNoise = (text) => NOISE.test(straighten(text));
+
+/* ---- Which hearing is right ---- */
+const REMOVES = /^(?:remove|delete|erase|clear|get rid of|take (?:off|away)|throw (?:out|away)|kill|close)\b/i;
+/**
+ * The Mac hands in what it heard and what it could have been as well. When the board can do nothing with the first, but knows exactly what to do with another,
+ * that one was meant. What takes something off counts only when the first one did so too, and all that fit take off the same.
+ */
+export function likeliest(text, others, read) {
+  if (!others.length || ending(text) || isNoise(text) || isOpen(text)) return text; const works = (steps) => steps.every(done) && steps.some((s) => s.kind !== 'problem');
+  if (works(read(text)) || FREE.test(text)) return text;
+  const fit = others.filter((t) => !FREE.test(t) && !ending(t) && !isNoise(t)).map((t) => ({ t, steps: read(t) })).filter(({ steps }) => works(steps)); if (!fit.length) return text;
+  if (!taken(fit[0].steps)) return fit[0].t; if (!REMOVES.test(stripLead(straighten(text)))) return fit.find(({ steps }) => !taken(steps))?.t || text;
+  const gone = ({ steps }) => JSON.stringify(steps.flatMap((s) => s.ops || [])); return fit.every((f) => gone(f) === gone(fit[0])) ? fit[0].t : text;
+}
+/** What a person put right by hand: the few words that changed, as { from, to }. Null when they said something else, or only changed their mind about a number or a colour. */
+export function lesson(was, now) {
+  const a = keys(was); const b = keys(now); let head = 0; let tail = 0;
+  while (head < Math.min(a.length, b.length) && a[head].key === b[head].key) head += 1;
+  while (tail < Math.min(a.length, b.length) - head && a.at(-1 - tail).key === b.at(-1 - tail).key) tail += 1;
+  const [from, to] = [a, b].map((all) => all.slice(head, all.length - tail).map((k) => k.key)); if (!from.length || !to.length || from.length > 4 || to.length > 4 || head + tail < Math.min(2, a.length - 1)) return null;
+  if (KINDS.some((kind) => from.length === to.length && [...from, ...to].every((w) => kind.test(w)))) return null;
+  return { from: from.join(' '), to: to.join(' ') };
+}
+/** The sentence with what was learned put in, or null when there is nothing to put in. */
+export function relearned(text, lessons) {
+  let words = ` ${keys(text).map((k) => k.key).join(' ')} `; const was = words; for (const { from, to } of lessons) words = words.replaceAll(` ${from} `, ` ${to} `); return words === was ? null : words.trim();
+}
 
 /* ---- Corrections ---- */
 const SORRY = [[/^(?:(?:oh|ah|uh+|um+|er+|okay|ok|well|so)(?=[\s,.]|$)[\s,.]*)+/i, ''], [/^(?:(?:oops|whoops|wait|hang on|hold on|sorry|actually)(?=[\s,.]|$)[\s,.]*)+/i, 'sorry'], [/^(?:(?:no|nope|wrong(?: one)?|not that(?: one)?|that(?:'s| is|'s| was) (?:wrong|not (?:right|it|what i (?:said|meant))))(?=[\s,.]|$)[\s,.]*)+/i, 'no'], [/^(?:i (?:meant?|said)(?: to say)?|make that|(?:it |that )?(?:should|was supposed to) (?:be|say|have been)|(?:or )?rather|it's)(?=[\s,.]|$)[\s,.]*/i, 'meant']];
@@ -169,40 +204,41 @@ export const needsDrawing = (text) => /\b(?:it|this|that|its|the (?:new|last|lat
 /* ---- Words worth knowing beforehand ---- */
 const USED = ['Claude', 'Twitch', 'undo that', 'redo', 'tidy up', 'zoom in', 'zoom out', 'show everything', 'clear everything', 'connect', 'sticky note', 'subagents', 'never mind', 'stop listening', 'I meant'];
 /** Names on the board and in the apps it reads, so that they are heard right. When the sound goes to Apple, the names stay here. */
-export function vocabulary({ board, sessions = [], sources = [], away = false }) {
+export function vocabulary({ board, sessions = [], sources = [], learned = [], away = false }) {
   if (away) return USED;
   const short = (text) => wordsIn(String(text || '').replace(/[^\p{L}\p{N}' -]+/gu, ' ')).slice(0, 5).join(' '); const byId = new Map(sessions.map((s) => [s.id, s]));
   const names = numbered(board).reverse().flatMap((i) => (i.type === 'session' ? [byId.get(i.sessionId)?.title, byId.get(i.sessionId)?.project] : [i.title || i.text]));
-  return [...new Set([...USED, ...scenesOf(board).map((s) => s.title), ...sources.map((s) => s.name), ...names].map(short).filter((t) => t.length > 2))].slice(0, 100);
+  return [...new Set([...USED, ...learned.map((l) => l.to), ...scenesOf(board).map((s) => s.title), ...sources.map((s) => s.name), ...names].map(short).filter((t) => t.length > 2))].slice(0, 100);
 }
 
 /* ---- Sentences ---- */
 /**
  * Cuts what the Mac hears into sentences. `lead` is what already stands in the bar, "Change 3:". The clock comes from outside, so a test can play a
  * conversation. `look(at)` returns what to do now: { cut: run } asks the Mac for its last word, { over: text } is a sentence to carry out, { aside: text }
- * one that never got finished, { waits: true } one that clearly goes on.
+ * one that never got finished, { waits: true } one that clearly goes on. `others` is what an { over } could have been as well.
  */
-export function createSentences({ read, lead = () => '' }) {
-  let ear = silence(); let newest = 0; let said = ''; let wait = 0; let cut = 0; let changedAt = 0; let loudAt = 0; let room = { floor: 0.2 };
-  const full = () => alike([lead(), said].filter(Boolean).join(' '), read); const open = () => isOpen(full()) && !read(full()).every(done);
+export function createSentences({ read, lead = () => '', twice = () => false }) {
+  let ear = silence(); let newest = 0; let said = ''; let others = []; let wait = 0; let cut = 0; let changedAt = 0; let loudAt = 0; let room = { floor: 0.2 };
+  const with_ = (words) => alike([lead(), words].filter(Boolean).join(' '), read); const full = () => with_(said); const open = () => isOpen(full()) && !read(full()).every(done);
   return {
-    get said() { return said; }, get full() { return full(); }, get open() { return Boolean(said) && open(); }, get newest() { return newest; },
-    begin(at) { ear = silence(newest); said = ''; cut = 0; changedAt = loudAt = at; room = { floor: 0.2 }; },
-    heard({ run, text, final }, at) {
-      const old = said; const size = wordsIn(old).length; newest = Math.max(newest, run); ear = hear(ear, { run, text, final, gap: at - changedAt }); said = sentenceOf(ear);
-      if (final && run === cut) cut = -1; if (!said || sameWords(said, old)) return;
-      wait = pauseFor(full(), read); if (!final || wordsIn(said).length > size) { changedAt = at; if (cut !== -1 || !final) cut = 0; } // a better look at the same words is no new word
+    get said() { return said; }, get full() { return full(); }, get open() { return Boolean(said) && open(); }, get newest() { return newest; }, get others() { return others.map(with_); },
+    begin(at) { ear = silence(newest); said = ''; others = []; cut = 0; changedAt = loudAt = at; room = { floor: 0.2 }; },
+    heard({ run, text, others: more, final }, at) {
+      const old = said; const size = wordsIn(old).length; newest = Math.max(newest, run); ear = hear(ear, { run, text, others: more, final, gap: at - changedAt }); said = sentenceOf(ear); others = othersOf(ear);
+      const answer = final && run === cut; if (answer) cut = -1; if (!said || sameWords(said, old)) return;
+      wait = pauseFor(likeliest(full(), others.map(with_), read), read); if (answer && twice()) return; // the pause was over when it was asked for
+      if (!final || wordsIn(said).length > size) { changedAt = at; if (cut !== -1 || !final) cut = 0; } // a better look at the same words is no new word
     },
     /** Returns how loud it is above the hum, 0 to 1. */
     level(level, at) { room = listenTo(room, level); if (room.loud) loudAt = at; return Math.max(0, Math.min(1, (level - room.floor) * 2)); },
     look(at) {
       if (!said) return null; const still = at - changedAt; const quiet = at - loudAt; const text = full();
       if (!cut && !isOpen(text) && isOver({ wait, still: still + PACE.ahead, quiet })) { cut = newest; return { cut }; }
-      if (!isOver({ wait, still, quiet }) || (cut > 0 && still < wait + PACE.grace)) return null;
-      return open() ? (still > PACE.give ? { aside: text } : { waits: true }) : { over: text };
+      if (!isOver({ wait, still, quiet }) || (cut > 0 && still < wait + (twice() ? PACE.second : PACE.grace))) return null;
+      return open() ? (still > PACE.give ? { aside: text } : { waits: true }) : { over: text, ...(others.length && { others: others.map(with_) }) };
     },
     /** These words are used now. Says whether the Mac still has to be told to start anew. */
-    take() { const ask = !cut; ear = close(ear); said = ''; cut = 0; return ask; },
+    take() { const ask = !cut; ear = close(ear); said = ''; others = []; cut = 0; return ask; },
   };
 }
 
@@ -246,10 +282,13 @@ export function createVoice({ root, client, board, command, onListen }) {
   let typing = false; // what is heard meanwhile does not count
   let mode = 'off'; // 'asking' and 'starting' before the microphone is on, 'on', 'ending' while the last words come in
   let held = false; let away = false; let moving = false; let about = ''; let hushed = false;
-  let heard = null; // the last sentence: { text, done, of }
+  let heard = null; // the last sentence: { text, done, of, others }
+  let second = false; // the Mac listens to every sentence twice
+  let fixing = ''; // what was heard, while the person puts it right in the bar
+  let learned = []; try { const all = JSON.parse(localStorage.getItem('manifest.learned')); if (Array.isArray(all)) learned = all.filter((l) => typeof l?.from === 'string' && typeof l?.to === 'string').slice(-60); } catch { /* nothing learned yet */ }
   let before = null; // what it did: { text, at, changes, job, mark }
   const line = []; let pumping = false; let busy = false; let wake = null; const timers = {};
-  const read = command.read; const now = () => performance.now(); const talking = createSentences({ read, lead: () => input.value.trim() });
+  const read = command.read; const now = () => performance.now(); const talking = createSentences({ read, lead: () => input.value.trim(), twice: () => second });
   const drawing = (id) => client.jobs.some((j) => j.id === id && (j.state === 'thinking' || j.state === 'drawing'));
 
   function draw({ more = false } = {}) {
@@ -266,11 +305,15 @@ export function createVoice({ root, client, board, command, onListen }) {
     next.hidden = !line.length; if (line.length) nextWords.textContent = `${busy ? 'Next' : 'After this drawing'}: ${line.map(QUOTE).join(', then ')}`;
   }
 
+  const known = () => vocabulary({ board: client.board, sessions: client.sessions, sources: client.sources.list, learned, away });
+  /** All that a sentence could have been, with what this person taught it in front. */
+  const readings = (text, others = []) => [...new Set([text, ...others].map((t) => relearned(t, learned)).filter(Boolean).concat(others))].filter((t) => t !== text).slice(0, 5);
+
   /* ---- On and off ---- */
   function start(hold = false) {
     if (mode !== 'off') return;
-    mode = 'starting'; held = hold; typing = false; talking.begin(now()); hushed = Boolean(onListen?.(true)); if (document.activeElement === input) input.blur();
-    send({ do: 'start', away, words: vocabulary({ board: client.board, sessions: client.sessions, sources: client.sources.list, away }) });
+    mode = 'starting'; held = hold; typing = false; fixing = ''; talking.begin(now()); hushed = Boolean(onListen?.(true)); if (document.activeElement === input) input.blur();
+    send({ do: 'start', away, words: known() });
     patience(); draw();
   }
   function patience() { clearTimeout(timers.late); timers.late = setTimeout(() => { if (mode === 'starting') { send({ do: 'stop' }); trouble({ why: 'answer' }); } }, 6000); }
@@ -288,9 +331,9 @@ export function createVoice({ root, client, board, command, onListen }) {
   }
   /** Stop: what was said until now still counts. The last words take a moment. */
   function finish() {
-    if (mode === 'on') { mode = 'ending'; clearInterval(timers.look); send({ do: 'stop' }); timers.last = setTimeout(settle, PACE.last); draw(); } else if (mode !== 'ending' && mode !== 'off') { send({ do: 'stop' }); off(); draw(); }
+    if (mode === 'on') { mode = 'ending'; clearInterval(timers.look); send({ do: 'stop' }); timers.last = setTimeout(settle, second ? PACE.lastSecond : PACE.last); draw(); } else if (mode !== 'ending' && mode !== 'off') { send({ do: 'stop' }); off(); draw(); }
   }
-  function settle() { const { said, full: text, open } = talking; off(); if (!said) { draw(); return; } if (open) aside(text, UNFINISHED); else over(text); }
+  function settle() { const { said, full: text, others, open } = talking; off(); if (!said) { draw(); return; } if (open) aside(text, UNFINISHED); else over(text, others); }
   /** Heard, but not carried out. It stays in the bar. */
   function aside(text, why) { talking.take(); command.clear(); heard = { text, done: false }; if (why) command.show(why); draw(); }
   function trouble({ why, detail }) {
@@ -303,9 +346,9 @@ export function createVoice({ root, client, board, command, onListen }) {
   /* ---- What the Mac says ---- */
   const TOLD = {
     asking({ what }) { if (mode === 'off') return; mode = 'asking'; clearTimeout(timers.late); about = what === 'speech' ? 'speech recognition' : 'the microphone'; command.show('macOS asks two things: speech recognition and the microphone. Allow both. The board turns your voice into words on this Mac and does not send it away.'); draw(); },
-    listening({ away: sent, language }) {
+    listening({ away: sent, language, second: twice }) {
       if (mode === 'off') { send({ do: 'stop' }); return; } // it came too late, and nothing here shows that it is on
-      if (mode === 'ending') return; const first = mode !== 'on'; away = Boolean(sent); if (first) begin(Boolean(language) && !/^en\b/i.test(language)); moving = false;
+      if (mode === 'ending') return; const first = mode !== 'on'; away = Boolean(sent); second = Boolean(twice); if (first) begin(Boolean(language) && !/^en\b/i.test(language)); moving = false;
       if (first && held && !press) { finish(); command.show('Hold the key until the bar says “Listening”, then talk.'); }
       draw();
     },
@@ -323,6 +366,7 @@ export function createVoice({ root, client, board, command, onListen }) {
     },
     problem(message) { if (mode !== 'off') trouble(message); },
   };
+  TOLD.fetching = ({ done: share }) => { if (mode !== 'off') command.show(share < 1 ? `Getting Apple’s better listening for this Mac, ${Math.round(share * 100)}%. You can talk already.` : 'The better listening is here, from the next time you press Talk.'); };
   // Called by the Mac app in the board's own page. Drawings live in frames without an origin, so they can neither call nor read this.
   window.manifestVoice = (message) => { TOLD[message?.type]?.(message); };
 
@@ -330,9 +374,10 @@ export function createVoice({ root, client, board, command, onListen }) {
   function look() {
     if (typing && !input.value) draw(); // a typed command has just run
     if (held) return; const what = talking.look(now()); if (!what) return;
-    if ('cut' in what) send({ do: 'cut', run: what.cut }); else if (what.over) over(what.over); else if (what.aside) aside(what.aside, UNFINISHED); else draw({ more: true });
+    if ('cut' in what) send({ do: 'cut', run: what.cut }); else if (what.over) over(what.over, what.others); else if (what.aside) aside(what.aside, UNFINISHED); else draw({ more: true });
   }
-  function over(text) {
+  function over(first, others = []) {
+    const all = readings(first, others); const text = likeliest(first, all, read); const rest = all.map((t) => (t === text ? first : t));
     if (talking.take() && mode !== 'off') send({ do: 'cut', run: talking.newest }); command.clear();
     const end = ending(text);
     if (end?.what === 'off') { if (mode !== 'off') { send({ do: 'stop' }); off(); } if (end.before) turn(end.before); else command.show('Stopped listening'); draw(); return; }
@@ -340,17 +385,18 @@ export function createVoice({ root, client, board, command, onListen }) {
     const steps = read(text); const drawn = before?.job && drawing(before.job);
     if (steps.length === 1 && (steps[0].action === 'stop' || (drawn && steps[0].action === 'undo'))) { halt(text); return; }
     if (isNoise(text)) { if (/^no\b/i.test(text) && before && Date.now() - before.at < PACE.regret && before.changes.length) command.show('Say “undo” to take that back, or “no, I meant” and then what you meant.', { buttons: [undoOf(before.changes)] }); draw(); return; }
-    turn(text);
+    turn(text, rest);
   }
 
   /* ---- One after the other ---- */
-  function turn(text) { heard = { text, done: false }; line.push(text); pump(); draw(); }
+  const hearings = new Map(); // a sentence in the line, and what it could have been as well
+  function turn(text, others = []) { heard = { text, done: false, others }; hearings.set(text, others); line.push(text); pump(); draw(); }
   async function pump() {
     if (pumping) return; pumping = true;
     while (line.length) {
       if (before?.job && drawing(before.job) && needsDrawing(line[0]) && !board.selection.length && !correctionIn(line[0])) { draw(); await new Promise((ok) => { wake = ok; }); continue; }
       busy = true; const text = line.shift(); draw();
-      try { await act(text); } catch (error) { console.error(error); command.show(`That did not work: ${error.message}`, { tone: 'problem' }); } finally { busy = false; }
+      try { await act(text); } catch (error) { console.error(error); command.show(`That did not work: ${error.message}`, { tone: 'problem' }); } finally { busy = false; hearings.delete(text); }
     }
     pumping = false; draw();
   }
@@ -362,7 +408,7 @@ export function createVoice({ root, client, board, command, onListen }) {
   const lately = () => (before && Date.now() - before.at < PACE.recent && client.last === before.mark ? before : null);
 
   /** What is being typed meanwhile stays. */
-  const run = (text) => command.run(text, { keep: Boolean(input.value) });
+  const run = (text, heard = []) => command.run(text, { keep: Boolean(input.value), heard });
   async function act(raw) {
     const text = meant(raw, read); const prev = lately(); const going = Boolean(prev?.job && drawing(prev.job)); const steps = read(text); const works = steps.every(done);
     const both = prev && continued(prev.text, text, read, going && Date.now() - prev.at < PACE.recent); if (both) { await instead(prev, both, going); return; }
@@ -383,9 +429,9 @@ export function createVoice({ root, client, board, command, onListen }) {
       }
     }
     if (!works && steps.some((s) => s.kind === 'ai') && wordsIn(stripTail(stripLead(text))).length < 2) { heard = { text: raw, done: false }; command.show(`Heard only ${QUOTE(raw)}. Say what the board should do with it.`); return; }
-    note(text, await run(text));
+    note(text, await run(text, hearings.get(raw)), hearings.get(raw));
   }
-  function note(text, { ok = true, changes = [], job = null } = {}) { before = { text, at: Date.now(), changes, job, mark: client.last }; heard = { text, done: ok, of: before }; }
+  function note(text, { ok = true, changes = [], job = null } = {}, others = []) { before = { text, at: Date.now(), changes, job, mark: client.last }; heard = { text, done: ok, of: before, others }; }
   /** What was carried out was not what they meant: takes it back and does the right thing. */
   async function instead(prev, text, going) {
     if (going) { await client.cancel(prev.job); await new Promise((ok) => setTimeout(ok, 200)); note(text, await run(text)); return; } // the bar first says that it stopped
@@ -407,18 +453,24 @@ export function createVoice({ root, client, board, command, onListen }) {
 
   /** One press to put a wrong word right: what the sentence did is taken back, and the words are in the bar to change. */
   async function correct() {
-    if (!heard) return; const { text, of } = heard; heard = null; if (mode !== 'off') { send({ do: 'stop' }); off(); } line.length = 0; call();
+    if (!heard) return; const { text, of, others = [] } = heard; heard = null; if (mode !== 'off') { send({ do: 'stop' }); off(); } line.length = 0; call();
     const going = of?.job && drawing(of.job); const changes = of?.job ? jobChange(of.job) : of?.changes || []; const latest = of && of === before && client.last === of.mark; before = null; draw();
     if (going) { await client.cancel(of.job); await new Promise((ok) => setTimeout(ok, 200)); } else if (latest && changes.length) await command.takeBack(changes);
-    command.show(`${going ? 'Stopped the drawing. ' : latest && changes.length ? 'Took that back. ' : ''}Change the words, then press Do it`); command.prefill(text); draw();
+    command.show(`${going ? 'Stopped the drawing. ' : latest && changes.length ? 'Took that back. ' : ''}Change the words, then press Do it. The board remembers what you put right.`, { buttons: others.slice(0, 3).map((t) => [t, 'mic', () => { teach(text, t); fixing = ''; command.run(t); }]) }); command.prefill(text); fixing = text; draw();
   }
+  /** What was put right by hand helps the next time these words are heard. Only the few words that changed are kept, on this Mac. */
+  function teach(was, now) {
+    const one = lesson(was, now); if (!one) return; learned = [...learned.filter((l) => l.from !== one.from), one].slice(-60);
+    try { localStorage.setItem('manifest.learned', JSON.stringify(learned)); } catch { /* it lasts until the page is closed */ }
+  }
+  const taught = (event) => { if (!fixing || (event.type === 'keydown' && (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.target !== input))) return; if (input.value.trim()) teach(fixing, input.value); fixing = ''; };
 
   /* ---- Buttons and the key ---- */
   talk.addEventListener('click', () => { if (mode === 'off') start(); else finish(); });
   fix.addEventListener('click', correct); skip.addEventListener('click', drop);
   // "Do it" and Return end the sentence at once.
-  const hurry = (event) => { if (!talking.said || (event.type === 'keydown' && (event.key !== 'Enter' || event.isComposing || event.target !== input))) return; event.preventDefault(); event.stopPropagation(); if (mode === 'ending') settle(); else over(talking.full); };
-  dock.addEventListener('submit', hurry, true); dock.addEventListener('keydown', hurry, true);
+  const hurry = (event) => { if (!talking.said || (event.type === 'keydown' && (event.key !== 'Enter' || event.isComposing || event.target !== input))) return; event.preventDefault(); event.stopPropagation(); if (mode === 'ending') settle(); else over(talking.full, talking.others); };
+  dock.addEventListener('submit', hurry, true); dock.addEventListener('keydown', hurry, true); dock.addEventListener('submit', taught, true); dock.addEventListener('keydown', taught, true);
   input.addEventListener('focus', () => { if (mode === 'off') heard = null; draw(); }); input.addEventListener('blur', draw); input.addEventListener('input', () => { heard = null; if (mode !== 'off') typing = Boolean(input.value); draw(); });
 
   // The right Option key types nothing by itself, so it also works in the middle of a text. Hold it to talk, tap it to keep listening. With any other key it is that shortcut.
@@ -441,7 +493,7 @@ export function createVoice({ root, client, board, command, onListen }) {
   // While a video fills the screen nobody can see that the board listens.
   for (const event of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(event, () => { if (mode !== 'off' && (document.fullscreenElement || document.webkitFullscreenElement)) { send({ do: 'stop' }); TOLD.stopped({ why: 'video' }); } });
 
-  let naming = null; const learn = () => { if (mode !== 'on') return; clearTimeout(naming); naming = setTimeout(() => send({ do: 'words', words: vocabulary({ board: client.board, sessions: client.sessions, sources: client.sources.list, away }) }), 800); };
+  let naming = null; const learn = () => { if (mode !== 'on') return; clearTimeout(naming); naming = setTimeout(() => send({ do: 'words', words: known() }), 800); };
   client.on('board', learn); client.on('sources', learn); client.on('board', () => { if (mode !== 'off') draw(); });
   draw();
   return { start, stop: finish, get on() { return mode !== 'off'; } };

@@ -948,9 +948,9 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h, ...(box.scale > 0 && { scale: box.scale }), ...(['x', 'y', 'w', 'h'].every((key) => Number.isFinite(box.clear?.[key])) && { clear: { x: box.clear.x, y: box.clear.y, w: box.clear.w, h: box.clear.h } }) } : null,
       model: MODELS.some((m) => m.id === request.model) ? request.model : DEFAULT_MODEL,
       numbers: Object.fromEntries(Object.values(store.board.items).filter((i) => i.n).map((i) => [i.id, i.n])),
-      made: new Map(), mends: 0, line: '', notes: [], deeds: [],
+      heard: Array.isArray(request.heard) ? request.heard.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 400)).slice(0, 5) : null, made: new Map(), mends: 0, line: '', notes: [], deeds: [],
     };
-    const last = talk.at(-1); job.short = aboutBoard(job.prompt, { board: store.board, targets: job.targets, unclear: request.unclear === true, quickly: Boolean(last && (!last.job || (over(last.job) && !last.job.made.size))) });
+    const last = talk.at(-1); job.short = aboutBoard(job.prompt, { board: store.board, targets: job.targets, unclear: request.unclear === true, heard: job.heard || [], quickly: Boolean(last && (!last.job || (over(last.job) && !last.job.made.size))) });
     jobs.set(job.id, job);
     if (!job.prompt) end(job, 'failed', { error: 'Say what to draw.' });
     else if (!findClaude()) { needs('claude'); end(job, 'failed', { error: info().reason }); }
@@ -1121,7 +1121,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         }
         tell(job);
       });
-      const common = { prompt: job.prompt, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said };
+      const common = { prompt: job.prompt, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said };
       const message = quick ? buildAct(common) : buildMessage({ ...common, stats: sessions.stats(), apps: apps(), readVisual: visuals.read, ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
       const onText = (text) => { job.written += text.length; parser.push(text); if (!wider) tell(job); };
       if (!quick) model = job.model; const first = hire(job);

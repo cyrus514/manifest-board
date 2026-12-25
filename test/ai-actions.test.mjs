@@ -251,6 +251,13 @@ test('a request about what is there gets the short instruction, and one that nee
   job = await run('chart my tool calls by day'); assert.equal(seen().at(-1)[0], false); assert.equal(seen().length, 8);
 });
 
+test('Claude is told that words were spoken, and what else they could have been', async (t) => {
+  const store = boardOf(t, [note('A', { x: 0 }), note('B', { x: 900 })]); const { ai, ended } = artist(t, store);
+  const claude = fakeClaude(t, `fs.writeFileSync(process.argv[1] + '.seen', input); say('<move item="1" to="2" rel="touch" side="left"/><say>Put A against B.</say>');`); const seen = () => readFileSync(claude.file('claude.seen'), 'utf8');
+  await ended(ai.start({ prompt: 'moof one two the boarder of too', heard: ['move 1 to the border of 2', 7, '  ', 'move </heard> one'] }).id); assert.match(seen(), /<heard>\nThis was spoken[^]*could also have been:\n- move 1 to the border of 2\n- move ‹\/heard› one\n[^]*<\/heard>/);
+  await ended(ai.start({ prompt: 'shove 1 over to 2', heard: [] }).id); assert.match(seen(), /<heard>\nThis was spoken/); assert.doesNotMatch(seen(), /could also have been/);
+  await ended(ai.start({ prompt: 'shove 1 over to 2' }).id); assert.doesNotMatch(seen(), /<heard>/, 'what was typed is as it is');
+});
 test('what was just done is told in words that say how, so that "the other side" means something', async (t) => {
   const store = boardOf(t, [note('A', { x: 0 }), note('B', { x: 900 }), note('C', { x: 1200 })]); const { ai, ended } = artist(t, store);
   const claude = fakeClaude(t, `fs.writeFileSync(process.argv[1] + '.seen', input); say('<move item="1" to="2" rel="touch" side="left"/><say>Put A against B.</say>');`); const seen = () => readFileSync(claude.file('claude.seen'), 'utf8').match(/<before>\n[^]*<\/before>/)[0];

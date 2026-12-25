@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
 import { parseAll } from '../web/js/command/parse.js';
-import { PACE, alike, close, continued, corrected, correctionIn, createSentences, ending, hear, isNoise, isOpen, isOver, isRequest, meant, needsDrawing, pauseFor, restOf, sentenceOf, silence, vocabulary } from '../web/js/voice.js';
+import { PACE, alike, close, continued, corrected, correctionIn, createSentences, ending, hear, isNoise, isOpen, isOver, isRequest, lesson, likeliest, meant, needsDrawing, othersOf, pauseFor, relearned, restOf, sentenceOf, silence, vocabulary } from '../web/js/voice.js';
 
 /** 1 drawing, 2 drawing, 3 note, 4 box, 5 circle, 6 table. */
 function board() {
@@ -127,6 +127,39 @@ test('while somebody is still talking the sentence is not over, although no new 
   assert.deepEqual(out.map(([t]) => t), ['zoom out and tidy up']);
 });
 test('"Change 3:" in the bar is the beginning of what is said', () => assert.deepEqual(converse([[200, 'make it blue']], { lead: 'Change 3:' }).map(([t]) => t), ['Change 3: make it blue']));
+
+/* ---- What it could have been as well ---- */
+test('other hearings are kept with their run, whole and without what was used', () => {
+  assert.deepEqual(othersOf(play({ run: 1, text: 'connect tree to fire', others: ['connect 3 to 5', 'Connect tree to fire.', 'connect the tree to fire'] })), ['connect 3 to 5', 'connect the tree to fire'], 'the same words again are not another hearing');
+  assert.deepEqual(othersOf(play({ run: 1, text: 'connect tree' }, { run: 2, text: 'to 5' }, { run: 1, text: 'connect tree', others: ['connect 3'], final: true })), ['connect 3 to 5'], 'with the rest of the sentence behind it');
+  assert.deepEqual(othersOf(play({ run: 1, text: 'zoom out' }, 'close', { run: 1, text: 'zoom out', others: ['zoom about'], final: true })), [], 'nothing of a sentence that is over');
+});
+test('the hearing that makes sense here is taken', () => {
+  const pick = (text, ...others) => likeliest(text, others, read);
+  assert.equal(pick('connect the tree wo fire', 'connect the tree to a fire', 'connect 3 to 5', 'connect 3 to 9'), 'connect 3 to 5');
+  assert.equal(pick('connect 3 to 5', 'connect 3 to 9'), 'connect 3 to 5', 'what is clear stays');
+  assert.equal(pick('add a note saying zoom oud', 'zoom out'), 'add a note saying zoom oud', 'the words of a note are theirs');
+  assert.equal(pick('draw the life of a star', 'draw the life of a stair'), 'draw the life of a star', 'nothing fits, so the first one goes to Claude');
+  assert.equal(pick('stop listening', 'zoom out'), 'stop listening');
+  assert.equal(pick('connect 3 to', 'zoom out'), 'connect 3 to', 'it is not over yet');
+});
+test('nothing is taken off because of a second hearing alone', () => {
+  const pick = (text, ...others) => likeliest(text, others, read);
+  assert.equal(pick('the moo free now', 'remove 3'), 'the moo free now'); assert.equal(pick('the moo free now', 'remove 3', 'zoom out'), 'zoom out');
+  assert.equal(pick('remove the tee', 'remove 3'), 'remove 3', 'they did want something gone, and only one thing fits'); assert.equal(pick('remove the tee', 'remove 3', 'remove 5'), 'remove the tee', 'two different things fit');
+});
+test('with a second look the sentence waits for it, and is over at once when it is there', () => {
+  const talk = () => { const t = createSentences({ read, twice: () => true }); t.begin(0); t.heard({ run: 1, text: 'connect tree to fire' }, 100); let at = 100; while (!t.look(at)?.cut) at += 50; return { t, at }; };
+  const one = talk(); assert.equal(one.t.look(one.at + 1000), null, 'still waiting'); one.t.heard({ run: 1, text: 'Connect three to five please', final: true, others: ['connect 3 to 9'] }, one.at + 1000);
+  assert.deepEqual(one.t.look(one.at + 1050), { over: 'Connect three to five please', others: ['connect 3 to 9'] }, 'a longer hearing starts no new pause');
+  const two = talk(); let late = two.at; while (!two.t.look(late)?.over && late < 9000) late += 50; assert.ok(late - two.at > 1000 && late - two.at < 2400, `${late - two.at} ms, and then without it`);
+});
+test('what a person puts right by hand is learned, and only that', () => {
+  assert.deepEqual(lesson('move the budge it note next to 7', 'move the budget note next to 7'), { from: 'budge it', to: 'budget' }); assert.deepEqual(lesson('Moof eight to the left', 'move eight to the left'), { from: 'moof', to: 'move' });
+  for (const [was, now] of [['connect 3 to 5', 'connect 3 to 7'], ['make 4 red', 'make 4 blue'], ['zoom out', 'draw a chart of my week'], ['zoom out', 'zoom out'], ['zoom out', 'zoom out and tidy up']]) assert.equal(lesson(was, now), null, `${was} / ${now}`);
+  const all = [{ from: 'budge it', to: 'budget' }]; assert.equal(relearned('Put the budge it note next to seven', all), 'put the budget note next to 7'); assert.equal(relearned('budge items', all), null, 'whole words only');
+  assert.ok(vocabulary({ board: { items: {}, order: [] }, learned: all }).includes('budget'));
+});
 
 /* ---- The Mac side, which cannot run here ---- */
 const swift = (name) => readFileSync(new URL(`../app/${name}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
