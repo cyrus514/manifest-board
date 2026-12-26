@@ -1,7 +1,8 @@
 // Apps: a website that runs in a card. The page itself is a web view of the Mac app (app/Apps.swift) lying over the card, because most sites let nobody
 // put them into a page. This file tells it where every card lies, how large it is and what covers it. In an ordinary browser a card has only the way there.
 // A card can also hold a window of another app of this Mac (app/Windows.swift): the real one, moved so that it lies over the card. Such a window cannot be
-// cut, so it gets the largest part of the card that nothing covers, and goes behind the board while there is too little of it.
+// cut, so it gets the largest part of the card that nothing covers, and goes behind the board while there is too little of it. Then, and while the board
+// zooms, the card shows a picture of it, once the person allowed that. A window the person drags by itself takes its card along.
 import { icon } from '../shared/icons.js';
 import { hostOf } from '../shared/sites.js';
 import { make } from './items.js';
@@ -12,6 +13,8 @@ const MOST = 8; // that run at the same time. The one not looked at for longest 
 const LEAST = { scale: 0.3, w: 200, h: 120 }; // smaller than this on the screen, a picture of the page does
 const HELD = { scale: 0.45, w: 320, h: 240, part: 0.45 }; // smaller than this no app's window is of use, nor when more of the card is covered
 const EVERY_MS = 120; const SHOT_MS = 6000; const STILL_MS = 180;
+const LOOK_MS = 1500; // a window that is only a picture now is looked at again this often
+const FRESH_MS = 4000; // a picture this young may stand in for the window while its card is moved
 const OVER = '.glass, .offline, .board-bar'; // what floats over the board
 const boards = new Set();
 /** While the board listens nothing else may be heard. */
@@ -39,10 +42,14 @@ export function freeOf(page, covers, view) {
   return free.w >= HELD.w && free.h >= HELD.h && free.w * free.h >= page.w * page.h * HELD.part ? { x: Math.round(free.x), y: Math.round(free.y), w: Math.round(free.w), h: Math.round(free.h) } : null;
 }
 
+/** Where a window goes while its card or the board moves: the same part of the card as before and the same size, so that the other app only has to move it. */
+export function carried(box, last, z) { return last && last.z === z ? { x: Math.round(box.x + last.dx), y: Math.round(box.y + last.dy), w: last.w, h: last.h } : null; }
+
 export function createApps(ctx) {
   const views = new Map(); const { client } = ctx; const mac = window.webkit?.messageHandlers?.apps; const awake = new Map(); // id -> when it was last seen
   const held = new Set(); // cards whose window was asked for since the page was loaded. Nothing is started or moved by itself
-  let using = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0;
+  let pictures = null; // 'on', 'ask' or 'no': whether the Mac lets the board have pictures of these windows
+  let camAt = ''; let movedAt = 0; let using = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0;
   const saved = (id) => ctx.items.saved(id); const send = (message) => { try { mac?.postMessage(message); } catch { /* the window is closing */ } };
   boards.add((on) => send({ do: 'quiet', on }));
 
@@ -60,7 +67,9 @@ export function createApps(ctx) {
     view.use.addEventListener('click', () => use(view.id, using !== view.id)); view.out.addEventListener('click', (event) => { if (through(view)) event.preventDefault(); });
     // One press on the page starts using it. A drag that ends there moved the card, and is none.
     let from = null; view.shield.addEventListener('pointerdown', (event) => { from = [event.clientX, event.clientY]; });
-    view.shield.addEventListener('click', (event) => { const held = from && Math.hypot(event.clientX - from[0], event.clientY - from[1]) < 4; from = null; if (held && ctx.tool === 'select' && !event.shiftKey && !event.altKey) use(view.id); });
+    view.shield.addEventListener('click', (event) => { const press = from && Math.hypot(event.clientX - from[0], event.clientY - from[1]) < 4; from = null; if (!press || ctx.tool !== 'select' || event.shiftKey || event.altKey) return;
+      if (held.has(view.id) && (!view.lies || view.state === 'small')) ctx.show?.([view.id]); use(view.id); }); // a picture of a window is no window: the board goes there first
+    view.show = labelled('btn', 'eye', 'Show a picture of it'); view.show.hidden = true; view.doors.prepend(view.show); view.show.addEventListener('click', () => send({ do: 'pictures', id: view.id }));
     view.door = labelled('btn btn--primary', 'app-window', 'Bring it here'); view.doors.prepend(view.door); view.door.addEventListener('click', () => { const how = DOORS[view.state]; if (how?.send) { hold(view.id); send({ do: how.send, id: view.id }); } else use(view.id); }); view.globe = globe;
     views.set(view.id, view); if (mac && !beat) beat = setInterval(tick, EVERY_MS); lay();
   }
@@ -76,13 +85,18 @@ export function createApps(ctx) {
   function faceOfWindow(view, it) {
     const app = it.app.mac; const name = `${it.n || ''} ${it.title || app}`.trim(); const how = DOORS[held.has(view.id) ? view.state || 'opening' : 'away']; if (!view.editing) say(view.words, it.title || app); say(view.by, it.app.url ? `${hostOf(it.app.url)}, in ${app}` : app === it.title ? 'On your Mac' : app);
     for (const el of [view.back, view.again, view.out, view.retry, view.away]) show(el, false); show(view.use, Boolean(mac) && held.has(view.id) && view.state === 'there'); say(view.use.lastChild, 'Use'); view.use.setAttribute('aria-label', `Use ${name}`);
-    say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why, it.app.url && app) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, true); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how === DOORS.away && it.app.url ? 'Open it here' : how.door);
+    const seen = ['there', 'small', 'full'].includes(view.state) && held.has(view.id); const shot = seen && view.state !== 'full' && Boolean(view.shotAt); show(view.picture, shot); show(view.show, seen && !shot && pictures === 'ask');
+    say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why, it.app.url && app) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, !shot); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how === DOORS.away && it.app.url ? 'Open it here' : how.door);
     view.el.classList.toggle('is-using', false); view.el.classList.toggle('is-window', true);
   }
   /** Asks for the window of a card. The rest goes by where the card lies. */
   function hold(id) { if (held.has(id)) return; const view = views.get(id); if (!view) return; held.add(id); view.state = 'opening'; view.why = ''; face(view); lay(); }
   function paint(view, it) {
-    if (it.app.mac) { awake.delete(view.id); faceOfWindow(view, it); lay(); return; }
+    if (it.app.mac) {
+      const what = `${it.app.mac} ${it.app.url || ''}`; if (view.what !== what) { if (view.what) { held.delete(view.id); view.state = ''; view.lies = null; } view.what = what; view.shotAt = 0; view.picture.removeAttribute('src'); } // "no, the app": another window belongs here now
+      awake.delete(view.id); faceOfWindow(view, it); lay(); return;
+    }
+    view.what = '';
     held.delete(view.id); view.el.classList.remove('is-window'); show(view.door, false);
     if (view.url !== it.app.url) { view.url = it.app.url; view.page = {}; view.failed = null; view.picture.hidden = true; view.picture.removeAttribute('src'); view.out.href = it.app.url; view.away.href = it.app.url; }
     face(view, it); lay();
@@ -110,7 +124,9 @@ export function createApps(ctx) {
     // While the board zooms the pages are pictures: a page takes a moment to draw itself in another size.
     if (scale !== cam.z) { if (scale) { still = now + STILL_MS; setTimeout(lay, STILL_MS + 10); } scale = cam.z; }
     const calm = now >= still && !document.querySelector('.popup-scrim:not([hidden])') && cam.z >= LEAST.scale; const inView = [];
-    const windows = [];
+    const windows = []; const cam_ = `${cam.x} ${cam.y}`; if (camAt !== cam_) { if (camAt) movedAt = now; camAt = cam_; }
+    for (const view of views.values()) if (held.has(view.id)) { const at = `${view.box.x} ${view.box.y}`; if (view.at !== at) { if (view.at) movedAt = now; view.at = at; } }
+    const moving = held.size > 0 && now - movedAt < STILL_MS; if (moving) { clearTimeout(settling); settling = setTimeout(lay, STILL_MS + 10); }
     for (const view of views.values()) {
       const box = pageBox(view.box, cam, size); if (saved(view.id)?.app.mac) { view.lying = null; if (held.has(view.id)) windows.push({ view, box }); continue; }
       const on = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top && box.w >= LEAST.w && box.h >= LEAST.h;
@@ -118,14 +134,22 @@ export function createApps(ctx) {
     }
     for (const { view } of inView) if (awake.has(view.id) || awake.size < MOST) awake.set(view.id, now); else { const [oldest] = [...awake].filter(([id]) => id !== using && !inView.some((v) => v.view.id === id)).sort((a, b) => a[1] - b[1]); if (oldest) { awake.delete(oldest[0]); awake.set(view.id, now); } }
     while (awake.size > MOST) { const [oldest] = [...awake].filter(([id]) => id !== using).sort((a, b) => a[1] - b[1]); awake.delete(oldest[0]); }
-    const floating = calm && (inView.length || windows.length) ? [...document.querySelectorAll(OVER)].map(roundBox) : [];
+    const floating = calm && (inView.length || (windows.length && !moving)) ? [...document.querySelectorAll(OVER)].map(roundBox) : [];
     const covering = (view) => [...ctx.items.views.values()].filter((v) => v !== view && v.z > view.z && v.type !== 'arrow' && v.type !== 'ink').map((v) => ({ x: size.left + cam.x + v.box.x * cam.z, y: size.top + cam.y + v.box.y * cam.z, w: v.box.w * cam.z, h: v.box.h * cam.z, r: 8 }));
     const apps = [...awake.keys()].filter((id) => views.has(id)).map((id) => {
       const view = views.get(id); const box = view.lying; const visible = Boolean(calm && box && !view.failed); const base = { id, url: view.url, show: visible, use: visible && using === id }; if (!visible) return base;
       const above = covering(view); return { ...base, x: Math.round(box.x * 2) / 2, y: Math.round(box.y * 2) / 2, w: Math.round(box.w * 2) / 2, h: Math.round(box.h * 2) / 2, z: Number(cam.z.toFixed(3)), holes: holesIn(box, [...floating, ...above]) };
     });
     for (const { view, box } of windows) {
-      const { mac: name, url } = saved(view.id).app; const free = calm && cam.z >= HELD.scale ? freeOf(box, [...floating, ...covering(view)], { x: size.left, y: size.top, w: size.w, h: size.h }) : null; const { profile } = client.settings.browsers?.use === name ? client.settings.browsers : {};
+      const { mac: name, url } = saved(view.id).app; view.near = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top;
+      // While it moves nothing is measured. A young picture moves along with the card best of all, and the window comes back once it lies still.
+      if (moving && calm) {
+        if (!view.lies || view.lies.z !== cam.z || !view.near) { apps.push({ id: view.id, mac: name, ...(url && { url }), show: false }); continue; }
+        if (pictures === 'on' && !view.asked) { view.asked = true; send({ do: 'shot', id: view.id }); } const shown = !(pictures === 'on' && now - (view.shotAt || 0) < FRESH_MS);
+        apps.push({ id: view.id, mac: name, ...(url && { url }), show: shown, moving: true, ...carried(box, view.lies, cam.z) }); continue;
+      }
+      view.asked = false; const free = calm && cam.z >= HELD.scale ? freeOf(box, [...floating, ...covering(view)], { x: size.left, y: size.top, w: size.w, h: size.h }) : null; const { profile } = client.settings.browsers?.use === name ? client.settings.browsers : {};
+      if (calm) view.lies = free && { dx: free.x - box.x, dy: free.y - box.y, w: free.w, h: free.h, z: cam.z };
       apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: Boolean(free), ...free });
     }
     for (const view of views.values()) { if (saved(view.id)?.app.mac) continue; const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
@@ -133,18 +157,30 @@ export function createApps(ctx) {
   }
   const radii = new WeakMap();
   function roundBox(el) { const b = el.getBoundingClientRect(); if (!b.width) return { w: 0, h: 0 }; if (!radii.has(el)) radii.set(el, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0); return { x: b.left, y: b.top, w: b.width, h: b.height, r: radii.get(el) }; }
-  function tick() { put(); const now = Date.now(); if (now - shotAt < SHOT_MS || document.hidden) return; shotAt = now; for (const app of JSON.parse(sent || '[]')) if (app.show && !app.mac) send({ do: 'shot', id: app.id }); }
+  let settling = 0; let lookAt = 0;
+  function tick() {
+    put(); const now = Date.now(); if (document.hidden) return; const all = now - shotAt >= SHOT_MS; if (!all && now - lookAt < LOOK_MS) return; lookAt = now; if (all) shotAt = now;
+    for (const app of JSON.parse(sent || '[]')) if (app.mac ? pictures !== 'no' && pictures !== 'ask' && views.get(app.id)?.near && (all || !app.show) && ['there', 'small', 'full'].includes(views.get(app.id).state) : all && app.show) send({ do: 'shot', id: app.id });
+  }
+  /** The person dragged or resized the window itself: its card goes to where it is now. */
+  function follow(view, { x, y, w, h }) {
+    const last = view.lies; const it = saved(view.id); if (!last || !it || ![x, y, w, h].every(Number.isFinite)) { sent = ''; lay(); return; } const { cam, size } = ctx.camera; const box = pageBox(view.box, cam, size);
+    const patch = { x: Math.round(it.x + (x - box.x - last.dx) / cam.z), y: Math.round(it.y + (y - box.y - last.dy) / cam.z), ...((Math.abs(w - last.w) > 2 || Math.abs(h - last.h) > 2) && { w: Math.round(Math.max(LEAST.w, it.w + (w - last.w) / cam.z)), h: Math.round(Math.max(LEAST.h, it.h + (h - last.h) / cam.z)) }) };
+    view.lies = { ...last, w: Math.round(w), h: Math.round(h) }; sent = ''; if (!ctx.commit([{ op: 'update', id: view.id, patch }], `Moved ${it.title || it.n}`)) lay();
+  }
   client.on('reset', () => { sent = ''; lay(); }); if (mac) addEventListener('resize', lay);
 
   /** News from the Mac app: what page is open, a picture of it, or why there is none. */
   if (mac) window.manifestApps = (news) => {
+    if (news?.type === 'pictures') { if (['on', 'ask', 'no'].includes(news.state) && news.state !== pictures) { pictures = news.state; for (const one of views.values()) if (held.has(one.id)) face(one); } return; }
     const view = views.get(news?.id); if (!view) return;
+    if (news.type === 'moved') { if (held.has(view.id)) follow(view, news); return; }
     if (news.type === 'window') {
       if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); }
       if (/^data:image\/png;base64,[\w+/=]+$/.test(news.icon || '')) { const img = make('img', 'app-icon'); img.src = news.icon; img.alt = ''; view.globe.replaceChildren(img); } face(view); return;
     }
     if (news.type === 'page') { view.page = { title: String(news.title || '').slice(0, 200), url: String(news.url || ''), back: news.back === true }; view.failed = null; }
-    else if (news.type === 'shot' && /^data:image\/jpeg;base64,[\w+/=]+$/.test(news.src)) { view.picture.src = news.src; view.picture.hidden = false; }
+    else if (news.type === 'shot' && /^data:image\/jpeg;base64,[\w+/=]+$/.test(news.src)) { view.picture.src = news.src; view.shotAt = Date.now(); if (!view.what) view.picture.hidden = false; }
     else if (news.type === 'failed') { view.failed = String(news.why || 'This page did not open').slice(0, 200); view.picture.hidden = true; if (using === view.id) use(view.id, false); lay(); }
     face(view);
   };

@@ -6,12 +6,13 @@ export const MOST_AN_HOUR = 1000;
 /** asksPerHour: how often the board may ask Claude by itself, null is no limit. sites: where a website opens. 'window' is a small window of their own
  * browser that lies on a card of the board, 'browser' that browser away from the board, 'board' a card that keeps sign-ins of its own. browser: which
  * browser, null is the one that suits best (server/browsers.mjs).
- * apps: where an app of this Mac opens, on the board or only in its own window. */
-const PLAIN = { asksPerHour: null, sites: 'window', browser: null, apps: 'board' };
+ * apps: where an app of this Mac opens, on the board or only in its own window. pause: how long the board waits, when the person stops talking, before it
+ * takes the sentence for finished. */
+const PLAIN = { asksPerHour: null, sites: 'window', browser: null, apps: 'board', pause: 'normal' };
 /** Files without this number kept 'browser' for everybody who had changed any setting, so there it is no choice of theirs. */
 const FORM = 2;
-const FITS = { asksPerHour: (v) => v === null || (Number.isInteger(v) && v >= 1 && v <= MOST_AN_HOUR), sites: (v) => ['browser', 'window', 'board'].includes(v), apps: (v) => v === 'board' || v === 'own', browser: (v) => v === null || (typeof v === 'string' && /^[\w .-]{2,40}$/.test(v)) };
-const WHY = { asksPerHour: `The limit can be from 1 to ${MOST_AN_HOUR} questions an hour, or none`, sites: 'Websites open in the browser or on the board', browser: 'That is not the name of a browser', apps: 'Apps open on the board or in their own window' };
+const FITS = { asksPerHour: (v) => v === null || (Number.isInteger(v) && v >= 1 && v <= MOST_AN_HOUR), sites: (v) => ['browser', 'window', 'board'].includes(v), apps: (v) => v === 'board' || v === 'own', pause: (v) => ['short', 'normal', 'long'].includes(v), browser: (v) => v === null || (typeof v === 'string' && /^[\w .-]{2,40}$/.test(v)) };
+const WHY = { asksPerHour: `The limit can be from 1 to ${MOST_AN_HOUR} questions an hour, or none`, sites: 'Websites open in the browser or on the board', browser: 'That is not the name of a browser', apps: 'Apps open on the board or in their own window', pause: 'The pause is short, normal or long' };
 const say = (message) => Object.assign(new Error(message), { plain: true });
 
 export function createSettings({ dataDir }) {

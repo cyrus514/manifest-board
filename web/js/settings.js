@@ -84,7 +84,13 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
     which.replaceChildren(make('option', { value: '' }, auto ? `Choose for me: ${auto.name}` : 'The one my Mac uses'), ...list.map((b) => make('option', { value: b.name }, name(b)))); which.value = list.some((b) => b.name === browser) ? browser : ''; whichRow.hidden = list.length < 2 || sites === 'board';
   }
   const opensIn = make('section', { id: 'settings-sites' }, make('h3', { id: 'sites-name' }, 'Opening websites'), make('p', {}, 'Say “open Gmail”, and it opens where you choose here. “Open Gmail outside the board” or “open Gmail in Chrome” does it differently once.'),
-    make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'sites-name' }, lying.el, theirs.el, ours.el), whichRow, sitesTrouble, holds && make('label', { className: 'memory-on' }, onBoard, make('span', {}, 'Put the windows of my Mac apps on the board')));
+    make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'sites-name' }, lying.el, theirs.el, ours.el), whichRow, sitesTrouble, holds && make('label', { className: 'memory-on' }, onBoard, make('span', {}, 'Open my Mac apps on the board. When you name something, it looks for an app first and then for a website')));
+
+  /* ---- How long it waits when they stop talking ---- */
+  const waits = Object.entries({ short: ['Short', 'It starts right after you stop. Good for quick commands.'], normal: ['Normal', 'You can take a breath in the middle of a sentence.'], long: ['Long', 'You can stop and think. It takes a few seconds before it starts.'] }).map(([value, [title, words]]) => { const radio = make('input', { type: 'radio', name: 'pause', value, onchange: () => tellPause(value) }); return { value, radio, el: make('div', { className: 'choice' }, make('label', {}, radio, make('span', {}, make('b', {}, title), make('span', {}, words)))) }; });
+  const pauseTrouble = make('p', { role: 'alert' }); pauseTrouble.hidden = true; const tellPause = async (pause) => { pauseTrouble.hidden = true; try { await client.choose({ pause }); } catch (error) { pauseTrouble.textContent = `That was not saved: ${error.message}`; pauseTrouble.hidden = false; } drawPause(); };
+  const drawPause = () => { for (const { value, radio } of waits) radio.checked = value === (client.settings.pause || 'normal'); };
+  const talking = make('section', { id: 'settings-talking' }, make('h3', { id: 'pause-name' }, 'When you stop talking'), make('p', {}, 'How long the board waits before it takes your sentence for finished. If it cuts you off, choose a longer one, or say “you keep cutting me off”.'), make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'pause-name' }, ...waits.map((w) => w.el)), pauseTrouble); talking.hidden = !talks;
 
   /* ---- What it remembers ---- */
   const facts = make('ul', { className: 'apps-list memory-list' }); const knows = make('p', { className: 'apps-checked', role: 'status' }); const keeps = make('input', { type: 'checkbox', onchange: () => tellMemory({ do: keeps.checked ? 'on' : 'off' }) });
@@ -183,13 +189,13 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
       make('section', {}, make('h3', { id: 'limit-name' }, 'Questions to Claude'),
         make('p', {}, 'Live and timed drawings ask Claude by themselves, which uses your Claude plan. Choose how often they may. What you ask for yourself always works and does not count.'),
         make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'limit-name' }, none.el, some.el), asked, trouble),
-      opensIn, hears, remembers,
+      opensIn, talking, hears, remembers,
       make('section', {}, make('h3', {}, 'What the board uses'), needs, more),
       news, giving),
   );
-  drawLimit(); drawSites(); drawMemory(); drawNeeds(); drawMore(); drawEar(); drawUpdate(); const goTo = { memory: remembers, sites: opensIn }[at]; if (goTo) requestAnimationFrame(() => goTo.scrollIntoView({ block: 'start' }));
+  drawLimit(); drawSites(); drawPause(); drawMemory(); drawNeeds(); drawMore(); drawEar(); drawUpdate(); const goTo = { memory: remembers, sites: opensIn, talking }[at]; if (goTo) requestAnimationFrame(() => goTo.scrollIntoView({ block: 'start' }));
   // What was asked an hour ago drops out of the count without any news from the server.
   const tick = setInterval(() => { if (!document.hidden) client.lookAtSettings().catch(() => {}); }, 60_000);
-  const off = [client.on('settings', () => { drawLimit(); drawSites(); giving.hidden = !client.settings.canShare; }), client.on('memory', drawMemory), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate()), client.on('ear', () => drawEar())];
+  const off = [client.on('settings', () => { drawLimit(); drawSites(); drawPause(); giving.hidden = !client.settings.canShare; }), client.on('memory', drawMemory), client.on('setup', drawNeeds), client.on('sources', drawMore), client.on('update', () => drawUpdate()), client.on('ear', () => drawEar())];
   return () => { gone = true; clearInterval(tick); for (const stop of off) stop(); if (sending) { clearTimeout(sending); send(); } };
 }

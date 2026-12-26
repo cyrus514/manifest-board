@@ -42,7 +42,7 @@ function connect(cmd, ctx) {
   const verb = cmd.match(/^(?:connect|link|join|wire|hook up|hook|tie|attach)(?: up)? (.+)$/i) || cmd.match(/^point (?:an? (?:arrow|line) from )?(?=.+ (?:at|to|towards?) )(.+)$/i);
   const noun = !verb && cmd.match(rx(`^(?:(?:add|draw|make|put|create) )?(?:an? |the |another )?((?:(?:${COLOR}|dashed|dotted|solid) )*)(?:arrow|line|connection|link|connector)s? (?:that goes |that points |going |pointing |running )?(from|between) (.+)$`));
   if (!verb && !noun) return null;
-  const { patch, rest } = lineOptions(verb ? verb[1] : noun[3]);
+  const { patch, rest } = lineOptions((verb ? verb[1] : noun[3]).replace(/,? (?:with|by|using|via) (?:an? )?(?:arrow|line|connection)s?$/i, ''));
   if (noun?.[1]) { const pre = lineOptions(`x with a ${noun[1].trim()} line`); Object.assign(patch, pre.patch); const c = noun[1].match(rx(COLOR)); if (c) patch.color = colorOf(c[0]).token; }
   const body = (/^point/i.test(cmd) ? rest.replace(/ (?:at|towards?) /i, ' to ') : rest).trim().replace(/^to (?=(?:this|it)$)/i, '');
   const pairs = pairsIn(body, ctx);

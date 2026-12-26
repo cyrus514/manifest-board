@@ -145,7 +145,7 @@ const KINDS = [
   ['charts?|graphs?|visuals?|diagrams?|drawings?|visualizations?|visualisations?', 'drawing', (i) => i.type === 'visual'],
   ['images?|pictures?|photos?|screenshots?', 'picture', (i) => i.type === 'image'],
   ['videos?|clips?|vids?|movies?|trailers?', 'video', (i) => i.type === 'video'],
-  ['apps?|websites?|sites?|webpages?|browsers?|tabs?', 'app', (i) => i.type === 'app'],
+  ['apps?|websites?|sites?|webpages?|browsers?|tabs?|windows?', 'app', (i) => i.type === 'app'],
   ['frames?|groups?', 'frame', (i) => i.type === 'frame'],
   ['cards?', 'card', (i) => i.type === 'session' || i.type === 'agent'],
   ['items?|things?|ones?', 'item', () => true],
@@ -159,7 +159,7 @@ export const STATE_WORD = Object.keys(STATES).join('|');
 /** A card whose session is no longer listed has ended. */
 export const stateOf = (item, sessions) => sessions.find((s) => s.id === item.sessionId)?.state || 'ended';
 
-const PRONOUN = /^(?:this|it|that|these|those|them|both|both of (?:them|these|those)|(?:them|these|those) (?:both|all)|all of (?:these|those|them)|(?:the |my |this )?(?:current )?selection|(?:the )?selected (?:items?|things?|ones?|cards?|notes?)|(?:what(?:'s| is)|everything|all) selected|(?:this|that) (?:one|card|note|item|box|chart|session|frame|shape|text|drawing|picture)|(?:these|those) (?:ones|cards|notes|items|boxes|charts|sessions|things|shapes|two|three|four)|the (?:new )?cop(?:y|ies))$/;
+const PRONOUN = /^(?:this|it|that|these|those|them|both|both of (?:them|these|those)|(?:them|these|those) (?:both|all)|all of (?:these|those|them)|(?:the |my |this )?(?:current )?selection|(?:the )?selected (?:items?|things?|ones?|cards?|notes?)|(?:what(?:'s| is)|everything|all) selected|(?:this|that) (?:one|card|note|item|box|chart|session|frame|shape|text|drawing|picture|video|app|window|website|site|page|browser|tab)|(?:these|those) (?:ones|cards|notes|items|boxes|charts|sessions|things|shapes|apps|windows|two|three|four)|the (?:new )?cop(?:y|ies))$/;
 const SEVERAL = /^(?:these|those|them|both|all|the (?:new )?copies)\b/;
 const EVERYTHING = /^(?:(?:every ?(?:thing|single thing)|all|all of it|all(?: of)?(?: (?:the|my|this|these))? (?:items|things|stuff)|it all|the whole thing)(?: (?:on|in) (?:the|this|my) (?:whole )?(?:board|screen))?|the (?:whole )?board|the lot)$/;
 const EXCEPT = /^(.+?),? (?:except(?: for)?|but(?: not)?|besides|apart from|other than) (.+)$/;

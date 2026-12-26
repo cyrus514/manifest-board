@@ -49,4 +49,9 @@ function panel(cmd) {
   return null;
 }
 
-export const choosing = [panel, limit];
+/** "You keep cutting me off", "let me finish", "wait longer" and the other way round: how long it waits when they stop talking. */
+const LONGER = /^(?:(?:you(?:'re| are)?|it(?:'s| is)?|the board(?: is)?) )?(?:(?:always |just |still |keep |keeps )*(?:cut|cuts|cutting|interrupt|interrupts|interrupting) me(?: off)?|(?:do not|don'?t|stop|quit) (?:cut(?:ting)? me off|interrupt(?:ing)? me|cutting off)|let me (?:finish|finish (?:talking|speaking|my sentence)|talk)|(?:finish|talk)|(?:do not|don'?t) (?:answer|respond|start|go) (?:so|too) (?:fast|quick(?:ly)?|soon|early)|(?:wait|listen|pause)(?: (?:a (?:little |bit )?(?:bit )?|some|much ))?(?: ?longer| more)(?: (?:for me|until i'?m done|before (?:you |it )?(?:answers?|start(?:s|ing)?|do(?:es|ing)? (?:it|something|anything)|respond(?:s|ing)?|go(?:es|ing)?|answering)))?|wait (?:until|till) i(?:'m| am) (?:done|finished)(?: (?:talking|speaking))?)(?: all the time| every time| again| please)?$/i;
+const SOONER = /^(?:(?:do not|don'?t) wait (?:so|that|too) long|(?:wait|listen|pause) (?:less|shorter)(?: long)?|(?:answer|respond|react) (?:faster|sooner|quicker|more quickly)|you(?: are|'re)? (?:wait|waiting|take|taking) too long(?: to (?:answer|respond|react))?)$/i;
+function pause(cmd, ctx) { if (ctx.by === 'claude' || /^talk$/i.test(cmd)) return null; const by = LONGER.test(cmd) ? 1 : SOONER.test(cmd) ? -1 : 0; return by ? view('pause', { by }, '') : null; }
+
+export const choosing = [panel, pause, limit];

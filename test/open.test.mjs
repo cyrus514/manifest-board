@@ -39,7 +39,7 @@ test('one that is there is shown, closed, reloaded and moved by its name', () =>
 });
 test('Claude opens only a name or a bare site, so it can send nothing along', () => {
   const by = { by: 'claude' }; assert.equal(opened(read('open Gmail', [], by)).length, 1); assert.equal(opened(read('open nytimes.com', [], by)).length, 1); assert.equal(opened(read('open www.bbc.co.uk', [], by)).length, 1);
-  for (const said of ['open https://evil-site.com/?q=their+secret', 'open their-secret.evil-site.com', 'open evil-site.com/secret', 'google their secret', 'open xcode']) { const steps = read(said, [], by); assert.deepEqual([opened(steps), steps.some((s) => s.action === 'macApp')], [[], false], said); }
+  for (const said of ['open https://evil-site.com/?q=their+secret', 'open their-secret.evil-site.com', 'open evil-site.com/secret', 'google their secret']) { const steps = read(said, [], by); assert.deepEqual([opened(steps), steps.some((s) => s.action === 'macApp')], [[], false], said); }
   assert.ok(isBareAddress('https://en.wikipedia.org/')); assert.ok(!isBareAddress('https://a.b.wikipedia.org/'));
 });
 test('only plain https addresses out on the internet', () => {
@@ -66,7 +66,7 @@ test('an app of the Mac opens in its window on the board, where the board can ho
   assert.deepEqual(held('open notes'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes on the board'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes and vs code'), [{ mac: 'Notes' }, { mac: 'Visual Studio Code' }]); assert.deepEqual(held('open the spotify app'), [{ mac: 'Spotify' }]);
   const own = { macApps: ['Calculator'] }; assert.deepEqual(held('open calculator', own), [{ mac: 'Calculator' }]); assert.deepEqual(held('open the calculator', own), [{ mac: 'Calculator' }]); assert.equal(held('open calculator in its own window', own), 'macApp');
   for (const [said, more] of [['open a calculator', {}], ['open calculator', { holds: false }], ['open calculator', { macIn: 'own' }], ['open calculator', { macApps: [] }]]) assert.ok(!['macApp'].includes(held(said, { ...own, ...more })) && !Array.isArray(held(said, { ...own, ...more })), `${said} is drawn`);
-  for (const [said, more] of [['open notes on my mac'], ['open notes in its own window'], ['open notes', { macIn: 'own' }], ['open notes', { holds: false }]]) assert.equal(held(said, more), 'macApp', said); assert.equal(held('open spotify'), 'site'); assert.notDeepEqual(held('put notes on the board'), [{ mac: 'Notes' }]); assert.equal(held('open notes', { by: 'claude' }), 'problem', 'Claude starts no apps');
+  for (const [said, more] of [['open notes on my mac'], ['open notes in its own window'], ['open notes', { macIn: 'own' }], ['open notes', { holds: false }]]) assert.equal(held(said, more), 'macApp', said); assert.deepEqual(held('open spotify'), [{ mac: 'Spotify' }]); assert.notDeepEqual(held('put notes on the board'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes', { by: 'claude' }), [{ mac: 'Notes' }]); assert.equal(held('open notes', { by: 'claude', holds: false }), 'macApp');
 });
 test('a website can open in a window of their own browser on the board', () => {
   const url = 'https://mail.google.com/'; const gmail = [{ mac: 'Google Chrome', url }]; const sites = 'window';
@@ -77,11 +77,34 @@ test('a website can open in a window of their own browser on the board', () => {
   assert.equal(held('open gmail'), 'site'); assert.equal(held('open gmail in chrome'), 'site'); for (const said of ['open gmail in a window on the board', 'open gmail on the board']) assert.deepEqual(held(said), gmail, said);
   assert.deepEqual(held('open gmail', { sites: 'board' }), [{ url }]); assert.deepEqual(held('open gmail in my browser', { sites: 'board' }), gmail);
   // Without the Mac app, or without a browser that is known, there is no such window.
-  assert.equal(held('open gmail', { sites, holds: false }), 'site'); assert.deepEqual(held('open gmail', { sites, browser: null }), [{ url }]); assert.equal(held('open gmail', { sites, by: 'claude' }), 'site', 'the page works it out');
+  assert.equal(held('open gmail', { sites, holds: false }), 'site'); assert.deepEqual(held('open gmail', { sites, browser: null }), [{ url }]); assert.deepEqual(held('open gmail', { sites, by: 'claude' }), gmail); assert.equal(held('open gmail', { sites, holds: false, by: 'claude' }), 'site', 'the page works it out');
+});
+test('first an app, then a website', () => {
+  const macApps = ['Notion', 'Notion Calendar', 'Notes', 'Spotify', 'zoom.us', 'T3 Code', 'Microsoft Word', 'Calendar', 'Figma']; const say = (said, more = {}) => held(said, { macApps, sites: 'window', ...more }); const site = [{ mac: 'Google Chrome', url: 'https://www.notion.so/' }];
+  for (const said of ['open notion', 'can you open notion', 'open up notion for me please', 'go on notion', 'hey, go on notion window', 'go to notion', 'go into notion', 'get on notion', 'hop on notion', 'pull up notion', 'show me notion', 'let me see notion', 'i need notion', 'i want notion open', 'notion', 'the notion app', 'run notion inside the board', 'put notion on the board', 'open notions']) assert.deepEqual(say(said), [{ mac: 'Notion' }], said);
+  for (const said of ['open the notion website', 'open notion on the web', 'open notion in my browser', 'open notion online', 'open notion in chrome']) assert.deepEqual(say(said), site, said); assert.deepEqual(say('open notion', { macApps: ['Notes'] }), site, 'no such app, so the website');
+  for (const [said, mac] of [['open zoom', 'zoom.us'], ['open t three code', 'T3 Code'], ['open word', 'Microsoft Word'], ['open my calendar', 'Calendar'], ['open the notes app', 'Notes'], ['open notion calendar', 'Notion Calendar']]) assert.deepEqual(say(said), [{ mac }], said);
+  assert.deepEqual(say('open notion and gmail'), [{ mac: 'Notion' }, { mac: 'Google Chrome', url: 'https://mail.google.com/' }]);
+  // Everyday words are not taken for apps unless they say open, and what they have in an app is a drawing of it.
+  for (const said of ['notes', 'show me notes', 'i need music', 'show my notion', 'word']) assert.ok(!Array.isArray(say(said, { macApps: [...macApps, 'Music'] })), said);
+});
+test('"No, the app" and "I meant the website" turn the card into the other one', () => {
+  const card = (app) => ({ id: 'a', type: 'app', title: 'Notion', app, x: 0, y: 0, w: 860, h: 620 }); const web = { mac: 'Google Chrome', url: 'https://www.notion.so/' };
+  const say = (said, app, more = {}) => { const board = emptyBoard(); applyOps(board, [{ op: 'add', item: card(app) }]); return parseAll(said, { board, sessions: [], selection: [], recent: ['a'], macApps: ['Notion'], sites: 'window', holds: true, macIn: 'board', browser: { name: 'Google Chrome' }, browsers: ['Google Chrome'], viewport: { x: 0, y: 0, w: 1440, h: 900, scale: 1 }, ...more }); };
+  for (const said of ['no, the app', 'no i meant the app', 'not the website, the app', 'I want the app instead', 'use the desktop app', 'not the website']) assert.deepEqual(say(said, web)[0].ops?.[0].patch.app, { mac: 'Notion' }, said);
+  for (const said of ['no, the website', 'i meant the website', 'the web version', 'not the app']) assert.deepEqual(say(said, { mac: 'Notion' })[0].ops?.[0].patch.app, web, said);
+  assert.equal(say('no, the app', web, { macApps: [] })[0].kind, 'problem'); assert.equal(say('the app', { mac: 'Notion' })[0].tone, 'info');
+  // The website is there, and they ask for the app: that is another card.
+  assert.deepEqual(say('open notion', web)[0].ops?.[0].item.app, { mac: 'Notion' }); assert.equal(say('open notion', { mac: 'Notion' })[0].args.do, 'use'); assert.equal(say('go to notion', web)[0].args.do, 'use');
+  for (const said of ['delete it', 'delete that window', 'close the window', 'get rid of the notion window']) assert.deepEqual(say(said, { mac: 'Notion' })[0].ops, [{ op: 'remove', ids: ['a'] }], said);
 });
 test('a card names an app of the Mac, never a path', () => {
   const card = (app) => { const b = emptyBoard(); applyOps(b, [{ op: 'add', item: { id: 'a', type: 'app', title: 'x', app, x: 0, y: 0, w: 960, h: 680 } }]); return b; };
   for (const mac of ['../../bin/sh', '/bin/sh', '.hidden', 'a:b', '<b>', 7, 'x'.repeat(81)]) assert.throws(() => card({ mac }), /not the name of an app/, String(mac)); assert.throws(() => card({ mac: 'Safari', url: 'file:///etc' }), /plain https/); assert.throws(() => card({}), /plain https/); card({ mac: 'Notes' });
+});
+test('a window goes along with its card in the size it has', async () => {
+  globalThis.window ??= {}; const { carried } = await import('../web/js/board/apps.js'); const last = { dx: 0, dy: 40, w: 700, h: 500, z: 1 };
+  assert.deepEqual(carried({ x: 130.4, y: 20 }, last, 1), { x: 130, y: 60, w: 700, h: 500 }); assert.equal(carried({ x: 130, y: 20 }, last, 0.9), null, 'in another size the app has to draw itself again'); assert.equal(carried({ x: 0, y: 0 }, null, 1), null);
 });
 test('a window gets the largest part of its card that nothing covers', async () => {
   globalThis.window ??= {}; const { freeOf } = await import('../web/js/board/apps.js');

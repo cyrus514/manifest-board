@@ -129,7 +129,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
                 let rect = CGRect(x: number("x"), y: number("y"), width: number("w"), height: number("h"))
                 // An address only of the kind a page here may have, and only as an address: the browser gets it as a word of its own.
                 let url = (app["url"] as? String).map { text in URL(string: text).flatMap { Apps.isOutside($0) ? $0.absoluteString : nil } ?? "refused" }
-                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, rect: rect, show: (app["show"] as? Bool ?? false) && rect.width >= 1 && rect.height >= 1)
+                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, rect: rect, show: (app["show"] as? Bool ?? false) && rect.width >= 1 && rect.height >= 1, moving: app["moving"] as? Bool ?? false)
             })
             lay(all.filter { $0["mac"] == nil })
             return
@@ -186,6 +186,8 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
         let inside = now.map { $0.isDescendant(of: overlay) } ?? false
         if let pane { if !pane.isHidden, now.map({ !$0.isDescendant(of: pane) }) ?? true { window.makeFirstResponder(pane.web) } } else if inside, let board { window.makeFirstResponder(board) }
     }
+    /// Whether the person is at the board, or in a window that lies on it.
+    var isHere: Bool { return neighbours.isHere }
     /// The board's page is going away; the next one says again where everything is.
     func hide() { for pane in panes.values { pane.isHidden = true }; neighbours.hide() }
 

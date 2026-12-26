@@ -4,10 +4,14 @@
 // again together with its card, with the window's own close button, and that is the only thing it ever presses. It reads no words in a window and types
 // nothing: it only looks at where a window is, how large, of which kind, and whether it is minimised or in full screen. It listens to the Manifest it lies in and to nobody else, and ends together with it.
 //
+// When the person allowed that as well (Screen & System Audio Recording), it takes a picture of a window that lies on a card, and of no other, for that card.
+// The picture goes to the board only, which shows it while the window itself cannot be there, and is kept nowhere.
+//
 // It is its own small app so that the permission (System Settings, Privacy & Security, Accessibility) belongs to this file alone and stays valid when
 // the board is updated. Change it only when you must: every new build has to be allowed again. What lies where is worked out in app/Neighbours.swift.
 import AppKit
 import ApplicationServices
+import ScreenCaptureKit
 
 // MARK: Which apps
 
@@ -53,7 +57,7 @@ func put(_ window: AXUIElement, _ rect: CGRect) {
 
 // MARK: The windows it holds
 
-struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool } // made: opened for its card, and gone with it
+struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool; var size: CGSize? } // made: opened for its card, and gone with it. size: what it surely has now
 var held: [String: Held] = [:]
 var wanted: [String: Int] = [:] // the latest take of each card, so that an older one that still waits stops
 var turns = 0
@@ -89,15 +93,20 @@ func open(_ app: URL, _ address: String?, _ profile: String?) {
     how.arguments = (profile.map { ["--profile-directory=\($0)"] } ?? []) + ["--app=\(address)"]
     NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }
 }
-/// Every normal window of an app, its main one first.
-func windows(_ app: NSRunningApplication) -> [AXUIElement] {
+/// Every normal window of an app, its main one first. Some apps draw their own window and do not call it a normal one: with `loose` a large one of those counts when there is no other.
+func windows(_ app: NSRunningApplication, loose: Bool = false) -> [AXUIElement] {
     let element = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(element, 1)
     let main = value(element, kAXMainWindowAttribute).found, all = value(element, kAXWindowsAttribute).found as? [AXUIElement] ?? []
     var list = main.map { CFGetTypeID($0) == AXUIElementGetTypeID() ? [$0 as! AXUIElement] : [] } ?? []
     list += all.filter { one in !list.contains { CFEqual($0, one) } }
     for one in list { AXUIElementSetMessagingTimeout(one, 1) }
-    return list.filter { value($0, kAXSubroleAttribute).found as? String == kAXStandardWindowSubrole }
+    let normal = list.filter { value($0, kAXSubroleAttribute).found as? String == kAXStandardWindowSubrole }
+    guard normal.isEmpty, loose else { return normal }
+    return list.filter { one in
+        let kind = value(one, kAXSubroleAttribute).found as? String ?? kAXUnknownSubrole
+        return [kAXUnknownSubrole, kAXDialogSubrole].contains(kind) && frame(one).map { $0.width >= 400 && $0.height >= 300 } ?? false
+    }
 }
 
 /// The windows of these apps as macOS itself counts them: on every desktop, and also while the app is too busy to answer.
@@ -133,7 +142,8 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     if let one = held[id], !one.app.isTerminated, frame(one.window) != nil, !isOn(one.window, kAXMinimizedAttribute) { there(one); return } // it still has it
     held[id] = nil
     func running() -> [NSRunningApplication] { return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { isUsual($0.bundleURL) && !$0.isTerminated } }
-    let made = address != nil && isChromium(url), before = address == nil || made ? [] : running().flatMap(windows)
+    let most: Double = running().isEmpty ? 40 : 15 // a large app takes its time to start
+    let made = address != nil && isChromium(url), before = address == nil || made ? [] : running().flatMap { windows($0) }
     var start = Date(), sent = false
     if address != nil, !made { sent = true; open(url, address, profile) }
     // A browser that just starts brings back the windows of last time. They are the person's: it starts without the address, and that comes once they are all there.
@@ -152,7 +162,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     // A small window opens on the desktop where its browser is in full screen, and there it can lie on no card. Out of full screen, all its windows come to the board's desktop.
     var left = Date.distantPast
     func isWide(_ apps: [NSRunningApplication]) -> Bool {
-        let wide = apps.flatMap(windows).filter { isOn($0, "AXFullScreen") }
+        let wide = apps.flatMap { windows($0) }.filter { isOn($0, "AXFullScreen") }
         if !wide.isEmpty, -left.timeIntervalSinceNow > 3 { left = Date(); for one in wide { AXUIElementSetAttributeValue(one, "AXFullScreen" as CFString, kCFBooleanFalse) } }
         return !wide.isEmpty
     }
@@ -173,7 +183,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
         let waited = Date().timeIntervalSince(start)
         var full = false, taken = false
         for app in running() {
-            var list = windows(app)
+            var list = windows(app, loose: address == nil && waited > 4)
             let free = list.filter { one in !held.values.contains { CFEqual($0.window, one) } }
             taken = taken || free.count < list.count
             // A new window is waited for. Some browsers open an address in a window they have: then it is that one, in front. The others never lose the
@@ -187,13 +197,14 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             if isOn(window, "AXFullScreen") { full = true; AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse); continue }
             if isOn(window, kAXMinimizedAttribute) { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse); continue } // it is taken once it is out
             guard let was = frame(window) else { continue }
-            let one = Held(window: window, app: app, was: was, made: made)
+            let one = Held(window: window, app: app, was: was, made: made, size: nil)
             held[id] = one
+            follow(one)
             if opening == turn { opening = 0 }
             there(one)
             return
         }
-        if waited > (unwanted || (taken && address == nil) ? 5 : 15) {
+        if waited > (unwanted || (taken && address == nil) ? 5 : most) {
             if opening == turn { opening = 0 }
             if unwanted { return }
             tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen. Take it out of that, then try again" : taken && address == nil ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
@@ -204,13 +215,133 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     }
     look()
 }
-/// Every place is answered with where the window really is now, because an app need not get as small as it is told to.
-func place(_ id: String, _ rect: CGRect) {
-    guard AXIsProcessTrusted() else { tell(["id": id, "state": "asks"]); return }
-    guard let one = held[id] else { tell(["id": id, "state": "gone"]); return }
-    put(one.window, rect)
-    if let now = frame(one.window) { tell(numbers(now).merging(["id": id, "state": "placed", "pid": Int(one.app.processIdentifier)]) { a, _ in a }) } else { drop(id) }
+var next: [String: (rect: CGRect, moving: Bool)] = [:]
+var due = false
+/// While a card is dragged, places come faster than an app can follow. Only the newest one of each window counts, so it never runs behind.
+func later(_ id: String, _ rect: CGRect, _ moving: Bool) {
+    next[id] = (rect, moving)
+    guard !due else { return }
+    due = true
+    DispatchQueue.main.async {
+        due = false
+        let all = next
+        next = [:]
+        for (id, one) in all { place(id, one.rect, one.moving) }
+    }
 }
+var placed: [String: Date] = [:]
+/// Every place is answered with where the window really is now, because an app need not get as small as it is told to. Not while it moves: then only the
+/// place is set, which an app does at once, and never the size, for which it has to draw everything again.
+func place(_ id: String, _ rect: CGRect, _ moving: Bool) {
+    guard moving || AXIsProcessTrusted() else { tell(["id": id, "state": "asks"]); return }
+    guard let one = held[id] else { tell(["id": id, "state": "gone"]); return }
+    guard !dragged.contains(id) else { return } // the person has it in their hand
+    placed[id] = Date()
+    if moving { calm(one.app) }
+    if moving || one.size == rect.size { move(one.window, rect.origin) } else { put(one.window, rect) }
+    if moving { return }
+    guard var now = frame(one.window) else { drop(id); return }
+    if one.size == rect.size, abs(now.minX - rect.minX) > 2 || abs(now.minY - rect.minY) > 2 || now.size != rect.size { put(one.window, rect); now = frame(one.window) ?? now }
+    held[id]?.size = now.size == rect.size ? rect.size : nil
+    tell(numbers(now).merging(["id": id, "state": "placed", "pid": Int(one.app.processIdentifier)]) { a, _ in a })
+}
+func move(_ window: AXUIElement, _ to: CGPoint) {
+    var at = to
+    if let a = AXValueCreate(.cgPoint, &at) { AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, a) }
+}
+/// Some apps glide to every new place when a program that helps people to read the screen is, or was, there. That is off while a window moves, and back a second later.
+var glides: [pid_t: Bool] = [:]
+func calm(_ app: NSRunningApplication) {
+    let pid = app.processIdentifier
+    guard glides[pid] == nil else { return }
+    let element = AXUIElementCreateApplication(pid)
+    let on = !NSWorkspace.shared.isVoiceOverEnabled && isOn(element, "AXEnhancedUserInterface")
+    glides[pid] = on
+    if on { AXUIElementSetAttributeValue(element, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+}
+func glideAgain() {
+    guard !glides.isEmpty, !placed.values.contains(where: { -$0.timeIntervalSinceNow < 1 }) else { return }
+    for (pid, on) in glides where on { AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+    glides = [:]
+}
+
+// MARK: A window the person moves by hand
+
+var observers: [pid_t: AXObserver] = [:]
+var dragged: Set<String> = []
+var isPressed: Bool { return CGEventSource.buttonState(.combinedSessionState, button: .left) }
+/// Its card goes where the person drags it, so a move that did not come from here is told once they let go.
+func follow(_ one: Held) {
+    let pid = one.app.processIdentifier
+    if observers[pid] == nil {
+        var made: AXObserver?
+        guard AXObserverCreate(pid, { _, window, _, _ in touched(window) }, &made) == .success, let new = made else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(new), .commonModes)
+        observers[pid] = new
+    }
+    guard let observer = observers[pid] else { return }
+    for name in [kAXMovedNotification, kAXResizedNotification] { AXObserverAddNotification(observer, one.window, name as CFString, nil) }
+}
+func touched(_ window: AXUIElement) {
+    guard isPressed, let (id, one) = held.first(where: { CFEqual($0.value.window, window) }), !dragged.contains(id), -(placed[id] ?? .distantPast).timeIntervalSinceNow > 0.4,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == one.app.processIdentifier else { return }
+    dragged.insert(id)
+    letGo(id)
+}
+func letGo(_ id: String) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        if isPressed, held[id] != nil { letGo(id); return }
+        // At an edge of the screen macOS still makes it snap into place.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            dragged.remove(id)
+            held[id]?.size = nil
+            if let one = held[id], let now = frame(one.window) { tell(numbers(now).merging(["id": id, "state": "moved"]) { a, _ in a }) }
+        }
+    }
+}
+var fetching: Set<String> = []
+/// A window on another desktop comes to this one when it is put into the Dock and taken out again.
+func fetch(_ id: String) {
+    guard let one = held[id], AXIsProcessTrusted(), !fetching.contains(id) else { return }
+    fetching.insert(id)
+    AXUIElementSetAttributeValue(one.window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+        AXUIElementSetAttributeValue(one.window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { fetching.remove(id) }
+    }
+}
+
+// MARK: A picture of a window
+
+var shooting: Set<String> = []
+var begged = false
+/// `number` is how macOS counts the window that lies on this card.
+func shoot(_ id: String, _ number: Int) {
+    guard held[id] != nil, number > 0, !shooting.contains(id) else { return }
+    guard CGPreflightScreenCaptureAccess() else { tell(["id": id, "pictures": "ask"]); return }
+    shooting.insert(id)
+    Task { @MainActor in
+        defer { shooting.remove(id) }
+        guard let all = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false), let window = all.windows.first(where: { Int($0.windowID) == number }),
+              window.owningApplication?.processID == held[id]?.app.processIdentifier, window.frame.width >= 40, window.frame.height >= 40 else { return }
+        let how = SCStreamConfiguration(), scale = min(2, 1400 / window.frame.width)
+        how.width = Int(window.frame.width * scale)
+        how.height = Int(window.frame.height * scale)
+        how.showsCursor = false
+        how.ignoreShadowsSingleWindow = true
+        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: how),
+              let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.6]), held[id] != nil else { return }
+        tell(["id": id, "pictures": "on", "shot": jpeg.base64EncodedString()])
+    }
+}
+/// macOS asks the person once. After that only the list in System Settings helps, so the second press opens it.
+func beg(_ id: String) {
+    if CGPreflightScreenCaptureAccess() { tell(["id": id, "pictures": "on"]); return }
+    if begged || CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) }
+    begged = true
+}
+
+// MARK: In front, and back
 /// In front of the other windows of its app, so that this one comes up when the app does.
 func raise(_ id: String) {
     guard let one = held[id], AXIsProcessTrusted() else { return }
@@ -219,6 +350,7 @@ func raise(_ id: String) {
 }
 /// An app's window goes back to where it was. One that was opened for its card is closed: a page with something unsaved still asks first, as with any press on that button.
 func giveBack(_ id: String) {
+    next[id] = nil
     guard let one = held.removeValue(forKey: id), AXIsProcessTrusted() else { return }
     if !one.made || !press(one.window) { put(one.window, one.was) }
 }
@@ -232,7 +364,8 @@ func drop(_ id: String) { held[id] = nil; tell(["id": id, "state": "gone"]) }
 func look() {
     let trusted = AXIsProcessTrusted()
     if asked, trusted { asked = false; tell(["allowed": true]) }
-    for (id, one) in held {
+    glideAgain()
+    for (id, one) in held where !fetching.contains(id) {
         if !trusted { held[id] = nil; tell(["id": id, "state": "asks"]); continue }
         // An app that is busy does not answer for a while. That is no window that was closed.
         let (minimised, error) = value(one.window, kAXMinimizedAttribute)
@@ -253,8 +386,11 @@ func hear(_ data: Data) {
     func number(_ key: String) -> CGFloat? { return (said[key] as? NSNumber).map { CGFloat($0.doubleValue) }.flatMap { $0.isFinite && abs($0) < 100_000 ? $0 : nil } }
     switch what {
     case "take": take(id, said["name"] as? String ?? "", said["url"] as? String, said["profile"] as? String)
-    case "place": if let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w >= 1, h >= 1 { place(id, CGRect(x: x, y: y, width: w, height: h)) }
+    case "place": if let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w >= 1, h >= 1 { later(id, CGRect(x: x, y: y, width: w, height: h), said["moving"] as? Bool ?? false) }
     case "raise": raise(id)
+    case "fetch": fetch(id)
+    case "shot": shoot(id, (said["number"] as? NSNumber)?.intValue ?? 0)
+    case "pictures": beg(id)
     case "back": wanted[id] = nil; giveBack(id)
     default: break
     }
@@ -290,5 +426,7 @@ Thread.detachNewThread {
     DispatchQueue.main.async { for id in Array(held.keys) { giveBack(id) }; exit(0) }
 }
 Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in look() }
+// macOS ends this app when the person has allowed pictures. Manifest starts it again, and it begins with nothing.
+NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in for id in Array(held.keys) { giveBack(id) } }
 NSApplication.shared.setActivationPolicy(.accessory)
 NSApplication.shared.run()

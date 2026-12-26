@@ -127,6 +127,9 @@ final class Voice: NSObject, WKScriptMessageHandler {
     private var loud = Date()
     private var warned = false
     private var seen = Date()
+    /// Whether the person is at the board. A window that lies on it belongs to it: working in Notion on the board is no reason to stop listening.
+    var isHere: () -> Bool = { NSApp.isActive }
+    private var here = Date()
     private var detail = ""
 
     init(web: WKWebView, port: Int, tools: String) {
@@ -142,7 +145,6 @@ final class Voice: NSObject, WKScriptMessageHandler {
         web.configuration.userContentController.add(self, name: "voice")
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(hidden(_:)), name: NSApplication.didHideNotification, object: nil)
-        center.addObserver(self, selector: #selector(left(_:)), name: NSApplication.didResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(covered(_:)), name: NSWindow.didChangeOcclusionStateNotification, object: nil)
         let desk = NSWorkspace.shared.notificationCenter
         desk.addObserver(self, selector: #selector(asleep(_:)), name: NSWorkspace.willSleepNotification, object: nil)
@@ -254,6 +256,7 @@ final class Voice: NSObject, WKScriptMessageHandler {
         stumbles = 0
         repairs = 0
         seen = Date()
+        here = Date()
         renew()
         clock?.invalidate()
         clock = Timer.scheduledTimer(timeInterval: 0.1, target: self, selector: #selector(beat(_:)), userInfo: nil, repeats: true)
@@ -349,6 +352,8 @@ final class Voice: NSObject, WKScriptMessageHandler {
         tell(["type": "level", "level": level])
         // The page says every other second that it still shows the listening. When it does not, nobody can see it.
         if now.timeIntervalSince(seen) > 8 { stop("unseen"); return }
+        // The board itself can bring another app to the front for a moment, to read it.
+        if isHere() { here = now } else if now.timeIntervalSince(here) > 5 { stop("left"); return }
         if mending { return }
         if now.timeIntervalSince(sounded) > 2.5 { mend(); return }
         if sound.silent > 4, !warned { warned = true; tell(["type": "mute", "microphone": microphone]) }
@@ -469,11 +474,5 @@ final class Voice: NSObject, WKScriptMessageHandler {
         guard on, isCovered else { return }
         let mine = turn
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if self.on, mine == self.turn, self.isCovered { self.stop("hidden") } }
-    }
-    /// The board itself can bring another app to the front for a moment, to read it.
-    @objc private func left(_ note: Notification) {
-        guard on else { return }
-        let mine = turn
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if self.on, mine == self.turn, !NSApp.isActive { self.stop("left") } }
     }
 }

@@ -88,6 +88,16 @@ MainActor.assumeIsolated {
     near.lay([entry("b", 10, url: "https://a.example/")]); out["address"] = [sent.last?["url"] ?? "", sent.last?["profile"] ?? ""]; out["other"] = [does()]
     near.hear(["id": "a", "state": "there"]); near.act("use", "zz"); out["old"] = [does(), states()]
     out["opened"] = opened
+    // Along with its card: every place is sent at once and none waits for an answer. Once it lies still the same place is sent again, and that one is answered.
+    let web = "https://a.example/"
+    near.hear(["id": "b", "state": "there", "pid": 0, "x": 0, "y": 0, "w": 500, "h": 400]); near.hear(["id": "b", "state": "placed", "x": 0, "y": 0, "w": 300, "h": 200]); sent = []; told = []
+    for x in 11...15 { near.lay([.init(id: "b", name: "Notes", url: web, profile: "Default", rect: CGRect(x: Double(x), y: 50, width: 300, height: 200), show: true, moving: true)]) }
+    out["along"] = [sent.count, sent.filter { $0["moving"] as? Bool == true }.count]; sent = []
+    near.lay([entry("b", 15, url: web)]); out["still"] = [sent.count, sent.filter { $0["moving"] != nil }.count]; sent = []
+    // The person dragged the window itself: inside the board its card is told, outside it comes back.
+    near.hear(["id": "b", "state": "moved", "x": 300, "y": Double(first) - 600, "w": 320, "h": 240]); out["dragged"] = [told.last?["type"] ?? "", told.last?["x"] ?? 0, told.last?["y"] ?? 0, told.last?["w"] ?? 0, sent.count]; told = []
+    near.hear(["id": "b", "state": "moved", "x": 9000, "y": 0, "w": 320, "h": 240]); out["outside"] = [told.count, sent.count]; told = []; sent = []
+    for _ in 1...2 { near.hear(["id": "b", "pictures": "on", "shot": "AAAA"]) }; near.hear(["id": "zz", "pictures": "on", "shot": "AAAA"]); out["pictures"] = told.map { "\\($0["type"]!) \\($0["src"] ?? $0["state"] ?? "")" }
     print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 }
 ` });
@@ -99,4 +109,6 @@ MainActor.assumeIsolated {
   assert.deepEqual(got.waits, [[]], 'nothing is sent while an answer is still to come');
   assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself'); assert.deepEqual(got.reload, [['take a'], ['a opening']]);
   assert.deepEqual(got.address, ['https://a.example/', 'Default']); assert.deepEqual(got.other, [['back a', 'take b']]); assert.deepEqual(got.old, [[], ['b opening']]); assert.equal(got.opened, 1);
+  assert.deepEqual(got.along, [5, 5]); assert.deepEqual(got.still, [1, 0]); assert.deepEqual(got.dragged, ['moved', 200, 100, 320, 0]); assert.deepEqual(got.outside, [0, 1]);
+  assert.deepEqual(got.pictures, ['shot data:image/jpeg;base64,AAAA', 'pictures on', 'shot data:image/jpeg;base64,AAAA']);
 });

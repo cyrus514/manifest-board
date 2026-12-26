@@ -216,7 +216,7 @@ const ratio = (value) => { const text = String(value ?? '').trim().toLowerCase()
 /** What a plain command may do when Claude gives it: only what somebody could do by hand on the board itself. */
 const PLAIN_KEYS = new Set(['x', 'y', 'w', 'h', 'color', 'size', 'style', 'shape', 'title', 'text', 'label', 'from', 'to']);
 /** Changes of the view, for the page that asked. Nothing here opens an app, a session or an address, or starts reading anything. */
-const VIEWS = new Set(['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'zoomTo', 'scene', 'pan', 'select', 'theme', 'close', 'state', 'site']);
+const VIEWS = new Set(['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'zoomTo', 'scene', 'pan', 'select', 'theme', 'close', 'state', 'site', 'macApp']);
 const SIDE_WORDS = { left: /\bleft\b/i, right: /\bright\b/i, top: /\b(?:top|above|over)\b/i, bottom: /\b(?:bottom|below|under(?:neath)?|beneath)\b/i };
 /** What makes a thing this thing, whatever its place, size and name: a copy has the same. */
 const core = (item) => JSON.stringify(Object.entries(item).filter(([key]) => !['id', 'n', 'x', 'y', 'w', 'h', 'by', 'at', 'createdAt', 'title', 'points'].includes(key)).sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -258,7 +258,7 @@ const listens = (html) => new Map(html.split(/<\/script\s*>/i).flatMap((part) =>
  * `mend` is for repairing what an earlier answer drew: { of: Map(item id -> the visualId it had), undo }. It touches nothing else, and what it does joins
  * the undo step of that answer, whose lists the store still holds: one Undo takes off the drawing, never only its repair.
  */
-export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null, selection = [], lately = [], cards = [], quick = false, where = 'board' }) {
+export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null, selection = [], lately = [], cards = [], quick = false, where = 'board', opens = {} }) {
   const live = typeof store.record === 'function';
   const shadow = live ? null : copyOf(store.board);
   const board = () => shadow || store.board;
@@ -571,11 +571,13 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const said = words(String(text ?? '')).replace(/\s+/g, ' ').slice(0, 300)
       // Claude knows the colours by the board's names, and the grammar by what people call them.
       .replace(/\bink(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )ink$/i, 'black').replace(/\bpaper(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )paper$/i, 'white'); if (!said) return;
-    const steps = parseAll(said, { board: boardAsSeen(board(), plates), selection: there(selection), recent: there(touched.length ? touched : lately), sessions: cards, viewport, sites: where, by: 'claude' });
+    const steps = parseAll(said, { board: boardAsSeen(board(), plates), selection: there(selection), recent: there(touched.length ? touched : lately), sessions: cards, viewport, ...opens, sites: where, by: 'claude' });
     for (const step of steps) {
       if (step.kind === 'view' && (step.action === 'undo' || step.action === 'redo')) takeBack(step.action, step.args?.times);
       else if (step.kind === 'view' && (VIEWS.has(step.action) || (step.action === 'app' && step.args.do === 'use')) && !(step.action === 'state' && !step.args?.ids?.length)) { if (shown.length < 6) shown.push({ action: step.action, args: step.args || {} }); if (step.say) told.push({ say: ended(step.say), ids: aboutOf(step) }); }
-      else if (step.kind === 'ops' && step.ops.every(isPlain)) carryOut(step);
+      else if (step.kind === 'ops' && step.ops.every(isPlain)) {
+        carryOut(step); const windows = step.ops.filter((op) => op.op === 'add' && op.item.type === 'app' && board().items[op.item.id]).map((op) => op.item.id); if (windows.length) shown.push({ action: 'app', args: { do: 'use', ids: windows } }); // the page of whoever asked opens them
+      }
       else if (step.tone === 'info') same.add(ended(step.say));
       else problems.add(`The board cannot do "${said.length > 60 ? `${said.slice(0, 59).trim()}…` : said}".`);
     }
@@ -914,7 +916,7 @@ const stillSo = (say, then, board) => (say.match(/\d+/g) || []).every((n) => !th
 /** What only the full instruction can make. In a short answer it means that the request was more than a change. */
 const DRAWS = new Set(['draw', 'visual', 'drawing', 'feed', 'video', 'save', 'swarm', 'text', 'shape']);
 
-export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {}, memory = null, sites = () => 'board' }) {
+export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {}, memory = null, sites = () => 'board', opens = () => ({}) }) {
   const visuals = createVisuals({ dataDir, port });
   const room = join(dataDir, 'claude-runs-here'); // an empty folder, so no project instructions are read
   mkdirSync(room, { recursive: true });
@@ -949,6 +951,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === 'string' && store.board.items[id]).slice(0, 200) : []);
     const box = request.viewport; const isBox = box && ['x', 'y', 'w', 'h'].every((key) => Number.isFinite(box[key])) && box.w > 0 && box.h > 0;
     const job = {
+      holds: request.holds === true, // windows of other apps can lie on the board of whoever asks
       id: `j_${randomBytes(8).toString('hex')}`, prompt: String(request.prompt || '').trim().slice(0, 8000), state: 'thinking', say: '', at: null, startedAt: Date.now(), items: [], written: 0,
       targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h, ...(box.scale > 0 && { scale: box.scale }), ...(['x', 'y', 'w', 'h'].every((key) => Number.isFinite(box.clear?.[key])) && { clear: { x: box.clear.x, y: box.clear.y, w: box.clear.w, h: box.clear.h } }) } : null,
       model: MODELS.some((m) => m.id === request.model) ? request.model : DEFAULT_MODEL,
@@ -1005,7 +1008,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       const how = !e.job ? (did ? '' : own) : !over(e.job) ? (did ? '' : 'still being drawn') : e.job.state === 'cancelled' ? 'they stopped it' : e.job.state === 'failed' ? 'it did not work out' : '';
       // What Claude said, unless the deeds say the same already.
       const answer = e.job ? (over(e.job) ? e.job.said || (e.job.state === 'done' ? e.job.say : '') : '') : e.said || '';
-      return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || (answer ? '' : e.did && !e.job ? e.did : 'nothing on the board changed'), ...(answer && answer.replace(/\.$/, '') !== own && { said: answer }), items: deeds.flatMap((d) => d.items.map((i) => i.id)) };
+      return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || (answer ? '' : e.did && !e.job ? e.did : 'nothing on the board changed'), ...(answer && answer.replace(/\.$/, '') !== own && { said: answer }), items: [...new Set([...deeds.flatMap((d) => d.items.map((i) => i.id)), ...(e.job?.acts || []).flatMap((a) => a.args?.ids || []).filter((id) => board.items[id])])] };
     });
   }
   /** The conversation of now, for whoever wants to read it: what was asked, and what the board answered. */
@@ -1121,7 +1124,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       const of = faults && new Map(faults.map((f) => [f.id, job.made.get(f.id).visualId]));
       const drawing = createDrawing({
         feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${name}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport, mend: of && { of, undo: job.undo },
-        quick, selection: job.selection, lately: said.at(-1)?.items || [], cards: sessions.list(), where: sites(),
+        quick, selection: job.selection, lately: said.at(-1)?.items || [], cards: sessions.list(), where: sites(), opens: { ...opens(), holds: job.holds },
         reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && !other.looking && other.at).map((other) => other.at),
         onPlace: ({ x, y, w, h }) => { if (!faults) job.at = { x, y, w, h }; },
       });
@@ -1143,7 +1146,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         tell(job);
       });
       const known = memory?.forRequest([job.prompt, ...(job.heard || [])].join(' '), { since: said[0]?.at ?? talk.find((e) => e.job === job)?.at, most: quick ? 3 : 6 });
-      const common = { memory: known, prompt: job.prompt, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said };
+      const common = { memory: known, prompt: job.prompt, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said, macApps: opens().macApps || [] };
       const message = quick ? buildAct(common) : buildMessage({ ...common, stats: sessions.stats(), apps: apps(), readVisual: visuals.read, ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
       const onText = (text) => { job.written += text.length; parser.push(text); if (!wider) tell(job); };
       if (!quick) model = job.model; const first = hire(job);

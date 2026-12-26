@@ -86,6 +86,6 @@ fi
 # The permission to listen belongs to one exact build. An answer left from the build before would only get in the way, so macOS asks again.
 if [ "$WHERE" = "$HOME/Applications" ]; then for WHAT in Microphone SpeechRecognition; do tccutil reset $WHAT "$ID" >/dev/null 2>&1 || true; done; fi
 # The same for the app that moves windows, when it is a new one: an old answer looks switched on in System Settings and does nothing.
-if [ "$WHERE" = "$HOME/Applications" ] && [ $MOVER = 1 ]; then tccutil reset Accessibility local.manifest.windows >/dev/null 2>&1 || true; fi
+if [ "$WHERE" = "$HOME/Applications" ] && [ $MOVER = 1 ]; then for WHAT in Accessibility ScreenCapture; do tccutil reset $WHAT local.manifest.windows >/dev/null 2>&1 || true; done; fi
 echo "Built $APP"
 pgrep -qf "$APP/Contents/MacOS/Manifest" && echo "Quit and reopen Manifest to use the new version." || true

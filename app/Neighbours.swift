@@ -102,6 +102,8 @@ final class Neighbours {
         var held = false
         var iconSent = false
         var tries = 0 // to find it on the screen
+        var ready = false // it is at its place, so it may lie over the board
+        var loose = false // moved along since its last answer, so the place it was sent to last is not sure
     }
     private(set) var cards: [String: Card] = [:]
     private weak var board: NSView?
@@ -111,6 +113,8 @@ final class Neighbours {
     private var raising = false
     private var raised = false // since the board was last pressed
     private var watching = false
+    private var started = Date.distantPast
+    private var pictures = ""
 
     /// `open` makes the line to the helper and gives back how to say something on it.
     init(board: NSView, tell: @escaping ([String: Any]) -> Void, open: @escaping (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?) = Neighbours.helper) {
@@ -135,8 +139,9 @@ final class Neighbours {
 
     // MARK: What the page says
 
-    struct Entry { let id: String; let name: String; let url: String?; let profile: String?; let rect: CGRect; let show: Bool }
+    struct Entry { let id: String; let name: String; let url: String?; let profile: String?; let rect: CGRect; let show: Bool; var moving = false }
     func lay(_ list: [Entry]) {
+        let before = Set(over), wasHere = isHere
         for id in cards.keys where !list.contains(where: { $0.id == id }) { cards[id] = nil; send?(["do": "back", "id": id]) }
         for one in list {
             if let old = cards[one.id], old.name != one.name { cards[one.id] = nil; send?(["do": "back", "id": one.id]) }
@@ -145,11 +150,23 @@ final class Neighbours {
             card.url = one.url
             card.profile = one.profile
             if one.show { card.rect = one.rect }
+            // Behind the board it stayed where it was. It comes up only once it is at its card again.
+            if one.show, !card.show { card.ready = false; card.target = nil }
             card.show = one.show
             cards[one.id] = card
-            if first { take(one.id) } else { place(one.id) }
+            if first { take(one.id) } else { place(one.id, moving: one.moving) }
         }
-        arrange()
+        let now = Set(over)
+        // "Zoom out" or "delete it", said while they work in that window: the board is what they want to see now, so it comes to the front.
+        if !now.isSuperset(of: before), wasHere, !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        // Along with a card nothing changes in what lies over what, and looking that up would only make it slower.
+        if now != before || !list.contains(where: { $0.moving }) { arrange() }
+    }
+    /// Whether the person is at the board: in it, or in a window that lies on it.
+    var isHere: Bool {
+        if NSApp.isActive { return true }
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
+        return cards.values.contains { $0.held && $0.show && $0.pid == front }
     }
     func has(_ id: String) -> Bool { return cards[id] != nil }
     /// The page is going away; the next one says again where everything is.
@@ -162,6 +179,8 @@ final class Neighbours {
         case "reload": take(id)
         case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current) }
         case "window": leaveFullScreen()
+        case "shot": if card.held, card.number != 0 { send?(["do": "shot", "id": id, "number": card.number]) }
+        case "pictures": send?(["do": "pictures", "id": id])
         default: break
         }
     }
@@ -169,17 +188,27 @@ final class Neighbours {
     private func connect() {
         watch()
         guard send == nil else { return }
+        started = Date()
         send = open({ [weak self] news in MainActor.assumeIsolated { self?.hear(news) } }, { [weak self] in MainActor.assumeIsolated { self?.ended() } })
     }
     private func ended() {
         send = nil
-        for id in cards.keys { cards[id]?.held = false; cards[id]?.waits = false; say(id, "failed", "The part of Manifest that moves windows stopped. Reload starts it again") }
+        pictures = ""
+        // macOS ends it when the person allows pictures. It starts again by itself then, but not over and over.
+        let again = -started.timeIntervalSinceNow > 10
+        for id in Array(cards.keys) {
+            let had = cards[id]?.held ?? false
+            cards[id]?.held = false
+            cards[id]?.waits = false
+            if had, again { take(id) } else { say(id, "failed", "The part of Manifest that moves windows stopped. Reload starts it again") }
+        }
         arrange()
     }
     private func take(_ id: String) {
         guard let card = cards[id] else { return }
         cards[id]?.held = false
         cards[id]?.waits = false
+        cards[id]?.ready = false
         cards[id]?.number = 0
         say(id, "opening")
         connect()
@@ -203,6 +232,11 @@ final class Neighbours {
 
     func hear(_ news: [String: Any]) {
         if news["allowed"] as? Bool == true { for id in cards.keys where cards[id]?.state == "asks" { take(id) }; return }
+        if let id = news["id"] as? String, let now = news["pictures"] as? String {
+            if let shot = news["shot"] as? String, cards[id] != nil { tell(["type": "shot", "id": id, "src": "data:image/jpeg;base64,\(shot)"]) }
+            if now != pictures { pictures = now; tell(["type": "pictures", "state": now]) }
+            return
+        }
         guard let id = news["id"] as? String, let state = news["state"] as? String, let card = cards[id] else { return }
         var icon: String?
         if !card.iconSent, let path = news["path"] as? String { cards[id]?.iconSent = true; icon = Neighbours.icon(path) }
@@ -218,21 +252,30 @@ final class Neighbours {
             cards[id]?.number = number
             if let icon { say(id, card.state, icon: icon) }
             if isFull { say(id, "full") }
-            if card.url != nil { home(from: cards[id]?.pid ?? 0) }
+            home(from: cards[id]?.pid ?? 0)
             place(id)
         case "placed":
-            guard card.held, card.waits, let target = card.target else { return }
+            guard card.held, card.waits else { return }
             cards[id]?.waits = false
+            guard let target = card.target else { place(id); return } // meant for somewhere else by now
             if card.number == 0 { let number = find(id, now); cards[id]?.number = number }
             if cards[id]?.number == 0 {
                 // A window that just opened still grows for a moment, and one on another desktop is not on the screen at all.
                 cards[id]?.tries += 1
-                if card.tries < 20 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.cards[id]?.target = nil; self.place(id) } } else { say(id, "gone", card.url == nil ? "Its window is on another desktop" : "Its window opened on another desktop. Is \(card.name) in full screen there? Take it out of that, then press the button") }
+                if card.tries == 6 { send?(["do": "fetch", "id": id]) }
+                if card.tries < 30 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.cards[id]?.target = nil; self.place(id) } } else { say(id, "gone", card.url == nil ? "Its window is on another desktop" : "Its window opened on another desktop. Is \(card.name) in full screen there? Take it out of that, then press the button") }
                 return
             }
+            cards[id]?.ready = true
             if !isFull { say(id, Neighbours.isSmall(now, for: target) ? "small" : "there") }
             place(id) // it may have moved on meanwhile
             arrange()
+        case "moved":
+            guard card.held else { return }
+            cards[id]?.waits = false
+            cards[id]?.target = nil
+            // Let go outside of the board, it goes back to its card.
+            if let page = onPage(now), let board, board.bounds.contains(CGPoint(x: page.midX, y: page.midY)) { tell(["type": "moved", "id": id, "x": page.minX, "y": page.minY, "w": page.width, "h": page.height]) } else { place(id) }
         default: // asks, gone or failed
             cards[id]?.held = false
             cards[id]?.waits = false
@@ -247,10 +290,13 @@ final class Neighbours {
         NSApp.activate(ignoringOtherApps: true)
     }
     /// Sends a window to where its card is now. While one answer is still to come nothing more is sent, so nothing piles up while the board moves.
-    private func place(_ id: String) {
-        guard let card = cards[id], card.held, card.show, !card.waits, let rect = onScreen(card.rect), rect != card.target else { return }
+    /// `moving`: with its card, in the same size. Such a place needs no answer, and the helper leaves out those it is too late for.
+    private func place(_ id: String, moving: Bool = false) {
+        guard let card = cards[id], card.held, card.show, moving || !card.waits, let rect = onScreen(card.rect), rect != card.target || (card.loose && !moving) else { return }
         if isFull { say(id, "full"); return }
         cards[id]?.target = rect
+        cards[id]?.loose = moving
+        if moving { send?(["do": "place", "id": id, "x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height, "moving": true]); return }
         cards[id]?.waits = true
         send?(["do": "place", "id": id, "x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height])
     }
@@ -266,6 +312,12 @@ final class Neighbours {
         let here = board.isFlipped ? rect : CGRect(x: rect.minX, y: board.bounds.height - rect.maxY, width: rect.width, height: rect.height)
         let at = Neighbours.fromTop(window.convertToScreen(board.convert(here, to: nil)), first: first.frame.height)
         return CGRect(x: at.minX.rounded(), y: at.minY.rounded(), width: at.width.rounded(), height: at.height.rounded())
+    }
+    /// The other way round: where a window on the screen is in the page.
+    private func onPage(_ rect: CGRect) -> CGRect? {
+        guard let board, let window = board.window, let first = NSScreen.screens.first else { return nil }
+        let here = board.convert(window.convertFromScreen(Neighbours.fromTop(rect, first: first.frame.height)), from: nil)
+        return board.isFlipped ? here : CGRect(x: here.minX, y: board.bounds.height - here.maxY, width: here.width, height: here.height)
     }
     private static func icon(_ path: String) -> String? {
         let icon = NSWorkspace.shared.icon(forFile: path)
@@ -302,7 +354,7 @@ final class Neighbours {
         return near[at..<lowest].contains { $0.number != board && !over.contains($0.number) } ? .raise : .below(near[lowest].number)
     }
     private var isFull: Bool { return board?.window?.styleMask.contains(.fullScreen) ?? false }
-    private var over: [String] { return cards.filter { $0.value.show && $0.value.state == "there" && $0.value.number != 0 }.map { $0.key } }
+    private var over: [String] { return cards.filter { $0.value.show && $0.value.ready && $0.value.state == "there" && $0.value.number != 0 }.map { $0.key } }
 
     /// Only while the board is the app in use: nothing here comes to the front while the person is somewhere else.
     private func arrange() {

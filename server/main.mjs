@@ -62,7 +62,7 @@ const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv,
 /** What the Settings panel shows: the choices, and what the board did with them. */
 const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there, browsers: browsers.state() });
 const videos = createVideos({ store, feeds });
-const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites });
+const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
 
 store.on('board', (change) => broadcast('board', change));
 store.on('unsaved', (say) => broadcast('unsaved', { say }));

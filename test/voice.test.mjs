@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { applyOps, emptyBoard } from '../web/js/shared/ops.js';
 import { parseAll } from '../web/js/command/parse.js';
-import { PACE, alike, close, continued, corrected, correctionIn, createSentences, ending, hear, isNoise, isOpen, isOver, isRequest, lesson, likeliest, meant, needsDrawing, othersOf, pauseFor, relearned, restOf, sentenceOf, silence, vocabulary } from '../web/js/voice.js';
+import { PACE, PAUSES, alike, close, continued, corrected, correctionIn, createSentences, ending, hear, isNoise, isOpen, isOver, isRequest, lesson, likeliest, meant, needsDrawing, othersOf, pauseFor, relearned, restOf, sentenceOf, silence, vocabulary } from '../web/js/voice.js';
 
 /** 1 drawing, 2 drawing, 3 note, 4 box, 5 circle, 6 table. */
 function board() {
@@ -153,6 +153,15 @@ test('with a second look the sentence waits for it, and is over at once when it 
   const one = talk(); assert.equal(one.t.look(one.at + 1000), null, 'still waiting'); one.t.heard({ run: 1, text: 'Connect three to five please', final: true, others: ['connect 3 to 9'] }, one.at + 1000);
   assert.deepEqual(one.t.look(one.at + 1050), { over: 'Connect three to five please', others: ['connect 3 to 9'] }, 'a longer hearing starts no new pause');
   const two = talk(); let late = two.at; while (!two.t.look(late)?.over && late < 9000) late += 50; assert.ok(late - two.at > 1000 && late - two.at < 2400, `${late - two.at} ms, and then without it`);
+});
+test('how long it waits is their choice, and it knows when a sentence began', () => {
+  const over = (stretch, text = 'zoom out') => { const t = createSentences({ read, stretch: () => stretch }); t.begin(0); t.heard({ run: 1, text }, 100); t.heard({ run: 1, text, final: true }, 200); let at = 200; while (!t.look(at)?.over && at < 20000) at += 50; assert.equal(t.began, 100); return at - 100; };
+  assert.ok(PAUSES.short < PAUSES.normal && PAUSES.normal < PAUSES.long); assert.ok(over(PAUSES.normal) >= PACE.quick * 1.5, 'time for a breath'); assert.ok(over(PAUSES.long) > over(PAUSES.normal) + 400); assert.ok(over(PAUSES.long, 'draw a chart of my tool calls by day') < 5000);
+});
+test('the names of their apps are known beforehand', () => { assert.ok(vocabulary({ board: board(), macApps: ['Notion', 'zoom.us'] }).includes('Notion')); assert.ok(!vocabulary({ board: board(), macApps: ['Notion'], away: true }).includes('Notion'), 'nothing of theirs goes to Apple'); });
+test('"you keep cutting me off" makes the pause longer', () => {
+  for (const said of ['you keep cutting me off', 'stop cutting me off', "don't cut me off", 'you cut me off', 'let me finish', 'wait longer', 'wait a bit longer before you answer', 'stop interrupting me', "wait until I'm done talking"]) assert.deepEqual(read(said)[0].args, { by: 1 }, said);
+  for (const said of ['answer faster', "don't wait so long", 'you take too long to answer']) assert.deepEqual(read(said)[0].args, { by: -1 }, said); assert.notEqual(read('make 3 longer')[0].action, 'pause');
 });
 test('what a person puts right by hand is learned, and only that', () => {
   assert.deepEqual(lesson('move the budge it note next to 7', 'move the budget note next to 7'), { from: 'budge it', to: 'budget' }); assert.deepEqual(lesson('Moof eight to the left', 'move eight to the left'), { from: 'moof', to: 'move' });

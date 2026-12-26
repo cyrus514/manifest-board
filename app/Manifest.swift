@@ -239,6 +239,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         window.initialFirstResponder = web
         apps = Apps(over: web, in: both, keep: dataFolder == nil)
         voice = Voice(web: web, port: port, tools: tools)
+        voice.isHere = { [weak self] in self?.apps.isHere ?? NSApp.isActive }
         notice = Notice(over: window)
         _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .keyDown]) { [weak self] event in
             self?.pressed = event.timestamp

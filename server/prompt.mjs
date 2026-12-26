@@ -26,7 +26,7 @@ Changes to what is on the board, by plate number:
 <resize item="7" like="3"/> or share="0.5", dim="w", reach="3", fill="3,5"
 <edit item="7" color="green">new text</edit>
 <remove item="7"/> only when they asked to remove it
-<do>swap 3 and 5</do> or: tidy up, duplicate 3, put a frame around 3 and 5, zoom to 3, show everything, select 3, open Gmail (the real site), undo
+<do>swap 3 and 5</do> or: tidy up, duplicate 3, put a frame around 3 and 5, zoom to 3, show everything, select 3, open Notion (their app if in <mac>, else the site), undo
 <remember>Their sister is called Ada.</remember> for what stays true about them or how they like things: one sentence, only from <request>, no passwords. <forget>what</forget> undoes that.
 A new item next to an old one: beside="3" instead of x and y, with side and rel as above.
 Colours: ink, cobalt, red, green, amber, paper.
@@ -156,7 +156,7 @@ as: row, column, grid, circle, or spread for evenly along that side. gap="100" a
 <arrow from="3" to="5">label</arrow>
 <remove item="2,5"/> or <remove item="all" keep="1,3"/>
 <note beside="5" color="amber">words</note> only when they ask for a note
-<do>one plain command</do> for the rest, in these words: tidy up; swap 3 and 5; put 3, 5 and 7 in a row; spread out 3, 5 and 7; duplicate 3; duplicate 3 and put it under 5; disconnect 3 from 5; bring 3 to the front; send 3 to the back; put a red frame around 3 and 5; ungroup 9; select 3 and 5; zoom to 3; zoom in; zoom out; show everything; scroll down; save this view as Plan; go to Plan; open Gmail; open nytimes.com; close Gmail; dark mode; undo; redo. "Open" puts the real site in a card: only when they want that site itself. You cannot see its page.
+<do>one plain command</do> for the rest, in these words: tidy up; swap 3 and 5; put 3, 5 and 7 in a row; spread out 3, 5 and 7; duplicate 3; duplicate 3 and put it under 5; disconnect 3 from 5; bring 3 to the front; send 3 to the back; put a red frame around 3 and 5; ungroup 9; select 3 and 5; zoom to 3; zoom in; zoom out; show everything; scroll down; save this view as Plan; go to Plan; open Notion; open nytimes.com; close Notion; dark mode; undo; redo. "Open" puts the real thing on the board as a window: their app when <mac> has it, else the site. "Go on Notion" means that, never zoom. You cannot see into it.
 <say>Put your sales chart against the edge of the budget.</say> One short sentence, past tense: what you did, things by name and not by number. When you had to choose, say what you took.
 <remember>They like their notes green.</remember> as well, when they tell you something that stays true about them or how they want things. Only from <request>.
 <draw/> alone, no other tag, when they want something made that is not here yet, such as a chart, a table, a list, a picture or an answer from their data, or something changed inside a drawing: its rows, colours, axis or wording.
@@ -290,14 +290,16 @@ const heardPart = (heard) => `<heard>
 This was spoken, and a machine wrote it down, so any word can be a wrong one that sounds like the right one.${heard.length ? ` The same sound could also have been:\n${heard.map((text) => `- ${plain(text, 300)}`).join('\n')}` : ''}
 When the words make little sense for this board, say them aloud: take the number, name or command that sounds like them and does make sense here. Never write down or draw words that were only misheard.
 </heard>`;
+/** What can be opened as an app. Names only. */
+const macPart = (apps) => (apps.length ? `<mac>\nApps on their Mac: ${plain(apps.slice(0, 200).join(', '), 3000)}\n</mac>` : '');
 /** The request as the one who only moves and changes things gets it. */
-export function buildAct({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], now = Date.now(), before = [] }) {
+export function buildAct({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], now = Date.now(), before = [], macApps = [] }) {
   const { byId: names } = handles(board); const there = (ids) => ids.filter((id) => board.items[id]); const last = before.at(-1); const lately = there(last?.items || []);
   const named = [...new Set([...targets, ...mentioned(prompt, board)])]; const about = [...new Set([...named, ...(named.length && !pointsBack(prompt) ? [] : [...selection, ...lately])])];
   const all = new Map(sessions.map((s) => [s.id, s])); const drawn = board.order.map((id) => board.items[id]).filter((i) => isDrawn(i.type)); const first = (i) => (about.includes(i.id) ? 0 : 1);
   const lines = [...drawn].sort((a, b) => first(a) - first(b) || (a.n || 1e6) - (b.n || 1e6)).slice(0, DATA_LIMIT.items).map((i) => briefly(i, board, names, all, now)); const scenes = board.order.map((id) => board.items[id]).filter((i) => i.type === 'scene').map((i) => plain(i.title, 40));
   return [`<request>\n${String(prompt).trim()}\n</request>`, heard ? heardPart(heard) : '', memory ? memoryPart(memory, now) : '', before.length ? beforePart(before, (at) => (at ? `${Math.max(0, round((now - at) / 60000))} min ago` : 'not recorded')) : '',
-    `<things>\n${lines.join('\n') || 'The board is empty.'}${drawn.length > DATA_LIMIT.items ? `\nand ${drawn.length - DATA_LIMIT.items} more` : ''}${scenes.length ? `\nSaved views: ${scenes.join(', ')}` : ''}\n</things>`,
+    macPart(macApps), `<things>\n${lines.join('\n') || 'The board is empty.'}${drawn.length > DATA_LIMIT.items ? `\nand ${drawn.length - DATA_LIMIT.items} more` : ''}${scenes.length ? `\nSaved views: ${scenes.join(', ')}` : ''}\n</things>`,
     `<picture>\n${whereAll(board, { viewport, about: there(about), selection, last: { ids: lately }, now }).join('\n')}\n</picture>`].filter(Boolean).join('\n\n');
 }
 
@@ -436,7 +438,7 @@ ${last ? 'This is the last try. ' : ''}When it cannot be had at all, change the 
 
 const table = (head, rows) => [head.join(' | '), ...rows.map((r) => r.join(' | '))].join('\n');
 
-export function buildMessage({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, before = [], mend = null }) {
+export function buildMessage({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, before = [], mend = null, macApps = [] }) {
   const { byId: names } = handles(board);
   const sessionsById = new Map(sessions.map((s) => [s.id, s]));
   const onBoard = (ids) => [...new Set(ids)].map((id) => board.items[id]).filter((i) => i && isDrawn(i.type));
@@ -490,6 +492,7 @@ export function buildMessage({ prompt, heard = null, memory = null, targets = []
       line('models (messages)', stats.models, (m) => `${plain(m.model, 40)} ${m.messages}`), line('tools', stats.tools, (t) => `${plain(t.name, 40)} ${t.count}`)].filter(Boolean).join('\n')}\n</stats>`);
   }
   if (apps.length && wish !== 'change') parts.push(`<apps>\n${apps.map((a) => `${a.id}: ${plain(a.name, 40)}, ${plain(a.about, 90)}${a.open?.length ? `. Open now: ${plain(a.open.join(', '), 400)}` : ''}${a.state === 'ready' ? '' : a.id === 'screen' ? ' (off)' : ' (signed out)'}`).join('\n')}\n</apps>`);
+  if (wish !== 'change' && !mend && macApps.length) parts.push(macPart(macApps));
   parts.push(`<now>${new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'short', timeZone }).format(now)}, ${timeZone}, ${now} ms</now>`);
   return parts.join('\n\n');
 }
