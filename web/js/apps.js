@@ -58,7 +58,7 @@ export function renderApps(panel, { client, run, open = () => {} }) {
     make('ul', { className: 'apps-here' }, ...OFTEN.map((name) => make('li', {}, make('button', { className: 'btn', 'aria-label': `Open ${name}`, onclick: () => run(`open ${name}`) }, name)))));
 
   function drawOpen() {
-    const { sites, browsers } = client.settings; const say = sites === 'board' ? 'Websites run in a card on the board. Sign in once and they remember you. Say “open Gmail in my browser” for the other way.' : `Websites open in ${browsers?.use || 'your own browser'}, where you are signed in already. Say “open Gmail on the board” to have it in a card instead.`;
+    const { sites, browsers } = client.settings; const say = sites === 'browser' ? `Websites open in ${browsers?.use || 'your own browser'}, where you are signed in already. Say “open Gmail on the board” to have it here.` : sites === 'board' || !browsers?.use ? 'Websites run in a card on the board. Sign in once and they remember you.' : `Websites open on the board, in a small ${browsers.use} window where you are signed in already. Say “open Gmail outside the board” for a normal tab.`;
     if (openWords.firstChild?.data !== say) openWords.replaceChildren(say, ' ', make('button', { className: 'link', onclick: () => open('settings', { at: 'sites' }) }, 'Change this'));
   }
   function draw() {

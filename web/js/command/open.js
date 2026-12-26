@@ -34,6 +34,8 @@ const WORK = [
   [/^(?:open|show|put|launch) (?<what>.+?) in (?:my|the|a) (?:real |normal |own )?(?:web )?browser$/i, 'out'],
   [/^(?:use|let me use|type in|click in|work in) (?<what>.+)$/i, 'use'],
 ];
+/** Away from the board, said outright. */
+const OUT = /,? (?:in its own window|outside(?: of)? the board)$/i;
 /** What the board makes itself when they ask for one, and better than a window beside it. "Open calculator" is the app once the board can hold its window. */
 const MADE_HERE = /^(?:the |a |my )?(?:calculator|clock|stopwatch|timer|to-?do list)$/i;
 
@@ -52,9 +54,9 @@ const SHORT = { vscode: 'visualstudiocode', settingsapp: 'systemsettings', macse
 const onMac = (name, ctx) => { const plain = squeeze(name.replace(/^(?:the|my) /i, '')); const said = SHORT[plain] || plain; return said.length > 1 ? (ctx.macApps || []).find((a) => squeeze(a) === said || squeeze(a.replace(/^(?:Microsoft|Google|Adobe|Apple) | (?:\d{4}|X)$/g, '')) === said) || null : null; };
 
 /** One name: a web app, an address, or an app of this Mac. */
-function target(name, ctx, { sure, mac, asApp = false, opens = false }) {
+function target(name, ctx, { sure, mac, asApp = false, opens = false, out = false }) {
   let what = name.trim(); const one = what.match(/^(?:another|an?(?: (?:new|second|other))?|new|some) (.+)$/i); if (one) { const site = siteCalled(one[1]); if (!site || site.weak) return null; [, what] = one; } if (!what) return null;
-  if (mac) { const app = onMac(what, ctx); return app && { app }; }
+  if (mac) { const app = onMac(what, ctx); if (app || !out) return app && { app }; }
   const address = addressIn(what); if (address) return ctx.by === 'claude' && !isBareAddress(address.url) ? null : address;
   // "The Spotify app" is the one on their Mac, when they have it.
   if (asApp && ctx.holds && ctx.by !== 'claude') { const app = onMac(what, ctx); if (app) return { app }; }
@@ -63,17 +65,24 @@ function target(name, ctx, { sure, mac, asApp = false, opens = false }) {
 }
 const parts = (text) => text.split(/\s*,\s*(?:and |then )?|\s+(?:and|plus|\+|&)\s+(?:also )?(?:open |launch )?/i).filter(Boolean);
 
-/** Where it opens: on the board when they say so or it goes beside something there, else as chosen in Settings. */
-function put(sites, ctx, { near = null, browser = null, board = false, own = false } = {}) {
-  // A window of their real browser on the board: only where the Mac app can hold one, and when it is known which browser that is.
-  if (ctx.holds && ctx.browser && !browser && (own || ctx.sites === 'window')) return add(sites.map((s) => ({ ...s, mac: ctx.browser.name, profile: ctx.browser.profile })), ctx, near);
-  if (near || board || (!browser && (ctx.sites || 'board') === 'board')) return add(sites, ctx, near);
-  return view('site', { sites: sites.map(({ title, url }) => ({ title, url })), ...(browser && !/browser$/i.test(browser) && { browser }) }, `Opened ${listed(sites.map((s) => s.title))} in your browser`);
+/** The browser of theirs that was named, or the one chosen in Settings. Null when it is not known which that is. */
+const browserOf = (said, ctx) => { if (!said) return ctx.browser || null; const plain = squeeze(said); const all = ctx.browsers || []; const name = all.find((b) => squeeze(b) === plain) || all.find((b) => squeeze(b).includes(plain)); return name ? { name } : null; };
+/** Where it opens. On the board it is a small window of their own browser, where they are signed in already; without the Mac app there is no such window.
+ * Away from the board only when they say so, or chose that in Settings. */
+export function put(sites, ctx, { near = null, browser = null, board = false, own = false, out = false } = {}) {
+  const chosen = ctx.sites || 'board'; const here = !out && Boolean(near || board || own || chosen !== 'browser'); const named = browser && !/browser$/i.test(browser) ? browser : null;
+  // Only the page knows whether it can hold a window, so what Claude opens is worked out there.
+  if (ctx.by === 'claude' && chosen === 'window') return view('site', { sites: sites.map(({ title, url }) => ({ title, url })) }, `Opened ${listed(sites.map((s) => s.title))}`);
+  const theirs = here && ctx.holds && (own || browser || chosen !== 'board') ? browserOf(named, ctx) : null; if (theirs) return add(sites.map((s) => ({ ...s, mac: theirs.name })), ctx, near);
+  if (here && !browser && (near || board || ctx.holds || chosen === 'board')) return add(sites, ctx, near);
+  return view('site', { sites: sites.map(({ title, url }) => ({ title, url })), ...(named && { browser: named }) }, `Opened ${listed(sites.map((s) => s.title))} in your browser`);
 }
+/** A website in a small window: wide enough for most sites, with room for the board around it. */
+const MINI = { w: 860, h: 620 };
 function add(sites, ctx, near) {
-  const made = adder(ctx); const ops = []; const { w, h } = DEFAULT_SIZE.app; let { board } = ctx; const moves = [];
+  const made = adder(ctx); const ops = []; let { board } = ctx; const moves = [];
   for (const site of sites) {
-    let at = null; if (near && !ops.length) { const [spot, room] = place(ctx, { w, h }, { near }); at = spot; moves.push(...room); }
+    const { w, h } = site.mac && site.url ? MINI : DEFAULT_SIZE.app; let at = null; if (near && !ops.length) { const [spot, room] = place(ctx, { w, h }, { near }); at = spot; moves.push(...room); }
     at ||= spaceNear(board, w, h, lookingAt(ctx)); const op = made({ type: 'app', title: site.title, app: { ...(site.mac && { mac: site.mac }), ...(site.url && { url: site.url }) }, x: at.x, y: at.y, w, h }); ops.push(op);
     board = { ...board, items: { ...board.items, [op.item.id]: op.item }, order: [...board.order, op.item.id] };
   }
@@ -82,8 +91,8 @@ function add(sites, ctx, near) {
 
 function opening(free, ctx) {
   let cmd = stripTail(stripLead(free)); if (cmd.length > 400 || /\n/.test(cmd)) return null;
-  const theirs = cmd.match(IN_BROWSER); const browser = theirs && !(ctx.by !== 'claude' && WORK.some(([form, what]) => what === 'out' && form.test(cmd) && appsOn(cmd.match(form).groups.what, ctx))) ? theirs.groups.browser : null; if (browser) cmd = theirs.groups.rest;
-  const own = !browser && IN_WINDOW.test(cmd); if (own) cmd = cmd.replace(IN_WINDOW, ''); const board = !browser && (own || ON_BOARD.test(cmd) || ON_BOARD.test(free.replace(/[\s.!?]+$/, ''))); const where = { browser, board, own };
+  const out = OUT.test(cmd); const theirs = cmd.replace(OUT, '').match(IN_BROWSER); const browser = theirs && !(ctx.by !== 'claude' && WORK.some(([form, what]) => what === 'out' && form.test(cmd) && appsOn(cmd.match(form).groups.what, ctx))) ? theirs.groups.browser : null; if (browser) cmd = theirs.groups.rest;
+  const own = !browser && IN_WINDOW.test(cmd); if (own) cmd = cmd.replace(IN_WINDOW, ''); const board = !browser && (own || ON_BOARD.test(cmd) || ON_BOARD.test(free.replace(/[\s.!?]+$/, ''))); const where = { browser, board, own, out }; const chosen = ctx.sites || 'board'; const named = browser && !/browser$/i.test(browser);
   if (ctx.by !== 'claude') for (const form of SEARCH) { const m = cmd.match(form); if (m) { const site = lookup(m.groups.place, m.groups.what.replace(/^["']|["']$/g, '')); if (site) { const done = put([site], ctx, where); return { ...done, say: `Looking up “${m.groups.what}” ${done.kind === 'view' ? 'in your browser' : 'on the board'}` }; } } }
   for (const [form, what] of WORK) { const m = cmd.match(form); if (!m || ctx.by === 'claude') continue; const on = appsOn(m.groups.what, ctx); if (on) return view('app', { do: what, ids: on.map((i) => i.id) }, ''); if (what === 'out') return null; }
   const mac = ON_MAC.test(cmd); const text = mac ? cmd.replace(ON_MAC, '') : cmd;
@@ -91,8 +100,8 @@ function opening(free, ctx) {
     const m = text.match(form); if (!m) continue; const { verb, kind, near } = m.groups; let { what } = m.groups; what = what.replace(/^["'“]|["'”]$/g, '');
     // "Show my Gmail" asks for a drawing of what is in it. "Show Gmail on the board", and all that says open, wants the app itself.
     if (/^(?:show|give|have|get|add|put|place)/i.test(verb) && /^my /i.test(what) && !kind) continue; if (/^twitch$/i.test(what) && !kind && !mac && form === FORMS[0]) return null;
-    const sure = Boolean(kind) || mac; const asApp = /app/i.test(kind || ''); const opens = /^(?:open|launch)/i.test(verb); const away = Boolean(browser) || ((ctx.sites || 'board') === 'browser' && !board && target(what, ctx, { sure, mac, asApp, opens })?.url); const here = !mac && !near && !away && appsOn(what, ctx); if (here && !/\b(?:another|new|second)\b/i.test(cmd)) return here.every((i) => i.app.mac) ? view('app', { do: 'use', ids: here.map((i) => i.id) }, '') : view('zoomTo', { ids: here.map((i) => i.id) }, `${listed(here.map((i) => i.title || i.n))} ${here.length > 1 ? 'are' : 'is'} on the board already`);
-    if (near && !/^(?:it|this|that)$/i.test(what) && isThere(what, ctx) && !sure) continue; const wanted = parts(what).map((name) => target(name, ctx, { sure, mac, asApp, opens })); if (!wanted.length || wanted.length > 8 || wanted.some((t) => !t)) { const whole = target(what, ctx, { sure, mac, asApp, opens }); if (!whole) continue; wanted.splice(0, wanted.length, whole); }
+    const sure = Boolean(kind) || mac; const asApp = /app/i.test(kind || ''); const opens = /^(?:open|launch)/i.test(verb); const away = out || named || (browser && chosen !== 'window') || (chosen === 'browser' && !board && target(what, ctx, { sure, mac, asApp, opens })?.url); const here = !mac && !near && !away && appsOn(what, ctx); if (here && !/\b(?:another|new|second)\b/i.test(cmd)) return here.every((i) => i.app.mac) ? view('app', { do: 'use', ids: here.map((i) => i.id) }, '') : view('zoomTo', { ids: here.map((i) => i.id) }, `${listed(here.map((i) => i.title || i.n))} ${here.length > 1 ? 'are' : 'is'} on the board already`);
+    if (near && !/^(?:it|this|that)$/i.test(what) && isThere(what, ctx) && !sure) continue; const wanted = parts(what).map((name) => target(name, ctx, { sure, mac, asApp, opens, out })); if (!wanted.length || wanted.length > 8 || wanted.some((t) => !t)) { const whole = target(what, ctx, { sure, mac, asApp, opens, out }); if (!whole) continue; wanted.splice(0, wanted.length, whole); }
     // "Bring up my calendar" may as well be a drawing of what is in it, which Claude can make.
     if (/^(?:bring|pull|load|run|start)/i.test(verb) && /^my /i.test(what) && wanted.some((t) => t.weak) && !sure) return null;
     const sites = wanted.filter((t) => t.url); const macs = wanted.filter((t) => t.app).map((t) => t.app); const hold = ctx.holds && !mac && (board || near || ctx.macIn !== 'own');
@@ -109,11 +118,13 @@ function shutting(free, ctx) {
   const cmd = stripTail(stripLead(free)); const m = cmd.match(SHUTS); if (!m) return null; const on = appsOn(m.groups.what, ctx); if (!on) return null;
   const ids = on.map((i) => i.id); return change([{ op: 'remove', ids }], `Closed ${on.length > 4 ? `${on.length} apps` : listed(on.map((i) => i.title || nameOf([i.id], ctx.board)))}`);
 }
-/** "Open websites in Chrome", "always open sites on the board": where they open from now on. */
-const ALWAYS = rx(`^(?:(?:from now on|always|by default|please)[, ]+)*(?:(?:open|launch|run|start|show|put|load)(?: up)?|i want)(?: me)?(?: (?:all|every|my|the|any))*(?: (?:always|by default))? (?:web ?sites?|sites?|web ?pages?|links?|web ?apps?)(?: (?:always|by default|to open|opened|open))* (?:in|on|inside|with|using) (?:(?:my|the|a) )?(?:(?:real|normal|own|usual|default|actual) )?(?<where>${BROWSER}|(?:white ?)?board)(?: browser)?(?: (?:from now on|always|by default|instead))*$`);
+/** "Open websites in Chrome", "always open sites on the board", "outside the board": where they open from now on, and in which browser. */
+const ALWAYS = rx(`^(?:(?:from now on|always|by default|please)[, ]+)*(?:(?:open|launch|run|start|show|put|load)(?: up)?|i want)(?: me)?(?: (?:all|every|my|the|any))*(?: (?:always|by default))? (?:web ?sites?|sites?|web ?pages?|links?|web ?apps?)(?: (?:always|by default|to open|opened|open))* (?:in|on|inside|with|using) (?:(?:my|the|a) )?(?:(?:real|normal|own|usual|default|actual) )?(?<where>${BROWSER}|(?:white ?)?board)(?: browser)?(?<out>,? (?:outside(?: of)?|away from|not on) (?:the )?board)?(?: (?:from now on|always|by default|instead))*$`);
 const MINE = rx(`^(?:(?:from now on|always|please)[, ]+)*(?:use (?<one>${BROWSER}) (?:for (?:all )?(?:my |the )?(?:web ?sites?|sites?|links?|everything)|as (?:my|the) (?:default )?browser)|my (?:default |usual |main )?browser is (?<two>${BROWSER}))(?: from now on)?$`);
+const AWAY = /^(?:(?:from now on|always|please)[, ]+)*(?:open|launch|put|show)(?: (?:all|every|my|the))* (?:web ?sites?|sites?|web ?pages?|links?) outside(?: of)? the board(?: from now on)?$/i;
 function whereTo(free, ctx) {
-  if (ctx.by === 'claude') return null; const cmd = stripTail(stripLead(free)); const m = cmd.match(ALWAYS) || cmd.match(MINE); if (!m) return null; const said = m.groups.where || m.groups.one || m.groups.two;
-  return view('websites', /board$/i.test(said) ? { sites: 'board' } : { sites: 'browser', browser: /^(?:web )?browser$/i.test(said) ? null : said }, '');
+  if (ctx.by === 'claude') return null; const cmd = stripTail(stripLead(free)); if (AWAY.test(cmd)) return view('websites', { sites: 'browser' }, ''); const m = cmd.match(ALWAYS) || cmd.match(MINE); if (!m) return null; const said = m.groups.where || m.groups.one || m.groups.two;
+  if (/board$/i.test(said)) return view('websites', { sites: 'window' }, ''); // naming a browser says which one, and nothing about the board
+  return view('websites', { sites: m.groups.out || ctx.sites === 'browser' ? 'browser' : 'window', browser: /^(?:web )?browser$/i.test(said) ? null : said }, '');
 }
 export const opens = [whereTo, opening, shutting];

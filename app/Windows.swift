@@ -1,7 +1,8 @@
 // Manifest Windows: moves and sizes the window of another app, so that it lies over its card on the board, and puts it back afterwards.
 //
-// That is all it does, and opening the app, or an address in a new window of it, when the person opened that card. It reads no words in a window, presses nothing and types nothing: it only looks at where a window is, how large, of which kind,
-// and whether it is minimised or in full screen. It listens to the Manifest it lies in and to nobody else, and ends together with it.
+// That is all it does, and opening the app, or an address in a small window of the browser, when the person opened that card. Such a small window it closes
+// again together with its card, with the window's own close button, and that is the only thing it ever presses. It reads no words in a window and types
+// nothing: it only looks at where a window is, how large, of which kind, and whether it is minimised or in full screen. It listens to the Manifest it lies in and to nobody else, and ends together with it.
 //
 // It is its own small app so that the permission (System Settings, Privacy & Security, Accessibility) belongs to this file alone and stays valid when
 // the board is updated. Change it only when you must: every new build has to be allowed again. What lies where is worked out in app/Neighbours.swift.
@@ -52,7 +53,7 @@ func put(_ window: AXUIElement, _ rect: CGRect) {
 
 // MARK: The windows it holds
 
-struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect }
+struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool } // made: opened for its card, and gone with it
 var held: [String: Held] = [:]
 var wanted: [String: Int] = [:] // the latest take of each card, so that an older one that still waits stops
 var turns = 0
@@ -69,7 +70,7 @@ func tell(_ news: [String: Any]) {
 }
 func numbers(_ rect: CGRect) -> [String: Any] { return ["x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height] }
 
-/// The browsers built on Chromium open an address in a new window of one profile when they are started once more with these words.
+/// The browsers built on Chromium open an address in a small window of one profile, without tabs and address bar, when they are started once more with these words.
 func isChromium(_ app: URL) -> Bool {
     // Many apps carry Chromium in them; a browser is one that takes addresses.
     let kinds = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
@@ -84,7 +85,7 @@ func open(_ app: URL, _ address: String?, _ profile: String?) {
     guard let address, let url = URL(string: address) else { NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }; return }
     guard isChromium(app) else { NSWorkspace.shared.open([url], withApplicationAt: app, configuration: how) { _, _ in }; return }
     how.createsNewApplicationInstance = true // it hands the address to the one that runs, and ends
-    how.arguments = (profile.map { ["--profile-directory=\($0)"] } ?? []) + ["--new-window", address]
+    how.arguments = (profile.map { ["--profile-directory=\($0)"] } ?? []) + ["--app=\(address)"]
     NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }
 }
 /// Every normal window of an app, its main one first.
@@ -112,7 +113,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     if let one = held[id], !one.app.isTerminated, frame(one.window) != nil, !isOn(one.window, kAXMinimizedAttribute) { there(one); return } // it still has it
     held[id] = nil
     func running() -> [NSRunningApplication] { return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { isUsual($0.bundleURL) && !$0.isTerminated } }
-    let before = address == nil ? [] : running().flatMap(windows), start = Date()
+    let made = address != nil && isChromium(url), before = address == nil ? [] : running().flatMap(windows), start = Date()
     var opened = false
     if address != nil { opened = true; open(url, address, profile) }
     func look() {
@@ -123,21 +124,22 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             var list = windows(app)
             let free = list.filter { one in !held.values.contains { CFEqual($0.window, one) } }
             taken = taken || free.count < list.count
-            // A new window is waited for. Some apps open an address in a window they have: then it is that one, in front.
-            list = address != nil && waited < 6 ? free.filter { one in !before.contains { CFEqual($0, one) } } : free
+            // A new window is waited for. Some browsers open an address in a window they have: then it is that one, in front. The others never lose the
+            // window the person works in to a card.
+            list = made || (address != nil && waited < 6) ? free.filter { one in !before.contains { CFEqual($0, one) } } : free
             let element = AXUIElementCreateApplication(app.processIdentifier)
             if isOn(element, kAXHiddenAttribute) { AXUIElementSetAttributeValue(element, kAXHiddenAttribute as CFString, kCFBooleanFalse) }
             guard let window = list.first(where: { !isOn($0, kAXMinimizedAttribute) }) ?? list.first else { continue }
             if isOn(window, "AXFullScreen") { full = true; AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse); continue }
             if isOn(window, kAXMinimizedAttribute) { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse); continue } // it is taken once it is out
             guard let was = frame(window) else { continue }
-            let one = Held(window: window, app: app, was: was)
+            let one = Held(window: window, app: app, was: was, made: made)
             held[id] = one
             there(one)
             return
         }
         if waited > (taken && address == nil ? 5 : 15) {
-            tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen" : taken ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
+            tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen" : taken && address == nil ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
             return
         }
         if !opened, !full { opened = true; open(url, nil, nil) }
@@ -158,7 +160,11 @@ func raise(_ id: String) {
     AXUIElementSetAttributeValue(one.window, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(one.window, kAXRaiseAction as CFString)
 }
-func giveBack(_ id: String) { if let one = held.removeValue(forKey: id), AXIsProcessTrusted() { put(one.window, one.was) } }
+/// An app's window goes back to where it was. One that was opened for its card is closed: a page with something unsaved still asks first, as with any press on that button.
+func giveBack(_ id: String) {
+    guard let one = held.removeValue(forKey: id), AXIsProcessTrusted() else { return }
+    if one.made, let button = value(one.window, kAXCloseButtonAttribute).found, CFGetTypeID(button) == AXUIElementGetTypeID() { AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) } else { put(one.window, one.was) }
+}
 func drop(_ id: String) { held[id] = nil; tell(["id": id, "state": "gone"]) }
 
 func look() {
@@ -218,7 +224,7 @@ Thread.detachNewThread {
         rest.append(contentsOf: bytes[0..<n])
         while let stop = rest.firstIndex(of: 10) { let one = Data(rest[rest.startIndex..<stop]); rest = Data(rest[rest.index(after: stop)...]); DispatchQueue.main.async { hear(one) } }
     }
-    // Manifest is gone, however it ended: every window goes back to where it was.
+    // Manifest is gone, however it ended: every window goes back to where it was, and the small ones close.
     DispatchQueue.main.async { for id in Array(held.keys) { giveBack(id) }; exit(0) }
 }
 Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in look() }

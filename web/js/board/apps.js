@@ -57,7 +57,7 @@ export function createApps(ctx) {
     view.doors = make('div', 'app-doors'); view.retry = labelled('btn', 'refresh-cw', 'Try again'); view.away = make('a', 'btn'); view.away.target = '_blank'; view.away.rel = 'noopener noreferrer'; view.away.innerHTML = icon('external-link', 16); view.away.append(make('span', '', 'Open in your browser'));
     view.doors.append(view.retry, view.away); view.cover.append(globe, view.note, view.doors); view.shield = make('div', 'app-shield'); stage.append(view.picture, view.shield, view.cover); view.body.append(head, stage);
     view.page = {}; view.back.addEventListener('click', () => work('back', view.id)); view.again.addEventListener('click', () => work('reload', view.id)); view.retry.addEventListener('click', () => work('reload', view.id));
-    view.use.addEventListener('click', () => use(view.id, using !== view.id));
+    view.use.addEventListener('click', () => use(view.id, using !== view.id)); view.out.addEventListener('click', (event) => { if (through(view)) event.preventDefault(); });
     // One press on the page starts using it. A drag that ends there moved the card, and is none.
     let from = null; view.shield.addEventListener('pointerdown', (event) => { from = [event.clientX, event.clientY]; });
     view.shield.addEventListener('click', (event) => { const held = from && Math.hypot(event.clientX - from[0], event.clientY - from[1]) < 4; from = null; if (held && ctx.tool === 'select' && !event.shiftKey && !event.altKey) use(view.id); });
@@ -67,7 +67,7 @@ export function createApps(ctx) {
   const say = (el, text) => { if (el.textContent !== text) el.textContent = text; }; const show = (el, on) => { if (el.hidden === on) el.hidden = !on; };
   /** What a card says about the window it holds, and what its button does. Without `send` the button asks for the window. */
   const DOORS = {
-    away: { say: (name) => `${name} opens in its own window. The board can hold that window here`, door: 'Bring it here' }, opening: { say: (name) => `Opening ${name}` },
+    away: { say: (name, why, through) => (through ? `${name} opens here through ${through}, where you are signed in` : `${name} opens in its own window. The board can hold that window here`), door: 'Bring it here' }, opening: { say: (name) => `Opening ${name}` },
     asks: { say: () => 'Your Mac asks once whether Manifest may move windows. Press Allow, then switch on Manifest Windows in the list', door: 'Allow', send: 'allow' },
     there: { say: (name) => `${name} is behind the board. It comes back when this card is in view and large enough` }, gone: { say: (name) => `${name} was closed`, door: 'Open it again', send: 'reload' },
     small: { say: (name) => `${name} does not get as small as this card. Zoom in, or make the card larger` }, full: { say: () => 'While the board fills the whole screen, no other window can lie on it', door: 'Leave full screen', send: 'window' },
@@ -76,14 +76,14 @@ export function createApps(ctx) {
   function faceOfWindow(view, it) {
     const app = it.app.mac; const name = `${it.n || ''} ${it.title || app}`.trim(); const how = DOORS[held.has(view.id) ? view.state || 'opening' : 'away']; if (!view.editing) say(view.words, it.title || app); say(view.by, it.app.url ? `${hostOf(it.app.url)}, in ${app}` : app === it.title ? 'On your Mac' : app);
     for (const el of [view.back, view.again, view.out, view.retry, view.away]) show(el, false); show(view.use, Boolean(mac) && held.has(view.id) && view.state === 'there'); say(view.use.lastChild, 'Use'); view.use.setAttribute('aria-label', `Use ${name}`);
-    say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, true); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how.door);
+    say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why, it.app.url && app) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, true); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how === DOORS.away && it.app.url ? 'Open it here' : how.door);
     view.el.classList.toggle('is-using', false); view.el.classList.toggle('is-window', true);
   }
   /** Asks for the window of a card. The rest goes by where the card lies. */
   function hold(id) { if (held.has(id)) return; const view = views.get(id); if (!view) return; held.add(id); view.state = 'opening'; view.why = ''; face(view); lay(); }
   function paint(view, it) {
-    if (it.app.mac) { faceOfWindow(view, it); lay(); return; }
-    show(view.door, false);
+    if (it.app.mac) { awake.delete(view.id); faceOfWindow(view, it); lay(); return; }
+    held.delete(view.id); view.el.classList.remove('is-window'); show(view.door, false);
     if (view.url !== it.app.url) { view.url = it.app.url; view.page = {}; view.failed = null; view.picture.hidden = true; view.picture.removeAttribute('src'); view.out.href = it.app.url; view.away.href = it.app.url; }
     face(view, it); lay();
   }
@@ -149,6 +149,11 @@ export function createApps(ctx) {
     face(view);
   };
 
+  /** Gives a card with sign-ins of its own a window of their own browser in its place. Tells whether it could, and whether they want websites that way. */
+  function through(view) {
+    const it = saved(view.id); const { sites, browsers } = client.settings; if (!mac || !it?.app.url || it.app.mac || sites !== 'window' || !browsers?.use) return false;
+    if (!ctx.commit([{ op: 'update', id: view.id, patch: { app: { mac: browsers.use, url: it.app.url } } }], `${it.title || it.n} now opens through ${browsers.use}`)) return false; hold(view.id); return true;
+  }
   /** The page that is open in the card, in their own browser. Where the board cannot start one, the browser it runs in opens it. */
   function out(view, it) { const url = view.page.url || it.app.url; client.openSite({ url, title: it.title }).catch(() => window.open(url, '_blank', 'noopener')); }
   /** A command about one app, done and put into words. */
@@ -156,10 +161,11 @@ export function createApps(ctx) {
     const view = views.get(id); const it = saved(id); if (!view || !it) return { say: 'That app is no longer on the board', tone: 'problem' }; const name = it.title || String(it.n);
     if (it.app.mac) {
       if (!mac) return { say: `${it.app.mac} can lie on the board only in the Manifest app on your Mac`, tone: 'problem' };
-      if (what === 'use') { ctx.show?.([id]); const fresh = !held.has(id); use(id); return { say: fresh ? `Bringing ${name} here` : `You can use ${name} now` }; }
+      if (what === 'use' || (what === 'out' && it.app.url)) { ctx.show?.([id]); const fresh = !held.has(id); use(id); return { say: fresh ? `Bringing ${name} here` : `You can use ${name} now` }; }
       if (what === 'reload') { hold(id); send({ do: 'reload', id }); return { say: `Looking for the window of ${name} again` }; }
       return { say: what === 'back' ? `Press Back in ${name} itself` : `${name} is in its own window already` };
     }
+    if (what === 'out' && through(view)) return { say: `${name} now opens here through ${client.settings.browsers.use}` };
     if (what === 'out') { out(view, it); return { say: `Opened ${name} in your browser` }; }
     if (!mac) return { say: `${name} runs in the Manifest app on your Mac, not in a browser`, tone: 'problem' };
     if (what === 'use') { use(id); return { say: `You can use ${name} now. Press anywhere else on the board when you are done` }; }

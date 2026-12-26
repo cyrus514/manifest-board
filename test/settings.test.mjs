@@ -17,13 +17,17 @@ const dirOf = (t) => { const dir = mkdtempSync(join(tmpdir(), 'manifest-settings
 const MINUTE = 60_000; const HOUR = 60 * MINUTE;
 
 test('there is no limit until the person sets one, and what they chose is kept', (t) => {
-  const dataDir = dirOf(t); const s = createSettings({ dataDir }); assert.deepEqual(s.all(), { asksPerHour: null, sites: 'browser', browser: null, apps: 'board' });
-  const at = (n) => ({ asksPerHour: n, sites: 'browser', browser: null, apps: 'board' }); assert.deepEqual(s.set({ asksPerHour: 30 }), at(30)); assert.deepEqual(createSettings({ dataDir }).all(), at(30), 'also after a restart');
+  const dataDir = dirOf(t); const s = createSettings({ dataDir }); assert.deepEqual(s.all(), { asksPerHour: null, sites: 'window', browser: null, apps: 'board' });
+  const at = (n) => ({ asksPerHour: n, sites: 'window', browser: null, apps: 'board' }); assert.deepEqual(s.set({ asksPerHour: 30 }), at(30)); assert.deepEqual(createSettings({ dataDir }).all(), at(30), 'also after a restart');
   for (const odd of [0, -1, 1001, 2.5, '30', NaN, undefined, {}]) assert.throws(() => s.set({ asksPerHour: odd }), /from 1 to 1000 questions an hour/); assert.throws(() => s.set({ colour: 'red' }), /no such setting/); assert.throws(() => s.set(null), /no such setting/); assert.deepEqual(s.all(), at(30));
   assert.deepEqual(s.set({ asksPerHour: null }), at(null)); assert.equal(JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')).asksPerHour, null);
 });
 test('a settings file that is damaged or changed by hand means no limit, never a stop', (t) => {
-  for (const text of ['', '{"asksPerHour":', 'null', '[]', '{"asksPerHour":"many"}', '{"asksPerHour":-4}', '{"sites":"moon","browser":"<b>"}']) { const dataDir = dirOf(t); writeFileSync(join(dataDir, 'settings.json'), text); assert.deepEqual(createSettings({ dataDir }).all(), { asksPerHour: null, sites: 'browser', browser: null, apps: 'board' }, text); }
+  for (const text of ['', '{"asksPerHour":', 'null', '[]', '{"asksPerHour":"many"}', '{"asksPerHour":-4}', '{"sites":"moon","browser":"<b>"}']) { const dataDir = dirOf(t); writeFileSync(join(dataDir, 'settings.json'), text); assert.deepEqual(createSettings({ dataDir }).all(), { asksPerHour: null, sites: 'window', browser: null, apps: 'board' }, text); }
+});
+test('"in the browser" from before anybody could mean it is no choice, and one made now is kept', (t) => {
+  const dataDir = dirOf(t); const file = join(dataDir, 'settings.json'); writeFileSync(file, '{"asksPerHour":30,"sites":"browser","browser":"Helium","apps":"own"}'); const s = createSettings({ dataDir }); assert.deepEqual(s.all(), { asksPerHour: 30, sites: 'window', browser: 'Helium', apps: 'own' });
+  s.set({ sites: 'browser' }); assert.equal(createSettings({ dataDir }).all().sites, 'browser'); s.set({ asksPerHour: 5 }); assert.equal(createSettings({ dataDir }).all().sites, 'browser'); assert.equal('v' in s.all(), false);
 });
 test('where websites open is kept', (t) => {
   const dataDir = dirOf(t); const s = createSettings({ dataDir }); s.set({ sites: 'board' }); s.set({ browser: 'Google Chrome' }); assert.deepEqual(createSettings({ dataDir }).all(), { asksPerHour: null, sites: 'board', browser: 'Google Chrome', apps: 'board' });

@@ -43,6 +43,7 @@ test('where a website opens is what was chosen, unless the sentence says otherwi
   assert.equal(read('draw a chart in chrome colors', 'browser')[0], 'ai');
 });
 test('where websites open can be chosen by voice', () => {
-  for (const said of ['open websites in chrome', 'use chrome for websites', 'my browser is chrome', 'from now on open sites in chrome']) assert.deepEqual(read(said, 'board'), ['websites', { sites: 'browser', browser: 'chrome' }], said);
-  assert.deepEqual(read('always open websites on the board', 'browser'), ['websites', { sites: 'board' }]); assert.deepEqual(read('open links in my browser', 'board'), ['websites', { sites: 'browser', browser: null }]);
+  for (const said of ['open websites in chrome', 'use chrome for websites', 'my browser is chrome', 'from now on open sites in chrome']) { assert.deepEqual(read(said, 'board'), ['websites', { sites: 'window', browser: 'chrome' }], said); assert.deepEqual(read(said, 'browser'), ['websites', { sites: 'browser', browser: 'chrome' }], said); }
+  assert.deepEqual(read('always open websites on the board', 'browser'), ['websites', { sites: 'window' }]); assert.deepEqual(read('open links in my browser', 'board'), ['websites', { sites: 'window', browser: null }]);
+  for (const said of ['open websites outside the board', 'always open links outside of the board']) assert.deepEqual(read(said, 'window'), ['websites', { sites: 'browser' }], said); assert.deepEqual(read('open websites in chrome outside the board', 'window'), ['websites', { sites: 'browser', browser: 'chrome' }]);
 });

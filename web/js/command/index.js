@@ -3,6 +3,7 @@ import { icon } from '../shared/icons.js';
 import { boundsOf, numbered, sayMoved } from '../shared/ops.js';
 import { listed, nameOf } from './words.js';
 import { boxesOf, parseAll, remember, touched } from './parse.js';
+import { put } from './open.js';
 import { suggest } from './suggest.js';
 import { showVideos } from './video.js';
 
@@ -105,7 +106,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, browsers: (client.settings.browsers?.list || []).map((b) => b.name), busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -137,15 +138,16 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     openSession({ sessionId }) { openSession(sessionId); },
     async swarm({ id }) { await onSwarm(client.board.items[id]); return { say: line.textContent, buttons: shown.buttons }; },
     app({ do: what, ids }) { const done = ids.map((id) => board.apps.work(what, id)); return done.length > 1 && what === 'reload' ? { say: `Reloading ${done.length} apps` } : done[0]; },
-    /** A website in their own browser, where they are signed in and where Claude's extension is. */
+    /** A website in their own browser, where they are signed in and where Claude's extension is. What Claude opened comes on the board here, when it can. */
     async site({ sites, browser, unasked }) {
+      const here = unasked && board.apps.holds && put(sites, context()); if (here?.kind === 'ops') { const made = client.dispatch(here.ops, here.label).length; if (made) bring(here.ops); return { say: here.say, buttons: made ? [UNDO(client.last)] : [] }; }
       let into = null; for (const { url, title } of sites) { try { into = await client.openSite({ url, title, browser, ...(!unasked && { said: history.at(-1) }) }); } catch (error) { return { say: sentence(error.message), tone: 'problem', buttons: [['Settings', 'settings', () => openPanel('settings', { at: 'sites' })]] }; } }
       return { say: `Opened ${listed(sites.map((s) => s.title))} in ${into?.browser || 'your browser'}` };
     },
     /** Where websites open from now on. */
     async websites({ sites, browser = null }) {
       const { list = [] } = client.settings.browsers || {}; const bare = (text) => text.toLowerCase().replace(/[^a-z]+/g, ''); const one = browser && (list.find((b) => bare(b.name) === bare(browser)) || list.find((b) => bare(b.name).includes(bare(browser)))); if (browser && !one) return { say: `${upper(browser)} is not on this Mac`, tone: 'problem' };
-      await client.choose({ sites, ...(sites === 'browser' && { browser: one?.name || null }) }); return { say: sites === 'board' ? 'Websites now open in a card on the board' : `Websites now open in ${client.settings.browsers?.use || 'your browser'}` };
+      await client.choose({ sites, ...(one && { browser: one.name }) }); const use = client.settings.browsers?.use; return { say: sites === 'browser' ? `Websites now open in ${use || 'your browser'}, outside the board` : `Websites now open on the board${use ? `, through ${use}` : ''}` };
     },
     async macApp({ names }) {
       const open = []; for (const name of names) { try { open.push((await client.openMacApp(name, history.at(-1))).name); } catch (error) { return { say: sentence(error.message), tone: 'problem' }; } }
@@ -224,6 +226,15 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   };
   let goOn = null; // stops waiting for the person to allow something
 
+  /** What was just opened takes the keys and the pointer at once, as a window does. A window is shown only while its card is large enough. */
+  function bring(ops) {
+    const apps = ops.filter((o) => o.op === 'add' && o.item.type === 'app').map((o) => o.item); const windows = apps.filter((i) => i.app.mac).map((i) => i.id); if (!board.apps.runs || (!windows.length && apps.length !== 1)) return false;
+    if (windows.length) {
+      // Several come into view together only when each is still large enough then. Otherwise the first does, and the others open once somebody goes there.
+      const v = board.viewport(); const room = v.clear || v; const all = boundsOf(client.board, windows); const together = windows.length > 1 && all && Math.min(room.w / all.w, room.h / all.h) * v.scale >= 0.65;
+      if (together) board.fit(windows); else if (windows.length > 1 || v.scale < 0.7) board.fit([windows[0]]); else board.reveal([windows[0]]);
+    } for (const id of windows.length ? windows : [apps[0].id]) board.apps.use(id); return true;
+  }
   /** Runs what was said. Resolves to { ok, say } once it is done, or once Claude has started. `keep` leaves what is being typed alone. `heard`: it was spoken, and this is what else it could have been. */
   async function run(text, { fromBar = false, keep = false, heard = null } = {}) {
     const words = String(text || '').trim();
@@ -247,8 +258,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
           buttons = changes.length ? [UNDO(...changes)] : [];
           if (part.scene) scene = part.scene;
           if (part.fit) board.fit(); else if (part.reveal?.length) board.reveal(part.reveal);
-          // What was just opened takes the keys and the pointer at once, as a window does.
-          const apps = part.ops.filter((o) => o.op === 'add' && o.item.type === 'app'); if (apps.length === 1 && board.apps.runs) { if (apps[0].item.app.mac) board.fit([apps[0].item.id]); board.apps.use(apps[0].item.id); focus = false; }
+          if (bring(part.ops)) focus = false;
         } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
         if (!['say', 'instead'].includes(part.action)) last = { ...remember(part, words, was, client.board), changes: changes.slice(count), ...(LOOKS.includes(part.action) && { view }) };

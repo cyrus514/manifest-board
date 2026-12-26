@@ -574,7 +574,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const steps = parseAll(said, { board: boardAsSeen(board(), plates), selection: there(selection), recent: there(touched.length ? touched : lately), sessions: cards, viewport, sites: where, by: 'claude' });
     for (const step of steps) {
       if (step.kind === 'view' && (step.action === 'undo' || step.action === 'redo')) takeBack(step.action, step.args?.times);
-      else if (step.kind === 'view' && VIEWS.has(step.action) && !(step.action === 'state' && !step.args?.ids?.length)) { if (shown.length < 6) shown.push({ action: step.action, args: step.args || {} }); if (step.say) told.push({ say: ended(step.say), ids: aboutOf(step) }); }
+      else if (step.kind === 'view' && (VIEWS.has(step.action) || (step.action === 'app' && step.args.do === 'use')) && !(step.action === 'state' && !step.args?.ids?.length)) { if (shown.length < 6) shown.push({ action: step.action, args: step.args || {} }); if (step.say) told.push({ say: ended(step.say), ids: aboutOf(step) }); }
       else if (step.kind === 'ops' && step.ops.every(isPlain)) carryOut(step);
       else if (step.tone === 'info') same.add(ended(step.say));
       else problems.add(`The board cannot do "${said.length > 60 ? `${said.slice(0, 59).trim()}…` : said}".`);
