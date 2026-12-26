@@ -116,6 +116,8 @@ Finds the one somebody means (a link, words to search for, a channel's newest, w
 - App to page, `window.manifestApps`: `{type:'page', id, title, url, back}`, `{type:'shot', id, src}` a picture for while the page is hidden (zooming, a pop-up, far away), `{type:'failed', id, why}`.
 - A page takes the pointer and the keys only while it is in use. At most 8 run at a time.
 - Kept apart from the board: cookies of its own, no message handlers, no address on this Mac or the home network, no other scheme than https, no camera. Pictures stay in the window and are never saved or sent to Claude, who knows only the name and the site.
+- **Apps of the Mac are the main thing the board is for.** "Open X" (`web/js/command/open.js`) asks in this order: is it an app on this Mac (`macApps`, `app: {mac}`)? If not, a website? "No, the website" and "no, the app" turn the card into the other one. Claude may open apps too, by name only.
+- Windows of apps and browsers: while a card or the board moves, a `lay` carries `moving`, and the window is only moved, never resized, without waiting for an answer. `{type:'moved', id, x, y, w, h}` says that the person dragged the window itself; the card follows. `{do:'pictures'}` asks for the second, optional permission (Screen Recording); with it a picture stands in where a window cannot lie (zoomed far out, being dragged off). Pictures stay in the window.
 - Claude may open a known name or a bare site with `<do>`, never an address with a path, a question or an unknown part in front: that could carry something out.
 
 ## Memory: `server/memory.mjs`

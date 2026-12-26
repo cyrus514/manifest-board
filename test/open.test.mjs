@@ -93,6 +93,11 @@ test('"No, the app" and "I meant the website" turn the card into the other one',
   const say = (said, app, more = {}) => { const board = emptyBoard(); applyOps(board, [{ op: 'add', item: card(app) }]); return parseAll(said, { board, sessions: [], selection: [], recent: ['a'], macApps: ['Notion'], sites: 'window', holds: true, macIn: 'board', browser: { name: 'Google Chrome' }, browsers: ['Google Chrome'], viewport: { x: 0, y: 0, w: 1440, h: 900, scale: 1 }, ...more }); };
   for (const said of ['no, the app', 'no i meant the app', 'not the website, the app', 'I want the app instead', 'use the desktop app', 'not the website']) assert.deepEqual(say(said, web)[0].ops?.[0].patch.app, { mac: 'Notion' }, said);
   for (const said of ['no, the website', 'i meant the website', 'the web version', 'not the app']) assert.deepEqual(say(said, { mac: 'Notion' })[0].ops?.[0].patch.app, web, said);
+  // The card was moved by hand since, so "it" is not known any more. A correction still means the app that came last.
+  for (const said of ['no, the website', 'no i meant the website', 'sorry, the web version']) assert.deepEqual(say(said, { mac: 'Notion' }, { recent: [] })[0].ops?.[0].patch.app, web, said);
+  assert.equal(say('the website', { mac: 'Notion' }, { recent: [] })[0].ops, undefined, 'no correction');
+  const last = { kind: 'ops', ids: ['a'], both: ['a'], moved: [40, 0], grew: [1, 1], text: 'move notion right' };
+  assert.deepEqual(say('no, the website', { mac: 'Notion' }, { last })[0].ops?.[0].patch.app, web, 'also right after it was moved');
   assert.equal(say('no, the app', web, { macApps: [] })[0].kind, 'problem'); assert.equal(say('the app', { mac: 'Notion' })[0].tone, 'info');
   // The website is there, and they ask for the app: that is another card.
   assert.deepEqual(say('open notion', web)[0].ops?.[0].item.app, { mac: 'Notion' }); assert.equal(say('open notion', { mac: 'Notion' })[0].args.do, 'use'); assert.equal(say('go to notion', web)[0].args.do, 'use');

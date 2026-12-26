@@ -109,9 +109,12 @@ function add(sites, ctx, near) {
 /** "No, the app", "I meant the website": the card that was just opened turns into the other one of the two. */
 const THE_OTHER = /^(?:(?:no|nope|sorry|wait|actually|not that(?: one)?|wrong one)[\s,.]+)*(?:not the (?:web ?site|site|web ?page|page|browser|web version|app)[\s,.]+(?:but )?)?(?:(?:i (?:meant?|want(?:ed)?|said|need(?:ed)?)|use|open|give me|show me|switch(?: it)? to|make it|it's|do) )*(?:the |my |an? )?(?:(?:real|actual|normal|own) )*(?<kind>(?:desktop |mac )?app(?:lication)?|web ?site|site|web version|browser version|web ?page)(?: version| one)?(?: (?:of|for) (?:it|that|this))?(?:[\s,.]+not (?:the )?(?:web ?site|site|web ?page|browser|web version|app))?(?: instead)?$/i;
 const NOT_ONE = /^(?:(?:no|nope|sorry|wait|actually)[\s,.]+)*not the (?<not>web ?site|site|web ?page|page|browser|web version|app)(?: version)?$/i;
-function other(free, ctx) {
+const CORRECTS = /^(?:no|nope|sorry|wait|actually|wrong one|not|i (?:meant?|said))\b/i;
+export function other(free, ctx) {
   if (ctx.by === 'claude') return null; const cmd = straightened(free); const m = cmd.match(THE_OTHER); const not = !m && cmd.match(NOT_ONE); if (!m && !not) return null;
-  const near = [...(ctx.selection || []), ...(ctx.recent || [])].map((id) => ctx.board.items[id]).find(isApp); if (!near?.title) return null;
+  // Moved by hand or looked at since: then the app card that came last, when it is said as a correction.
+  const last = () => (CORRECTS.test(cmd) || CORRECTS.test(ctx.raw || '') ? Object.values(ctx.board.items).filter(isApp).sort((a, b) => (b.n || 0) - (a.n || 0))[0] : null);
+  const near = [...(ctx.selection || []), ...(ctx.recent || [])].map((id) => ctx.board.items[id]).find(isApp) || last(); if (!near?.title) return null;
   const app = m ? /app/i.test(m.groups.kind) : !/app/i.test(not.groups.not); const mac = app && onMac(near.title, ctx); const site = !app && siteCalled(near.title); const theirs = site && ctx.holds && browserOf(null, ctx);
   if (app === !near.app.url) return { kind: 'problem', tone: 'info', say: `${near.title} is the ${app ? 'app' : 'website'} already`, fixes: true };
   if (!mac && !site) return { kind: 'problem', tone: 'info', say: app ? `There is no app called ${near.title} on this Mac, so it stays a website` : `I know no website for ${near.title}`, fixes: true };

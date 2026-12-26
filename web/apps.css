@@ -9,9 +9,10 @@
 .app-picture[hidden], .app-cover[hidden], .app-doors > [hidden] { display: none; }
 .app-cover { display: grid; place-content: center; justify-items: center; gap: var(--space-sm); padding: var(--space-lg); text-align: center; color: var(--color-ink); background: var(--color-paper); pointer-events: none; }
 .app-globe { color: var(--color-muted); }
-.app-note { max-width: 40ch; margin: 0; font-size: var(--text-md); line-height: 1.45; }
+.app-note { max-width: 40ch; margin: 0; font-size: calc(var(--text-md) * var(--grow)); line-height: 1.45; }
 .app-doors { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
-.app-doors .btn { min-height: 44px; pointer-events: auto; text-decoration: none; }
+.app-doors .btn { min-height: calc(44px * var(--grow)); padding-inline: calc(16px * var(--grow)); border-radius: calc(22px * var(--grow)); font-size: calc(var(--text-sm) * var(--grow)); pointer-events: auto; text-decoration: none; }
+.app-cover svg { width: calc(20px * var(--grow)); height: calc(20px * var(--grow)); }
 .item--app.is-using .app-shield { pointer-events: none; }
 @container visual-head (max-width: 620px) { .app-out span, .app-again span, .app-back span { display: none; } .item--app .video-by { min-width: 0; } }
 @container visual-head (max-width: 400px) { .app-out { display: none; } }

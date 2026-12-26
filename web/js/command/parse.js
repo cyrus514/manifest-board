@@ -9,7 +9,7 @@ import { looking, plainZoom } from './look.js';
 import { choosing } from './settings.js';
 import { withContents } from '../shared/place.js';
 import { videos } from './video.js';
-import { opens } from './open.js';
+import { opens, other } from './open.js';
 import { remembering } from './memory.js';
 import { mend, working } from './work.js';
 import { COLOR, elsewhere, BOARD_COLOR, listed, named, NUMBER, noSuch, numbersFor, Problem, refs, straighten, stripLead, stripTail, wordToNumber } from './words.js';
@@ -24,7 +24,7 @@ const context = (ctx = {}) => ({ selection: [], recent: [], sessions: [], source
  * A 'problem' is certain: there is nothing to do. What was only not understood goes to Claude, and `otherwise` is what to say when Claude cannot be asked.
  */
 export function parse(text, options) {
-  const ctx = context(options); const raw = straighten(text);
+  const raw = straighten(text); const ctx = { ...context(options), raw };
   const free = (stripLead(raw) || raw).replace(FIRST, ''); const cmd = plainZoom(stripTail(free)).replace(/\bclaude(?:'s)?(?: code)? (?=sessions?\b)/gi, '').replace(/^(?:(?:no|nope|nah|wait|ok|okay|sorry|actually)[\s,]+)*(?:take|get|pull|bring|move) (.+?) (?:back )?out(?: again)?$/i, (all, what) => outOfFrame(what, ctx) || all);
   if (!cmd) return { kind: 'problem', say: 'Type or say what the board should do, for example "connect 3 to 5".' };
   let doubt = null; const read = (one, two) => { try { return follow(one, two, ctx); } catch (error) { if (error instanceof Problem && !error.sure) { doubt ||= error; return null; } return asProblem(error); } };
@@ -197,7 +197,10 @@ export const touched = (result) => (result.kind === 'ops' ? result.reveal : resu
  * numbers work.
  */
 export function parseAll(text, options) {
-  const ctx = context(options); const next = onward(text, ctx); if (next) return [next];
+  const ctx = context(options); const raw = straighten(text);
+  // "No, the website" is about the card that was opened, whatever was done with it since. It does not take the last step back.
+  const swap = other(stripTail(raw), { ...ctx, raw }); if (swap) return [swap];
+  const next = onward(text, ctx); if (next) return [next];
   const steps = heardOut(text, options); if (steps.length > 1 || steps[0].kind !== 'ai') return steps;
   return misheard(text, ctx) || steps;
 }
