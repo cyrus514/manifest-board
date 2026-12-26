@@ -10,6 +10,7 @@ import { createStore } from './store.mjs';
 import { createSessions } from './sessions.mjs';
 import { cleanEnv, createAI } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
+import { createHands } from './hands.mjs';
 import { READY } from './ready.mjs';
 import { createSettings } from './settings.mjs';
 import { createMacApps } from './apps.mjs';
@@ -62,7 +63,13 @@ const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv,
 /** What the Settings panel shows: the choices, and what the board did with them. */
 const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there, browsers: browsers.state() });
 const videos = createVideos({ store, feeds });
-const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
+/** The card of an app or a website that lies on the board: which app holds it, and which site is in it. */
+const cardOf = (id, name) => {
+  const bare = (text) => String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); const all = Object.values(store.board.items).filter((i) => i.type === 'app'); const it = store.board.items[id]?.type === 'app' ? store.board.items[id] : all.find((i) => bare(i.title) === bare(name)) || all.find((i) => i.app.mac && !i.app.url && bare(i.app.mac) === bare(name));
+  return it ? { id: it.id, title: it.title || it.app.mac, mac: it.app.mac || null, site: it.app.url ? new URL(it.app.url).hostname : null } : null;
+};
+const hands = createHands({ screen: feeds.screen, ask: feeds.askHands, mode: () => settings.all().hands, cardOf, onChange: (list) => broadcast('hands', list), onEnd: (job) => ai.heard({ said: job.said || job.task, did: `In ${job.app}: ${job.say}` }) });
+const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { hands: feeds.screen.state().there, macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
 
 store.on('board', (change) => broadcast('board', change));
 store.on('unsaved', (say) => broadcast('unsaved', { say }));
@@ -172,7 +179,7 @@ async function route(req, res) {
   const key = `${req.method} ${path}`;
 
   if (key === 'GET /') return sendFile(res, WEB, 'index.html', { 'content-security-policy': PAGE_CSP, 'referrer-policy': 'no-referrer' });
-  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), ear: ear.state(), memory: memory.state(), macApps: macApps.list() });
+  if (key === 'GET /api/state') return json(res, 200, { board: store.board, back: store.back, can: store.can, sessions: sessions.list(), stats: sessions.stats(), jobs: ai.jobs(), ai: ai.info(), feeds: feeds.values(), sources: feeds.sources(), settings: chosen(), setup: setup.state(), update: update.state(), ear: ear.state(), memory: memory.state(), macApps: macApps.list(), hands: hands.list() });
   if (key === 'GET /api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write('retry: 1000\n\n');
@@ -248,6 +255,11 @@ async function route(req, res) {
   if (key === 'POST /api/screen/off') { await readJson(req); return json(res, 200, feeds.screen.turnOff()); }
   if (key === 'POST /api/screen/check') { await readJson(req); return json(res, 200, await feeds.screen.check()); }
   if (key === 'POST /api/screen/settings') { await readJson(req); if (process.platform === 'darwin') execFile('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'], () => {}); return json(res, 202, {}); }
+  // Doing things in an app of theirs, because they said so. 'yes' and 'no' answer what the board asked before it sends, deletes or pays.
+  if (key === 'POST /api/hands') {
+    const body = await readJson(req);
+    try { return json(res, 200, body.do === 'start' ? hands.start(body) : body.do === 'stop' ? { stopped: hands.stop(body.id || null) } : hands.answer(body.id, body.do === 'yes')); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
+  }
   if (key === 'POST /api/twitch/pins') {
     // The streamers their own browser shows as pinned go into the list, in front of the ones they typed.
     const { said, at } = await readJson(req); let found;
@@ -314,7 +326,7 @@ if (process.env.MANIFEST_APP) { process.stdin.on('end', () => close()).on('error
 let closing = false;
 function close() {
   if (closing) return; closing = true;
-  ai.stop(); feeds.stop(); sessions.stop(); setup.stop(); ear.stop(); update.stop(); memory.stop(); store.saveNow();
+  ai.stop(); hands.stop(); feeds.stop(); sessions.stop(); setup.stop(); ear.stop(); update.stop(); memory.stop(); store.saveNow();
   for (const res of streams) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

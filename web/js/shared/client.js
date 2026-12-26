@@ -34,6 +34,8 @@ export function createClient() {
     /** What is chosen in Settings, such as { asksPerHour: 30 }. Every open page hears of it as 'settings'. */
     choose: async (patch) => { client.settings = await api('POST', '/api/settings', patch); emit('settings'); },
     lookAtSettings: async () => { client.settings = await api('GET', '/api/settings'); emit('settings'); },
+    /** Doing something in an app of theirs: { do: 'start', app, task, item, said }, { do: 'yes' | 'no' | 'stop', id }. How it goes comes in `working`. */
+    hands: (what) => api('POST', '/api/hands', what),
     /** What the board remembers: { do: 'add' | 'forget', text }, { do: 'remove', id }, { do: 'clear' | 'fresh' | 'on' | 'off' }. Gives back what to say. */
     /** Starts an app of this Mac in its own window. */
     openMacApp: (name, said) => api('POST', '/api/apps/open', { name, said }),
@@ -151,7 +153,7 @@ export function createClient() {
       // What was done here since and is still in the queue belongs on top.
       for (const { ops } of waiting) try { applyOps(state.board, ops); } catch { /* what it was about is gone */ }
       Object.assign(client, { board: state.board, back: state.back || 0, can: state.can || client.can, sessions: state.sessions, stats: state.stats, jobs: state.jobs, ai: state.ai, feeds: state.feeds || {}, sources: state.sources || { list: [] }, settings: state.settings || client.settings, setup: state.setup || client.setup, update: state.update || client.update, ear: state.ear || null, ready: true });
-      emit('reset'); numbersFrom(before, false); emit('history'); emit('sessions'); emit('jobs', null); emit('sources'); emit('settings'); emit('setup'); emit('update'); emit('ear'); if (state.macApps) client.macApps = state.macApps; if (state.memory) { client.memory = state.memory; emit('memory'); }
+      emit('reset'); numbersFrom(before, false); emit('history'); emit('sessions'); emit('jobs', null); emit('sources'); emit('settings'); emit('setup'); emit('update'); emit('ear'); if (state.macApps) client.macApps = state.macApps; client.working = state.hands || []; emit('hands'); if (state.memory) { client.memory = state.memory; emit('memory'); }
     } catch (error) { emit('problem', `Could not load the board: ${error.message}`); }
   }
 
@@ -180,6 +182,7 @@ export function createClient() {
     events.addEventListener('feed', (event) => { const { key, ...value } = JSON.parse(event.data); client.feeds[key] = value; emit('feed', key); });
     events.addEventListener('sources', (event) => { client.sources = JSON.parse(event.data); emit('sources'); });
     for (const name of ['ai', 'settings', 'setup', 'update', 'ear', 'memory']) events.addEventListener(name, (event) => { client[name] = JSON.parse(event.data); emit(name); });
+    events.addEventListener('hands', (event) => { client.working = JSON.parse(event.data); emit('hands'); });
     events.addEventListener('talk', () => emit('talk'));
     events.addEventListener('job', (event) => {
       const job = JSON.parse(event.data);

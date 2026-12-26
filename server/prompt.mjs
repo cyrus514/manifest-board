@@ -156,7 +156,7 @@ as: row, column, grid, circle, or spread for evenly along that side. gap="100" a
 <arrow from="3" to="5">label</arrow>
 <remove item="2,5"/> or <remove item="all" keep="1,3"/>
 <note beside="5" color="amber">words</note> only when they ask for a note
-<do>one plain command</do> for the rest, in these words: tidy up; swap 3 and 5; put 3, 5 and 7 in a row; spread out 3, 5 and 7; duplicate 3; duplicate 3 and put it under 5; disconnect 3 from 5; bring 3 to the front; send 3 to the back; put a red frame around 3 and 5; ungroup 9; select 3 and 5; zoom to 3; zoom in; zoom out; show everything; scroll down; save this view as Plan; go to Plan; open Notion; open nytimes.com; close Notion; dark mode; undo; redo. "Open" puts the real thing on the board as a window: their app when <mac> has it, else the site. "Go on Notion" means that, never zoom. You cannot see into it.
+<do>one plain command</do> for the rest, in these words: tidy up; swap 3 and 5; put 3, 5 and 7 in a row; spread out 3, 5 and 7; duplicate 3; duplicate 3 and put it under 5; disconnect 3 from 5; bring 3 to the front; send 3 to the back; put a red frame around 3 and 5; ungroup 9; select 3 and 5; zoom to 3; zoom in; zoom out; show everything; scroll down; save this view as Plan; go to Plan; open Notion; open nytimes.com; close Notion; dark mode; undo; redo. "Open" puts the real thing on the board as a window: their app when <mac> has it, else the site. "Go on Notion" means that, never zoom. Inside it, only <act> works.
 <say>Put your sales chart against the edge of the budget.</say> One short sentence, past tense: what you did, things by name and not by number. When you had to choose, say what you took.
 <remember>They like their notes green.</remember> as well, when they tell you something that stays true about them or how they want things. Only from <request>.
 <draw/> alone, no other tag, when they want something made that is not here yet, such as a chart, a table, a list, a picture or an answer from their data, or something changed inside a drawing: its rows, colours, axis or wording.
@@ -290,16 +290,20 @@ const heardPart = (heard) => `<heard>
 This was spoken, and a machine wrote it down, so any word can be a wrong one that sounds like the right one.${heard.length ? ` The same sound could also have been:\n${heard.map((text) => `- ${plain(text, 300)}`).join('\n')}` : ''}
 When the words make little sense for this board, say them aloud: take the number, name or command that sounds like them and does make sense here. Never write down or draw words that were only misheard.
 </heard>`;
-/** What can be opened as an app. Names only. */
-const macPart = (apps) => (apps.length ? `<mac>\nApps on their Mac: ${plain(apps.slice(0, 200).join(', '), 3000)}\n</mac>` : '');
+/** What can be opened as an app, names only, and how to have something done in one. */
+const macPart = (apps, hands, board) => {
+  const open = hands ? board.order.map((id) => board.items[id]).filter((i) => i.type === 'app') : []; if (!apps.length && !hands) return '';
+  return `<mac>${apps.length ? `\nApps on their Mac: ${plain(apps.slice(0, 200).join(', '), 3000)}` : ''}${hands ? `${open.length ? `\nApps and websites open on the board now: ${open.slice(0, 20).map((i) => `${i.n} ${plain(i.title || i.app.mac, 40)}`).join(', ')}` : ''}
+<act app="Notion">mark the tasks Buy milk and Call Ada as done</act> does something inside an app or a website, as a person would with mouse and keys: tick, write, send, archive, play, search, change, anything. It sees the window, you do not. item="3" in place of app for one that is open on the board. Use it whenever they want something done in an app: "mark these tasks as done", "reply that I am coming", "add milk to my list", "play the next song". Without a name they mean the app they were just busy with, else the one it fits. Never use it for what is on the board itself, and never draw a list or a note in its place. One <act> for one app, holding all they asked in their words, with what "it" and "that" mean from <before>. It runs after your answer and asks them itself before anything weighty, so with it <say> only "Working in Notion.", never that it is done.` : ''}\n</mac>`;
+};
 /** The request as the one who only moves and changes things gets it. */
-export function buildAct({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], now = Date.now(), before = [], macApps = [] }) {
+export function buildAct({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], now = Date.now(), before = [], macApps = [], hands = false }) {
   const { byId: names } = handles(board); const there = (ids) => ids.filter((id) => board.items[id]); const last = before.at(-1); const lately = there(last?.items || []);
   const named = [...new Set([...targets, ...mentioned(prompt, board)])]; const about = [...new Set([...named, ...(named.length && !pointsBack(prompt) ? [] : [...selection, ...lately])])];
   const all = new Map(sessions.map((s) => [s.id, s])); const drawn = board.order.map((id) => board.items[id]).filter((i) => isDrawn(i.type)); const first = (i) => (about.includes(i.id) ? 0 : 1);
   const lines = [...drawn].sort((a, b) => first(a) - first(b) || (a.n || 1e6) - (b.n || 1e6)).slice(0, DATA_LIMIT.items).map((i) => briefly(i, board, names, all, now)); const scenes = board.order.map((id) => board.items[id]).filter((i) => i.type === 'scene').map((i) => plain(i.title, 40));
   return [`<request>\n${String(prompt).trim()}\n</request>`, heard ? heardPart(heard) : '', memory ? memoryPart(memory, now) : '', before.length ? beforePart(before, (at) => (at ? `${Math.max(0, round((now - at) / 60000))} min ago` : 'not recorded')) : '',
-    macPart(macApps), `<things>\n${lines.join('\n') || 'The board is empty.'}${drawn.length > DATA_LIMIT.items ? `\nand ${drawn.length - DATA_LIMIT.items} more` : ''}${scenes.length ? `\nSaved views: ${scenes.join(', ')}` : ''}\n</things>`,
+    macPart(macApps, hands, board), `<things>\n${lines.join('\n') || 'The board is empty.'}${drawn.length > DATA_LIMIT.items ? `\nand ${drawn.length - DATA_LIMIT.items} more` : ''}${scenes.length ? `\nSaved views: ${scenes.join(', ')}` : ''}\n</things>`,
     `<picture>\n${whereAll(board, { viewport, about: there(about), selection, last: { ids: lately }, now }).join('\n')}\n</picture>`].filter(Boolean).join('\n\n');
 }
 
@@ -438,7 +442,7 @@ ${last ? 'This is the last try. ' : ''}When it cannot be had at all, change the 
 
 const table = (head, rows) => [head.join(' | '), ...rows.map((r) => r.join(' | '))].join('\n');
 
-export function buildMessage({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, before = [], mend = null, macApps = [] }) {
+export function buildMessage({ prompt, heard = null, memory = null, targets = [], selection = [], viewport = null, board, sessions = [], stats = null, apps = [], readVisual = () => null, now = Date.now(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, before = [], mend = null, macApps = [], hands = false }) {
   const { byId: names } = handles(board);
   const sessionsById = new Map(sessions.map((s) => [s.id, s]));
   const onBoard = (ids) => [...new Set(ids)].map((id) => board.items[id]).filter((i) => i && isDrawn(i.type));
@@ -492,7 +496,7 @@ export function buildMessage({ prompt, heard = null, memory = null, targets = []
       line('models (messages)', stats.models, (m) => `${plain(m.model, 40)} ${m.messages}`), line('tools', stats.tools, (t) => `${plain(t.name, 40)} ${t.count}`)].filter(Boolean).join('\n')}\n</stats>`);
   }
   if (apps.length && wish !== 'change') parts.push(`<apps>\n${apps.map((a) => `${a.id}: ${plain(a.name, 40)}, ${plain(a.about, 90)}${a.open?.length ? `. Open now: ${plain(a.open.join(', '), 400)}` : ''}${a.state === 'ready' ? '' : a.id === 'screen' ? ' (off)' : ' (signed out)'}`).join('\n')}\n</apps>`);
-  if (wish !== 'change' && !mend && macApps.length) parts.push(macPart(macApps));
+  if (!mend && (hands || (wish !== 'change' && macApps.length))) parts.push(macPart(wish === 'change' ? [] : macApps, hands, board));
   parts.push(`<now>${new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'short', timeZone }).format(now)}, ${timeZone}, ${now} ms</now>`);
   return parts.join('\n\n');
 }

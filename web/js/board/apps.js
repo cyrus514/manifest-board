@@ -18,6 +18,7 @@ const UP_MS = 300; // from the word that a window lies on its card until it sure
 const TOUCH = 6; // so far something may reach over a window without covering it
 const ROUND = 26; // the corners of a window. Around them a picture of it is black
 const LOOK_MS = 1500; // a window that is only a picture now is looked at again this often
+const SAID_MS = 15_000; // so long the head of a card says what was done in it
 const OVER = '.glass, .offline, .board-bar'; // what floats over the board
 const boards = new Set();
 /** While the board listens nothing else may be heard. */
@@ -62,10 +63,13 @@ export function createApps(ctx) {
   const views = new Map(); const { client } = ctx; const mac = window.webkit?.messageHandlers?.apps; const awake = new Map(); // id -> when it was last seen
   const held = new Set(); // cards whose window was asked for since the page was loaded. Nothing is started or moved by itself
   let pictures = null; // 'on', 'ask' or 'no': whether the Mac lets the board have pictures of these windows
-  let camAt = ''; let movedAt = 0; let using = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0; let down = 0;
+  let camAt = ''; let movedAt = 0; let using = null; let latest = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0; let down = 0;
   const saved = (id) => ctx.items.saved(id); const send = (message) => { try { mac?.postMessage(message); } catch { /* the window is closing */ } };
   boards.add((on) => send({ do: 'quiet', on }));
 
+  /** What the board is doing in this app right now, or has just done. */
+  const doing = (id) => { const w = client.working.findLast((one) => one.item === id); return !w || (w.endedAt && Date.now() - w.endedAt > SAID_MS) ? '' : w.state === 'asking' ? 'Asks you something below' : w.say; };
+  client.on('hands', () => { for (const w of client.working) { const view = views.get(w.item); if (!view || !saved(w.item)) continue; face(view); if (w.endedAt) setTimeout(() => { if (views.get(w.item) === view && saved(w.item)) face(view); }, SAID_MS + 100); } });
   const pictured = (view) => pictures === 'on' && view.shotAt > 0;
   for (const [name, on] of [['pointerdown', true], ['pointermove', null], ['pointerup', false], ['pointercancel', false]]) if (mac) addEventListener(name, (event) => { const now = on ?? event.buttons > 0; if (now === Boolean(down)) return; down = now ? Date.now() : 0; if (!now) lay(); }, { capture: true, passive: true });
 
@@ -99,7 +103,7 @@ export function createApps(ctx) {
     failed: { say: (name, why) => why || `${name} did not open`, door: 'Try again', send: 'reload' },
   };
   function faceOfWindow(view, it) {
-    const app = it.app.mac; const name = `${it.n || ''} ${it.title || app}`.trim(); const how = DOORS[held.has(view.id) ? view.state || 'opening' : 'away']; if (!view.editing) say(view.words, it.title || app); say(view.by, it.app.url ? `${hostOf(it.app.url)}, in ${app}` : app === it.title ? 'On your Mac' : app);
+    const app = it.app.mac; const name = `${it.n || ''} ${it.title || app}`.trim(); const how = DOORS[held.has(view.id) ? view.state || 'opening' : 'away']; if (!view.editing) say(view.words, it.title || app); say(view.by, doing(view.id) || (it.app.url ? `${hostOf(it.app.url)}, in ${app}` : app === it.title ? 'On your Mac' : app));
     for (const el of [view.back, view.again, view.out, view.retry, view.away]) show(el, false); show(view.use, Boolean(mac) && held.has(view.id) && view.state === 'there'); say(view.use.lastChild, 'Use'); view.use.setAttribute('aria-label', `Use ${name}`);
     const seen = ['there', 'small', 'full'].includes(view.state) && held.has(view.id); const shot = seen && view.state !== 'full' && Boolean(view.shotAt); show(view.picture, shot); show(view.show, seen && !shot && pictures === 'ask');
     say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why, it.app.url && app) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, !shot); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how === DOORS.away && it.app.url ? 'Open it here' : how.door);
@@ -127,6 +131,7 @@ export function createApps(ctx) {
 
   /** The page takes clicks, scrolling and keys only while it is in use. Otherwise the board can be moved with the pointer over it, as over any card. */
   function use(id, on = true) {
+    if (on) latest = id;
     if (saved(id)?.app.mac) { if (!mac || !on) return Boolean(mac); const fresh = !held.has(id); hold(id); if (fresh) return true; const one = views.get(id);
       // Not on its card yet: it would come up where it was before. A window that cannot come there is given to them where it is.
       if (one && pictured(one) && !one.live) { one.wants = Date.now(); setTimeout(() => { if (one.wants && Date.now() - one.wants > 1400) { one.wants = 0; send({ do: 'use', id }); } }, 1500); lay(); } else send({ do: 'use', id }); return true; }
@@ -243,5 +248,5 @@ export function createApps(ctx) {
   function drop(view) { clearTimeout(view.landing); if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); held.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
   /** How high the head of a card with another app's window is on the screen, and how much of it its own button takes at the right. */
   const headRoom = (id) => { const view = views.get(id); return mac && view && saved(id)?.app.mac ? { h: headOf(view.box, ctx.camera.cam.z), right: 100 } : null; };
-  return { build, paint, drop, use, lay, work, headRoom, get using() { return using; }, runs: Boolean(mac), holds: Boolean(mac) };
+  return { build, paint, drop, use, lay, work, headRoom, get using() { return using; }, /** The one they worked in last. */ get latest() { return views.has(latest) ? latest : null; }, runs: Boolean(mac), holds: Boolean(mac) };
 }

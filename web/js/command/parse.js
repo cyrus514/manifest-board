@@ -10,6 +10,7 @@ import { choosing } from './settings.js';
 import { withContents } from '../shared/place.js';
 import { videos } from './video.js';
 import { opens, other } from './open.js';
+import { doingAll, handling } from './hands.js';
 import { remembering } from './memory.js';
 import { mend, working } from './work.js';
 import { COLOR, elsewhere, BOARD_COLOR, listed, named, NUMBER, noSuch, numbersFor, Problem, refs, straighten, stripLead, stripTail, wordToNumber } from './words.js';
@@ -51,7 +52,7 @@ function asProblem(error) {
 /** The first rule that understands the sentence wins. One that only thinks it does leaves the word to the next, except where something would be taken off. */
 function follow(free, cmd, ctx) {
   let doubt = null;
-  for (const [rules, words] of [[videos, free], [opens, free], [looking.free, free], [looking.first, cmd], [remembering, free], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
+  for (const [rules, words] of [[handling, free], [videos, free], [opens, free], [looking.free, free], [looking.first, cmd], [remembering, free], [choosing, cmd], [reading, cmd], [working, cmd], [adding.first, free], [changing.free, free], [changing.cmd, cmd], [adding.last, cmd], [looking.last, cmd]]) {
     for (const rule of rules) {
       try { const found = rule(words, ctx); if (found) return found; } catch (error) { if (!(error instanceof Problem) || error.sure) throw error; if (rule === clearing || rule === removing) throw Object.assign(error, { last: true }); doubt ||= error; }
     }
@@ -200,6 +201,8 @@ export function parseAll(text, options) {
   const ctx = context(options); const raw = straighten(text);
   // "No, the website" is about the card that was opened, whatever was done with it since. It does not take the last step back.
   const swap = other(stripTail(raw), { ...ctx, raw }); if (swap) return [swap];
+  // "In Notion, tick the first one and delete the second" is one piece of work in one app.
+  const work = doingAll(raw, { ...ctx, raw }); if (work) return [work];
   const next = onward(text, ctx); if (next) return [next];
   const steps = heardOut(text, options); if (steps.length > 1 || steps[0].kind !== 'ai') return steps;
   return misheard(text, ctx) || steps;

@@ -16,6 +16,7 @@ import { checkSteps, digest, outcomeOf, plainStep, requestsOf, STEPS_SYSTEM } fr
 
 const MINUTE = 60_000;
 const READER = 'claude-haiku-5-5';
+const HANDS = 'claude-sonnet-5-6'; // it does things in the person's apps, so a wrong press costs more than a slower answer
 const READ_TIMEOUT = 2 * MINUTE;
 const LOOK_TIMEOUT = 4 * MINUTE; // for going through an app, all steps together
 const AT_ONCE = 2;
@@ -875,6 +876,8 @@ export function createFeeds({ store, sessions = null, dataDir, broadcast = () =>
 
   return {
     sources, look, pins, screen,
+    /** One short run of Claude for something the person just asked to have done: the JSON in its answer, or undefined. */
+    async askHands(system, input, left) { const file = findTool('claude'); if (!file) throw say('Claude Code is not installed, and it is what makes sense of a window'); const args = textArgs(system); args[args.indexOf('--model') + 1] = HANDS; return jsonIn(await askClaude(file, args, input, 'Claude', left)); },
     /** How often the board asked Claude by itself in the last hour, and until when the plan is used up. */
     asking,
     /** The person chose another limit: whatever waited for the old one is looked at anew. */

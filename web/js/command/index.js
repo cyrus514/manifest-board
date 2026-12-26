@@ -4,6 +4,7 @@ import { boundsOf, numbered, sayMoved } from '../shared/ops.js';
 import { listed, nameOf } from './words.js';
 import { boxesOf, parseAll, remember, touched } from './parse.js';
 import { put } from './open.js';
+import { yesOrNo } from './hands.js';
 import { suggest } from './suggest.js';
 import { showVideos } from './video.js';
 
@@ -31,6 +32,8 @@ const ended = (text) => (/[.!?"]$/.test(text) ? text : `${text}.`);
 const upper = (text) => text.replace(/^./, (c) => c.toUpperCase());
 const elapsed = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} ${s === 1 ? 'second' : 'seconds'}` : `${Math.floor(s / 60)} min ${s % 60} s`; };
 
+const atWork = (w) => ['waiting', 'working', 'asking'].includes(w.state);
+
 export function createCommand({ root, client, board, openSession, openPanel, closePanel, onSwarm, setTheme }) {
   let recent = []; let scene = null; let changedAt = 0;
   let last = null; const places = {}; // the last command, for "a bit further" and "no, the other side", and where things were before they were moved
@@ -57,12 +60,12 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   root.append(dock);
 
   /* ---- The answer line ---- */
-  const shown = { text: '', tone: 'info', buttons: [], job: null, last: null, of: [], moved: new Map(), gone: new Set() };
+  const shown = { text: '', tone: 'info', buttons: [], job: null, last: null, of: [], moved: new Map(), gone: new Set(), work: null };
   /** With `changes`, it takes back those. Without, the newest one on the board, whoever made it. */
   const UNDO = (...changes) => ['Undo', 'undo-2', () => (changes.length ? takeBack(changes) : press('undo')), changes]; const REDO = () => ['Redo', 'redo-2', () => press('redo')];
-  function show(text, { tone = 'info', buttons = [], job = null, of = [] } = {}) {
+  function show(text, { tone = 'info', buttons = [], job = null, of = [], work = null } = {}) {
     // `of`: the changes these words are about, those behind the buttons included.
-    Object.assign(shown, { text: sentence(text), tone, buttons, job, last: null, of: [...of, ...buttons.flatMap((b) => b[3] || [])], moved: new Map(), gone: new Set() }); draw();
+    Object.assign(shown, { text: sentence(text), tone, buttons, job, work, last: null, of: [...of, ...buttons.flatMap((b) => b[3] || [])], moved: new Map(), gone: new Set() }); draw(); if (work) follow();
   }
   /** Somebody else's change moved numbers that are in the line, or in what is being typed. The words stay, and what became of those numbers is said after them. */
   function since() {
@@ -72,13 +75,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   // "Cleared everything. Undo brings them back." is no longer true once another page did that.
   client.on('step', ({ verb, of, say }) => { if (shown.of.some((c) => c.rev === of)) show(say, { of: [{ rev: of }], buttons: verb === 'undo' ? [UNDO(), REDO()] : [UNDO()] }); });
   function draw() {
-    const jobs = client.jobs.filter(running); const own = jobs.find((j) => j.id === shown.job);
-    const news = own ? '' : since(); const text = own ? sentence(own.say) || (own.state === 'drawing' ? 'Claude is drawing' : 'Claude is thinking about it') : news && shown.text ? `${ended(shown.text)} ${news}` : news || shown.text;
+    // What the board does in another app is said while it does it. A question of its own comes before everything else.
+    const jobs = client.jobs.filter(running); const works = client.working.filter(atWork); const asks = works.find((w) => w.state === 'asking'); const hand = asks || works.find((w) => w.id === shown.work); const own = !hand && jobs.find((j) => j.id === shown.job);
+    const news = own || hand ? '' : since(); const text = hand ? sentence(asks ? asks.question : hand.say) : own ? sentence(own.say) || (own.state === 'drawing' ? 'Claude is drawing' : 'Claude is thinking about it') : news && shown.text ? `${ended(shown.text)} ${news}` : news || shown.text;
     if (line.textContent !== text) line.textContent = text;
-    answer.dataset.tone = shown.tone;
-    answer.toggleAttribute('data-empty', !text && !jobs.length);
-    time.hidden = !jobs.length;
-    const rows = [...shown.buttons, ...(jobs.length ? [[jobs.length > 1 ? 'Stop all' : 'Stop', 'x', () => press('stop')]] : [])];
+    answer.dataset.tone = hand ? 'info' : shown.tone; const going = jobs.length + works.length;
+    answer.toggleAttribute('data-empty', !text && !going);
+    time.hidden = !going;
+    const rows = asks ? [['Yes, do it', 'check', () => reply(true)], ['No', 'x', () => reply(false)]] : [...(hand ? [] : shown.buttons), ...(going ? [[going > 1 ? 'Stop all' : 'Stop', 'x', () => press('stop')]] : [])];
     const key = rows.map((r) => r[0]).join('|');
     if (actions.dataset.key !== key) {
       const held = actions.contains(document.activeElement) && document.activeElement.textContent; // the button just pressed keeps the keyboard
@@ -90,11 +94,33 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   }
   let clock = null;
   function tick() {
-    const jobs = client.jobs.filter(running);
-    if (!jobs.length) { clearInterval(clock); clock = null; return; }
-    const since = elapsed(Date.now() - Math.min(...jobs.map((j) => j.startedAt)));
-    time.textContent = jobs.length > 1 ? `${jobs.length} drawings, ${since}` : jobs[0].id === shown.job ? since : `Drawing, ${since}`;
+    const jobs = client.jobs.filter(running); const works = client.working.filter(atWork);
+    if (!jobs.length && !works.length) { clearInterval(clock); clock = null; return; }
+    const since = elapsed(Date.now() - Math.min(...[...jobs, ...works].map((j) => j.startedAt)));
+    time.textContent = works.length ? since : jobs.length > 1 ? `${jobs.length} drawings, ${since}` : jobs[0].id === shown.job ? since : `Drawing, ${since}`;
     if (!clock) clock = setInterval(tick, 1000);
+  }
+  /* ---- Working in another app ---- */
+  const followed = new Set(); // what is being done there and has not been said to be over
+  /** Says how it ended, once. Also in a page that was loaded while it ran. */
+  function follow() {
+    for (const w of client.working) {
+      if (atWork(w)) { followed.add(w.id); if (!shown.text && !shown.job && !shown.work) shown.work = w.id; continue; }
+      if (!followed.delete(w.id) && shown.work !== w.id) continue;
+      show(w.say, { tone: w.state === 'failed' && !w.needs ? 'problem' : 'info', buttons: w.needs === 'screen' ? [['Turn on', 'eye', () => allow(w)]] : [], job: shown.job }); if (w.item && client.board.items[w.item]) recent = [w.item]; if (w.needs === 'screen') allow(w, true);
+    }
+  }
+  client.on('hands', () => { follow(); draw(); });
+  /** The person's answer to what the board asked before it sends, deletes or pays. */
+  async function reply(yes) {
+    const asks = client.working.find((w) => w.state === 'asking'); if (!asks) return false; shown.work = asks.id;
+    try { await client.hands({ do: yes ? 'yes' : 'no', id: asks.id }); } catch (error) { show(error.message, { tone: 'problem' }); } return true;
+  }
+  /** The Mac has to allow it once. The panel says how, and the work goes on by itself once they did. */
+  function allow(w, quiet = false) {
+    const able = () => client.sources.screen?.on && client.sources.screen.allowed; openPanel('apps'); if (!quiet) client.screen('on').catch((error) => show(error.message, { tone: 'problem' })); goOn?.();
+    const off = client.on('sources', () => { if (!able()) return; goOn(); VIEW.hands({ app: w.app, task: w.task, id: w.item, said: w.said }).then((done) => show(done.say, done)); }); const late = setTimeout(() => goOn?.(), 600000);
+    goOn = () => { off(); clearTimeout(late); goOn = null; };
   }
   /** What another part of the page wants said. The change it names, or one made a moment ago, can be taken back from here. */
   function status(text, tone = 'info', change = null) {
@@ -106,7 +132,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, browsers: (client.settings.browsers?.list || []).map((b) => b.name), busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, using: board.apps.latest, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, browsers: (client.settings.browsers?.list || []).map((b) => b.name), busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -157,8 +183,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     theme({ theme }) { const night = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'night' : matchMedia('(prefers-color-scheme: dark)').matches; setTheme(theme === 'toggle' ? (night ? 'day' : 'night') : theme); },
     model({ model }) { const found = choices().find((m) => m.label.toLowerCase() === model); if (!found?.id) return { say: 'The model cannot be changed until the board has loaded', tone: 'problem' }; choose(found.id); return null; },
     select: ({ ids }) => board.select(ids), edit: ({ id }) => { board.editText(id); return { focus: false }; },
+    /** Does something in an app or a website that is on the board, or in any other app of this Mac. */
+    async hands({ app, task, id = null, said = '' }) {
+      if (id && !client.board.items[id]) id = null;
+      try { const w = await client.hands({ do: 'start', app, task, item: id, said }); if (!client.working.some((one) => one.id === w.id)) client.working.push(w); return { say: w.say, work: w.id }; } catch (error) { return { say: sentence(error.message), tone: 'problem' }; }
+    },
     async stop() {
-      const jobs = client.jobs.filter(running);
+      const jobs = client.jobs.filter(running); const works = client.working.filter(atWork);
+      if (works.length) { await client.hands({ do: 'stop' }); if (!jobs.length) return { say: `Stopped working in ${listed([...new Set(works.map((w) => w.app))])}` }; }
       if (!jobs.length) return { say: 'Nothing is being drawn right now. To take back the last change, say "undo".' };
       const results = await Promise.all(jobs.map((j) => client.cancel(j.id)));
       return { say: jobs.length > 1 ? `Stopped ${jobs.length} drawings` : results[0].say === 'Stopping.' ? 'Stopped' : results[0].say };
@@ -249,9 +281,11 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
       if (words && history.at(-1) !== words) { history.push(words); if (history.length > 100) history.shift(); }
       at = history.length; fill('');
     }
+    // "Yes" and "no" are for what the board has just asked.
+    const answered = client.working.some((w) => w.state === 'asking') ? yesOrNo(words) : null; if (answered !== null && await reply(answered)) { if (fromBar) refocus(); return { ok: true, say: line.textContent }; }
     const steps = parseAll(words, context());
     if (steps[0].kind === 'ai') { if (fromBar) refocus(); return ask(steps[0], null, undefined, heard); }
-    const said = []; const changes = []; const of = []; let tone = 'info'; let buttons = []; let focus = true;
+    const said = []; const changes = []; const of = []; let tone = 'info'; let buttons = []; let focus = true; let work = null;
     for (const part of steps) {
       let done = null;
       if (part.kind === 'ai') { if (fromBar) refocus(); const job = await ask(part, null, { changes, said: said.filter(Boolean).map(ended).join(' ') }, heard && []); return { ...job, changes: [...changes] }; }
@@ -268,13 +302,13 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
         } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
         if (!['say', 'instead'].includes(part.action)) last = { ...remember(part, words, was, client.board), changes: changes.slice(count), ...(LOOKS.includes(part.action) && { view }) };
-        if (done?.tone) tone = done.tone; if (done?.of) of.push(...done.of);
+        if (done?.work) work = done.work; if (done?.tone) tone = done.tone; if (done?.of) of.push(...done.of);
         if (done?.focus === false) focus = false;
         said.push(done?.say || part.say);
       } catch (error) { said.push(`That did not work: ${error.message}`); tone = 'problem'; break; }
     }
     const say = said.length > 1 ? said.filter(Boolean).map(ended).join(' ') : said[0] || '';
-    show(say, { tone, buttons, of });
+    show(say, { tone, buttons, of, work });
     if (fromBar && focus) refocus();
     return { ok: tone !== 'problem', say, changes: buttons.flatMap((b) => b[3] || []) };
   }
@@ -331,7 +365,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     if (mine && made.length) { if (still(mine.camera) || inView(made)) board.reveal(made); else buttons.push(['Show it', 'eye', () => board.fit(made)]); }
     // An answer with nothing drawn is said as it is: "Done" would be wrong.
     // What Claude did to the view and not to the board: "zoom to 3", "open Gmail". Only the page that asked does it.
-    if (mine) for (const { action, args } of job.acts || []) Promise.resolve(VIEW[action]?.({ ...args, unasked: true })).then((done) => { if (done?.tone === 'problem') show(done.say, done); }).catch((error) => console.error(error));
+    if (mine) for (const { action, args } of job.acts || []) Promise.resolve(VIEW[action]?.({ ...args, unasked: true })).then((done) => { if (done?.tone === 'problem' || done?.work) show(done.say, { ...done, buttons: done.buttons || buttons }); }).catch((error) => console.error(error));
     show([said, ...(made.length || !about ? [said ? '' : 'Done.', where, about] : [job.say])].filter(Boolean).join(' ') || 'Done.', { buttons });
   }
   client.on('jobs', (job) => {
@@ -444,5 +478,5 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   }
 
   // `read`: what the board makes of some words, without doing it.
-  return { focus() { input.focus({ preventScroll: true }); }, run, status, prefill, steps, show, takeBack, instead, read: (text) => parseAll(text, context()), clear() { fill(''); } };
+  return { focus() { input.focus({ preventScroll: true }); }, run, reply, status, prefill, steps, show, takeBack, instead, read: (text) => parseAll(text, context()), clear() { fill(''); } };
 }

@@ -43,7 +43,7 @@ const AHEAD_MOST_MS = 30 * 60_000;    // how long a claude started ahead may wai
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
 
-const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'resize', 'edit', 'remove', 'do', 'draw', 'swarm', 'remember', 'forget'];
+const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'resize', 'edit', 'remove', 'do', 'draw', 'swarm', 'remember', 'forget', 'act'];
 const NO_BODY = new Set(['drawing', 'video', 'move', 'resize', 'remove', 'draw', 'swarm']);
 const OPEN = new RegExp(`<(${TAGS.join('|')})(?=[\\s/>])`, 'i');
 const CLOSE = new RegExp(`</(?:${TAGS.join('|')})?\\s*>`, 'i');
@@ -660,6 +660,14 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     return ['drawing', 'note', 'text', 'shape', 'frame', 'video'].includes(name);
   }
 
+  /** Something to do in one of their apps (server/hands.mjs). The page of whoever asked starts it, and it goes on after this answer. */
+  function inside(attrs, task) {
+    const id = numbers.get(String(attrs.item ?? '').trim().replace(/^#/, '')); const card = board().items[id]?.type === 'app' ? board().items[id] : null; const app = words(card ? card.title || card.app.mac || '' : attrs.app || attrs.in || '');
+    if (!task || !app) { problems.add('It was not clear what to do, or in which app.'); return; } if (!opens.hands) { problems.add('Doing things in your apps works in the Manifest app on a Mac.'); return; }
+    if (shown.filter((one) => one.action === 'hands').length > 2) { problems.add('That was too much to do at once, so a part of it was left out.'); return; }
+    shown.push({ action: 'hands', args: { app, task: task.slice(0, 1000), ...(card && { id: card.id }), said: prompt } }); told.push({ say: `Began to work in ${app}.`, ids: card ? [card.id] : [] });
+  }
+
   function take({ name, attrs, body }) {
     if (mend && name !== 'feed' && name !== 'visual') return;
     if (name !== 'move') flushMoves(); if (name !== 'say') tried += 1;
@@ -707,6 +715,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       case 'move': move(attrs); return;
       case 'resize': resize(attrs); return;
       case 'do': plain(body || attrs.text); return;
+      case 'act': inside(attrs, words(body || attrs.text || attrs.task || '')); return;
       case 'edit': edit(attrs, body); return;
       case 'remove': remove(attrs); return;
       default:
@@ -1146,7 +1155,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         tell(job);
       });
       const known = memory?.forRequest([job.prompt, ...(job.heard || [])].join(' '), { since: said[0]?.at ?? talk.find((e) => e.job === job)?.at, most: quick ? 3 : 6 });
-      const common = { memory: known, prompt: job.prompt, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said, macApps: opens().macApps || [] };
+      const common = { memory: known, prompt: job.prompt, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said, macApps: opens().macApps || [], hands: opens().hands };
       const message = quick ? buildAct(common) : buildMessage({ ...common, stats: sessions.stats(), apps: apps(), readVisual: visuals.read, ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
       const onText = (text) => { job.written += text.length; parser.push(text); if (!wider) tell(job); };
       if (!quick) model = job.model; const first = hire(job);

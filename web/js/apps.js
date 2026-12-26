@@ -37,14 +37,14 @@ export function renderApps(panel, { client, run, open = () => {} }) {
     const status = (text) => make('p', { className: 'apps-status', role: 'status' }, text);
     const settings = () => button('Open System Settings', 'external-link', tell('settings'));
     const parts = screen.on && screen.allowed ? [
-      status('On. The board can go into your apps and find things.'), ...say(`Say what you want and where it is: “Go to Usage in T3 Code and show every plan”, or “${upper(open.say)}”.${screen.last ? ` Last read: ${screen.last.app} at ${clock.format(screen.last.at)}.` : ''}`),
+      status('On. The board can go into your apps, find things and do things.'), ...say('With an app on the board, say what to do in it: “mark these tasks as done”, or “in Gmail, archive the first one”. It asks before it sends, deletes or pays, and “stop” ends it at once.', `Say what you want and where it is: “Go to Usage in T3 Code and show every plan”, or “${upper(open.say)}”.${screen.last ? ` Last read: ${screen.last.app} at ${clock.format(screen.last.at)}.` : ''}`),
       make('div', { className: 'apps-buttons' }, button('Try it', 'eye', () => run(open.say)), button('Turn off', 'x', tell('off')))]
       : screen.asking || (screen.on && screen.allowed === false) ? [
         status(screen.asking ? 'Waiting for you to allow it.' : 'Not allowed yet.'), make('ol', { className: 'apps-how' }, ...['Open System Settings, then Privacy & Security, then Accessibility.', 'Switch on Manifest Reader. Your Mac asks for your password or fingerprint.', 'Come back here. The board notices by itself.'].map((words) => make('li', {}, words))),
         ...say('Is it on there already, and still not working? Then that switch belongs to an older version. Press Ask again: it clears the old switch, and you turn on the new one.'),
         make('div', { className: 'apps-buttons' }, settings(), button('Ask again', 'refresh-cw', tell('on')), button('Not now', 'x', tell('off')))]
         : screen.on ? [status('Checking whether it is allowed')] : [
-          ...say(`The board can go into your apps, and into ${browser} with the sites you are signed in to. It opens the right page, reads it and draws what you ask for, in the background.`, 'Your Mac asks you first. Manifest Reader presses only what leads to a page, and types only in search boxes. It refuses buttons such as Send, Buy, Delete and Save.'),
+          ...say(`The board can go into your apps, and into ${browser} with the sites you are signed in to. It opens the right page, reads it and draws what you ask for, in the background.`, 'It can also do things there when you say so, such as “mark these tasks as done”. It asks before it sends, deletes or pays.', 'Your Mac asks you first. When the board only looks something up, it presses nothing but what leads to a page, and types only in search boxes.'),
           make('div', { className: 'apps-buttons' }, button('Turn on', 'eye', tell('on'), 'btn btn--primary'))];
     look.replaceChildren(make('h3', {}, 'All your apps'), ...parts, ...(trouble ? [make('p', { role: 'alert' }, trouble)] : []));
     if (held) look.querySelector('button')?.focus({ preventScroll: true });
@@ -81,7 +81,7 @@ export function renderApps(panel, { client, run, open = () => {} }) {
   panel.replaceChildren(
     make('div', { className: 'panel-head' }, make('h2', { tabIndex: -1 }, 'Your apps'), close),
     make('div', { className: 'apps' },
-      make('p', {}, 'Say what you want to see and name the app, by voice or in the bar. The board gets it and draws it. It only looks things up: it never sends, buys, changes or deletes anything.'),
+      make('p', {}, 'Say what you want to see and name the app, by voice or in the bar. The board gets it and draws it. For that it only looks things up. It changes something in an app only when you tell it to.'),
       here, look,
       make('section', {}, make('h3', {}, 'Ready to use'), ready),
       closedPart,

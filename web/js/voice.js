@@ -2,6 +2,7 @@
 // corrects and when its turn is. Then it goes the same way as a typed command. The first half is pure, no DOM.
 import { icon } from './shared/icons.js';
 import { numbered, scenesOf } from './shared/ops.js';
+import { yesOrNo } from './command/hands.js';
 import { BOARD_COLOR, numbersIn, straighten, stripLead, stripTail, wordToNumber } from './command/words.js';
 
 /** Every time that decides how talking feels, in milliseconds. A pause counts from the last new word on screen, which is about 200 after it was said. */
@@ -395,6 +396,8 @@ export function createVoice({ root, client, board, command, onListen }) {
     const at = { began: talking.began, over: now() };
     const all = readings(first, others); const text = likeliest(first, all, read); const rest = all.map((t) => (t === text ? first : t));
     if (talking.take() && mode !== 'off') send({ do: 'cut', run: talking.newest }); command.clear();
+    // The board has just asked whether it may send, delete or pay.
+    const asked = client.working.some((w) => w.state === 'asking') ? yesOrNo(text) : null; if (asked !== null) { heard = { text, done: true }; command.reply(asked); draw(); return; }
     const end = ending(text);
     if (end?.what === 'off') { if (mode !== 'off') { send({ do: 'stop' }); off(); } if (end.before) turn(end.before); else command.show('Stopped listening'); draw(); return; }
     if (end) { if (end.before) { heard = { text, done: false }; command.show('Left as it was'); } else drop(); draw(); return; }

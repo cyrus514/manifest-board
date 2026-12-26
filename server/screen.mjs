@@ -37,8 +37,8 @@ export function linesOf(tree, things = []) {
   const end = () => { const text = line.join(' ').trim(); line = []; if (text && out.at(-1) !== text) out.push(text); };
   const put = (text) => { end(); if (text) { line = [text]; end(); } };
   const linked = (n) => { const text = said(n); const no = mark(n); return text || n.u ? `${n.u ? `[${text || 'link'}](${n.u})` : no ? `[${text}]` : text}${no && ` ${no}`}` : ''; };
-  const pressed = (n) => { const text = said(n); const on = /^[01]$/.test(n.v ?? '') && !['Button', 'MenuButton'].includes(n.r) ? (n.v === '1' ? ', on' : ', off') : n.r === 'PopUpButton' && n.v && !text.includes(tidy(n.v)) ? `, ${tidy(n.v)}` : ''; const no = mark(n); return text || on ? `(${n.g || PRESSED[n.r]}${no && ` ${no}`}: ${text}${on})` : ''; };
-  const searched = (n) => `(search box ${mark(n)}: ${[label(n), tidy(n.v)].filter(Boolean).join(', ') || 'empty'})`;
+  const pressed = (n) => { const text = said(n); const on = /^[01]$/.test(n.v ?? '') && !['Button', 'MenuButton'].includes(n.r) ? (n.v === '1' ? ', on' : ', off') : n.r === 'PopUpButton' && n.v && !text.includes(tidy(n.v)) ? `, ${tidy(n.v)}` : ''; const no = mark(n); return text || on ? `(${n.g || PRESSED[n.r] || 'thing'}${no && ` ${no}`}: ${text}${on})` : ''; };
+  const searched = (n) => `(${things.hands ? 'text box' : 'search box'} ${mark(n)}: ${[label(n), tidy(n.v).slice(0, 2000)].filter(Boolean).join(', ') || 'empty'})`;
   /** What leads somewhere inside a thing that is said on one line: the link in a cell, the button in a heading. */
   const found = (kid) => { const leads = kid.p !== undefined || (kid.r === 'Link' && kid.u); note(kid); const own = !leads ? null : { text: said(kid), line: kid.r === 'Link' ? linked(kid) : kid.a === 'type' ? searched(kid) : kid.r === 'Row' ? `(row ${mark(kid)}: ${said(kid)})` : pressed(kid) }; return [...(own?.line ? [own] : []), ...within(kid)]; };
   const within = (n) => (n.k || []).flatMap(found);
@@ -47,6 +47,11 @@ export function linesOf(tree, things = []) {
   const holds = (n, role) => (n.k || []).some((kid) => kid.r === role || holds(kid, role));
   const walk = (n) => {
     const own = label(n); note(n);
+    // For hands also a picture, a group or plain words can be something to press.
+    if (things.hands && n.p !== undefined && n.a !== 'type' && !PRESSED[n.r] && !['Link', 'Row', 'Heading'].includes(n.r)) {
+      const text = said(n) || tidy(n.p); put(`(thing ${mark(n)}: ${text.length > 200 ? `${text.slice(0, 80)}…` : text})`); if (text.length <= 200) { within(n).forEach((i) => put(i.line)); return; }
+      (n.k || []).forEach((kid) => { walk(kid); end(); }); return;
+    }
     if (n.r === 'StaticText') { const text = said(n); if (text) line.push(text); return; }
     if (n.r === 'Link') { line.push(...[linked(n), ...within(n).map((i) => i.line)].filter(Boolean)); return; }
     if (n.r === 'Heading') { put(`# ${marked(said(n), within(n))}`); return; }
@@ -234,7 +239,7 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     if (!windows.length) throw Object.assign(say(whyNot('empty', at.app)), { problem: 'empty' });
     return look;
   }
-  function lookOf(at, got) { const things = Object.assign([], { now: [] }); const all = got.windows || []; const windows = textOf(all, MOST, things); return { ...at, app: got.app || at.app, windows, things, spot: all[0]?.page || all[0]?.title || '' }; }
+  function lookOf(at, got, hands = false) { const things = Object.assign([], { now: [], ...(hands && { hands }) }); const all = got.windows || []; const windows = textOf(all, MOST, things); return { ...at, app: got.app || at.app, windows, things, spot: all[0]?.page || all[0]?.title || '' }; }
 
   /* ---- Following: one reader stays with an app, for as many drawings as want it ---- */
   const watches = new Map(); // app and site -> { heard, end }
@@ -283,6 +288,17 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     /** One step in the window that was read: presses a thing, searches, or scrolls to it. Then reads it again. "wait" only reads it again.
         With the address that was read last, a reader that knows how leaves a page alone that the person has opened since. */
     step: (at, { thing, act = 'press', text = '' }) => turn(async () => { await stillOpen(at); return windowsOf(at, [...(at.site ? ['--site', at.site] : []), ...(act === 'wait' ? [] : ['--do', act, ...(isAddress(at.spot || '') ? ['--still', at.spot] : []), '--role', thing.role, '--name', thing.name, '--nth', String(thing.nth), ...(act === 'type' ? ['--text', typedAs(text)] : [])])]); }),
+    /** Does these steps in the window, for a task the person gave (server/hands.mjs), and reads it again with a number at everything that can be used. Without
+        steps it only reads. `did` says of each step whether it worked; after one that did not, the rest is left. */
+    hands: (at, steps = []) => turn(async () => {
+      const go = async (all) => { try { return await ask(reader, room, ['act', '--app', at.id, ...(at.site ? ['--site', at.site] : []), ...(all.length && isAddress(at.spot || '') ? ['--still', at.spot] : []), '--steps', JSON.stringify(all)], 80_000); } catch (error) { console.error('Could not work in a window:', error.message); throw say(whyNot(error.killed ? 'slow' : '', at.app)); } };
+      let got = await go(steps);
+      // It ran out of time after some of the steps. What they did has to be seen, or they would be done twice.
+      if (!got.ok && got.problem === 'slow' && got.did?.length) { const { did } = got; got = { ...await go([]), did }; }
+      if (!got.ok) { if (got.problem === 'not allowed') change({ allowed: false }); throw Object.assign(say(whyNot(got.problem, got.app || at.app)), { problem: got.problem }); }
+      const look = lookOf(at, got, true); last = { app: look.app, at: Date.now() }; change({ allowed: true }); if (!look.windows.length) throw Object.assign(say(whyNot('empty', at.app)), { problem: 'empty' });
+      return Object.assign(look, { did: Array.isArray(got.did) ? got.did : steps.map(() => ({ ok: true })) });
+    }),
     /** Leaves the app as it was found. `deep` is how many pages the board went into it, `typed` what it typed in which search box,
         and `lost` that nobody knows what the last press led to. When the person went elsewhere in the app meanwhile, it stays there. */
     async back(first, at, { deep = 0, typed = [], lost = false } = {}) {
