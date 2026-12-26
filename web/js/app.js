@@ -8,6 +8,7 @@ import { createSessionViews } from './sessions/index.js';
 import { createCommand } from './command/index.js';
 import { renderSkydive } from './command/skydive.js';
 import { renderApps } from './apps.js';
+import { renderTalk } from './talk.js';
 import { renderSettings } from './settings.js';
 import { createPopup } from './popup.js';
 import { startSetup } from './setup.js';
@@ -46,7 +47,8 @@ function themeChanged() {
 const PANELS = {
   sessions: (args) => views.renderList(panel, { onReveal: revealSession, ...args }),
   session: (args) => views.renderDetail(panel, args.sessionId),
-  apps: () => renderApps(panel, { client, run: (text) => command.run(text) }),
+  apps: () => renderApps(panel, { client, open: openPanel, run: (text) => command.run(text) }),
+  talk: () => renderTalk(panel, { client, go: (ids) => board.fit(ids), fresh: async () => (await client.remember({ do: 'fresh' })).say }),
   skydive: () => renderSkydive(panel, { client, run: (text) => command.run(text) }),
   settings: ({ at } = {}) => renderSettings(panel, { at, client, ask: popup.ask, open: openPanel, talks: Boolean(voice) }),
 };
@@ -86,7 +88,7 @@ function closePanel() {
 }
 const togglePanel = (name) => (open && open.name === name ? closePanel() : openPanel(name));
 function markPanelButtons() {
-  for (const name of ['sessions', 'apps', 'skydive', 'settings']) $(`open-${name}`).setAttribute('aria-expanded', String(open?.name === name));
+  for (const name of ['talk', 'sessions', 'apps', 'skydive', 'settings']) $(`open-${name}`).setAttribute('aria-expanded', String(open?.name === name));
 }
 panel.addEventListener('panel-close', closePanel);
 
@@ -189,6 +191,9 @@ board.on('viewport', markZoom);
 markZoom();
 
 /* ---- Top bar ---- */
+$('open-talk').innerHTML = `${icon('message-square')}<span>Chat</span>`;
+$('open-talk').setAttribute('aria-label', 'Conversation with the board');
+$('open-talk').addEventListener('click', () => togglePanel('talk'));
 $('open-sessions').innerHTML = `${icon('list')}<span>Sessions</span>`;
 $('open-sessions').setAttribute('aria-label', 'Sessions');
 $('open-apps').innerHTML = `${icon('blocks')}<span>Apps</span>`;

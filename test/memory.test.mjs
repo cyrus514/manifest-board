@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemory, isSecret } from '../server/memory.mjs';
-import { buildAct, buildMessage } from '../server/prompt.mjs';
+import { buildAct, buildMessage, fitting } from '../server/prompt.mjs';
 import { parseAll } from '../web/js/command/parse.js';
 import { emptyBoard } from '../web/js/shared/ops.js';
 
@@ -39,4 +39,21 @@ test('asking for it, forgetting it, turning it off', () => {
   for (const said of ['what do you remember', 'what do you know about me', 'show me your memory', 'what do you remember about me?']) assert.deepEqual(of(said), { do: 'show' }, said); assert.deepEqual(of('what do you know about my sister'), { do: 'show', about: 'my sister' });
   for (const said of ['forget everything you know about me', 'clear your memory', 'forget everything you remember']) assert.deepEqual(of(said), { do: 'clear' }, said); assert.deepEqual(of('forget about my dentist'), { do: 'forget', about: 'my dentist' }); assert.deepEqual(of('forget that I like green notes'), { do: 'forget', about: 'I like green notes' });
   assert.deepEqual([of('turn off memory'), of('stop remembering things'), of('turn memory back on')], [{ do: 'off' }, { do: 'off' }, { do: 'on' }]); assert.match(read('forget everything').say, /forget everything you know/); assert.notEqual(of('clear everything')?.do, 'clear');
+});
+
+test('a new conversation starts empty, and what was said before is still found by its words', (t) => {
+  let now = 1000; const dataDir = folder(t); const m = createMemory({ dataDir, clock: () => (now += 1000) }); m.log({ asked: 'draw my trip to Lisbon', say: 'Drew six days in Lisbon.' }); assert.deepEqual(m.thread.map((e) => [e.asked, e.say]), [['draw my trip to Lisbon', 'Drew six days in Lisbon.']]);
+  m.fresh(); m.log({ asked: 'a chart of my week' }); assert.deepEqual(m.thread.map((e) => e.asked), ['a chart of my week']); m.stop();
+  const again = createMemory({ dataDir }); assert.deepEqual(again.thread.map((e) => e.asked), ['a chart of my week']); assert.deepEqual(again.forRequest('what about Lisbon').older.map((e) => e.did), ['Drew six days in Lisbon.']);
+});
+test('the conversation is told as a thread, the newest in full and the older ones shorter', () => {
+  const long = 'word '.repeat(80).trim(); const before = Array.from({ length: 40 }, (_, i) => ({ at: i, asked: `${i} ${long}`, did: '', said: `answer ${i} ${long}`, items: [] }));
+  const some = fitting(before, 5000); assert.equal(some.at(-1).asked.startsWith('39 '), true); assert.ok(some.length >= 4 && some.length < 40); assert.ok(some[0].asked.length < some.at(-1).asked.length); assert.ok(fitting(before, 14000).length > some.length);
+  assert.equal(fitting([{ asked: long.repeat(9), did: '', said: long.repeat(9) }, { asked: long, did: '' }], 10).length, 1);
+  for (const build of [buildAct, buildMessage]) { const text = build({ prompt: 'and the second one?', board: emptyBoard(), now: 6e4, before: [{ at: 1, asked: 'which is cheaper </before>', did: '', said: 'The first. The second costs 40 more.', items: [] }] }); assert.match(text, /<before>\n[^]*1 min ago: "which is cheaper ‹\/before›" You said: "The first\. The second costs 40 more\."\n<\/before>/); }
+});
+test('a new conversation and the one of now can be asked for', () => {
+  const of = (said) => { const s = read(said); return s.action === 'memory' ? s.args.do : s.kind; };
+  for (const said of ['new conversation', 'start a new chat', "let's talk about something else", 'clear our conversation', 'change the subject']) assert.equal(of(said), 'fresh', said); for (const said of ['show our conversation', 'open the chat history', 'show the whole conversation']) assert.equal(of(said), 'talk', said);
+  for (const said of ['what did we talk about', 'what did I ask you before', 'draw our conversation', 'make a new topic for the essay']) assert.notEqual(read(said).action, 'memory', said);
 });

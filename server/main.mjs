@@ -13,6 +13,7 @@ import { createFeeds } from './feeds.mjs';
 import { READY } from './ready.mjs';
 import { createSettings } from './settings.mjs';
 import { createMacApps } from './apps.mjs';
+import { createBrowsers } from './browsers.mjs';
 import { createMemory, isSecret } from './memory.mjs';
 import { createSetup } from './setup.mjs';
 import { createEar } from './ear.mjs';
@@ -50,17 +51,18 @@ const broadcast = (event, data) => { const text = `event: ${event}\ndata: ${JSON
 const settings = createSettings({ dataDir: DATA });
 const memory = createMemory({ dataDir: DATA, onChange: () => broadcast('memory', memory.state()) });
 const macApps = createMacApps();
+const browsers = createBrowsers({ chosen: () => settings.all().browser });
 const setup = createSetup({ tools: TOOLS, cleanEnv, onChange: () => broadcast('setup', setup.state()), onReady: (id) => { if (id === 'claude') { broadcast('ai', ai.info()); feeds.look(); ai.wake(); } } });
 const ear = createEar({ tools: TOOLS, onChange: () => broadcast('ear', ear.state()) });
 const share = createShare({ root: ROOT, tools: TOOLS });
 const update = createUpdate({ root: ROOT, tools: TOOLS, onChange: () => broadcast('update', update.state()) });
 /** Something the person asked for needs a thing this Mac does not have yet: a pop-up offers to get it. */
 const needs = (id) => setup.needs(id);
-const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0, asksPerHour: () => settings.all().asksPerHour, onAsking: () => broadcast('settings', chosen()), needs });
+const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0, asksPerHour: () => settings.all().asksPerHour, onAsking: () => broadcast('settings', chosen()), needs, screenWith: { prefer: () => browsers.best()?.name || null } });
 /** What the Settings panel shows: the choices, and what the board did with them. */
-const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there });
+const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there, browsers: browsers.state() });
 const videos = createVideos({ store, feeds });
-const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs });
+const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites });
 
 store.on('board', (change) => broadcast('board', change));
 store.on('unsaved', (say) => broadcast('unsaved', { say }));
@@ -204,12 +206,19 @@ async function route(req, res) {
     const { id, saved, origin } = await readJson(req); if (store.board.items[id]?.type !== 'visual') throw new HttpError(404, 'That item is no longer on the board');
     try { return json(res, 200, { rev: store.commit([{ op: 'update', id, patch: { saved } }], { label: 'Saved', origin: String(origin || 'cli').slice(0, 40), undoable: false }).rev }); } catch (error) { throw new HttpError(400, error.message); }
   }
-  if (key === 'POST /api/apps/open') { const body = await readJson(req); try { return json(res, 200, await macApps.open(body.name)); } catch (error) { if (!error.plain) throw error; throw new HttpError(404, error.message); } }
+  if (key === 'GET /api/talk') return json(res, 200, { turns: ai.thread() });
+  if (key === 'POST /api/sites/open') {
+    // A website in their own browser, where they are signed in.
+    const body = await readJson(req); const title = String(body.title || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    try { const done = await browsers.open(body.url, body.browser || null); if (body.said) ai.heard({ said: body.said, did: `Opened ${title || String(body.url).slice(0, 120)} in ${done.browser || 'their browser'}` }); return json(res, 200, done); } catch (error) { if (!error.plain) throw error; throw new HttpError(400, error.message); }
+  }
+  if (key === 'POST /api/apps/open') { const body = await readJson(req); try { const done = await macApps.open(body.name); if (body.said) ai.heard({ said: body.said, did: `Opened the app ${done.name}` }); return json(res, 200, done); } catch (error) { if (!error.plain) throw error; throw new HttpError(404, error.message); } }
   if (key === 'POST /api/memory') {
     // What to remember. Everything here is said back, so the person sees what is kept and what is gone.
     const body = await readJson(req); const text = String(body.text || '').slice(0, 400).trim(); const answer = (say, more = {}) => json(res, 200, { say, ...more, ...memory.state() });
     if (body.do === 'on' || body.do === 'off') { memory.turn(body.do === 'on'); return answer(''); }
     if (body.do === 'clear') { memory.clear(); ai.forgetTalk(); return answer('Forgot everything. The board starts to remember anew'); }
+    if (body.do === 'fresh') { memory.fresh(); ai.forgetTalk(); return answer('This is a new conversation. What the board knows about you stays'); }
     if (body.do === 'remove') { const gone = memory.remove([String(body.id || '')]); return answer(gone.length ? `Forgot “${gone[0].text}”` : 'That was forgotten already'); }
     if (body.do === 'forget') { const found = memory.about(text); if (found.length > 1) return answer(`${found.length} things fit that, so nothing was forgotten yet. Choose in Settings which ones`, { several: true }); memory.remove(found.map((f) => f.id)); return answer(found.length ? `Forgot “${found[0].text}”` : 'The board remembers nothing like that'); }
     if (body.do !== 'add' || !text) throw new HttpError(400, 'There is nothing to remember in that');

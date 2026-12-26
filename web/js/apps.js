@@ -19,7 +19,7 @@ const button = (text, glyph, onclick, className = 'btn') => withIcon(make('butto
 const link = (text, href, label) => withIcon(make('a', { className: 'btn', href, target: '_blank', rel: 'noreferrer', ...(label && { 'aria-label': label }) }), 'external-link', text);
 
 /** Fills the panel. Returns a clean-up function. */
-export function renderApps(panel, { client, run }) {
+export function renderApps(panel, { client, run, open = () => {} }) {
   const ready = make('ul', { className: 'apps-list' }); const closed = make('ul', { className: 'apps-list' });
   const closedPart = make('section', {}, make('h3', {}, 'Sign in to use these'), make('p', {}, 'Claude knows these apps but is signed out of them.'), closed);
   const checked = make('p', { className: 'apps-checked', role: 'status' });
@@ -51,13 +51,18 @@ export function renderApps(panel, { client, run }) {
   }
 
   /* ---- Apps that run in a card on the board ---- */
-  const address = make('input', { type: 'text', name: 'open', autocomplete: 'off', spellcheck: false, placeholder: 'An app or a website, such as bbc.com', 'aria-label': 'An app or a website to open on the board' });
-  const here = make('section', {}, make('h3', {}, 'Open on the board'), make('p', {}, 'These run right on the board. Sign in once and they remember you. Or just say “open Gmail”.'),
+  const address = make('input', { type: 'text', name: 'open', autocomplete: 'off', spellcheck: false, placeholder: 'An app or a website, such as bbc.com', 'aria-label': 'An app or a website to open' });
+  const openWords = make('p', {});
+  const here = make('section', {}, make('h3', {}, 'Open an app or a website'), openWords,
     make('form', { className: 'apps-go', onsubmit: (event) => { event.preventDefault(); const text = address.value.trim(); if (!text) { address.focus(); return; } address.value = ''; run(`open ${text.replace(/^open /i, '')}`); } }, address, Object.assign(withIcon(make('button', { className: 'btn btn--primary' }), 'globe', 'Open'), { type: 'submit' })),
-    make('ul', { className: 'apps-here' }, ...OFTEN.map((name) => make('li', {}, make('button', { className: 'btn', 'aria-label': `Open ${name} on the board`, onclick: () => run(`open ${name}`) }, name)))));
+    make('ul', { className: 'apps-here' }, ...OFTEN.map((name) => make('li', {}, make('button', { className: 'btn', 'aria-label': `Open ${name}`, onclick: () => run(`open ${name}`) }, name)))));
 
+  function drawOpen() {
+    const { sites, browsers } = client.settings; const say = sites === 'board' ? 'Websites run in a card on the board. Sign in once and they remember you. Say “open Gmail in my browser” for the other way.' : `Websites open in ${browsers?.use || 'your own browser'}, where you are signed in already. Say “open Gmail on the board” to have it in a card instead.`;
+    if (openWords.firstChild?.data !== say) openWords.replaceChildren(say, ' ', make('button', { className: 'link', onclick: () => open('settings', { at: 'sites' }) }, 'Change this'));
+  }
   function draw() {
-    drawLook();
+    drawLook(); drawOpen();
     const { list: every, checkedAt, checking, claude } = client.sources; const list = every.filter((s) => s.id !== 'screen');
     // Redrawing takes the focus away, so it goes back to the same button.
     const held = panel.contains(document.activeElement) ? document.activeElement.dataset.app : null;
@@ -90,5 +95,5 @@ export function renderApps(panel, { client, run }) {
       ].map((words) => make('li', {}, words))))),
   );
   draw(); if (client.sources.screen?.on) tell('check')();
-  return client.on('sources', draw);
+  const off = [client.on('sources', draw), client.on('settings', drawOpen)]; return () => { for (const stop of off) stop(); };
 }

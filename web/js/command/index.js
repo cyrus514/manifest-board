@@ -1,7 +1,7 @@
 // The command bar: the one place everything can be said, typed or spoken, and the line that says what happened.
 import { icon } from '../shared/icons.js';
 import { boundsOf, numbered, sayMoved } from '../shared/ops.js';
-import { nameOf } from './words.js';
+import { listed, nameOf } from './words.js';
 import { boxesOf, parseAll, remember, touched } from './parse.js';
 import { suggest } from './suggest.js';
 import { showVideos } from './video.js';
@@ -105,7 +105,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -137,8 +137,18 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     openSession({ sessionId }) { openSession(sessionId); },
     async swarm({ id }) { await onSwarm(client.board.items[id]); return { say: line.textContent, buttons: shown.buttons }; },
     app({ do: what, ids }) { const done = ids.map((id) => board.apps.work(what, id)); return done.length > 1 && what === 'reload' ? { say: `Reloading ${done.length} apps` } : done[0]; },
+    /** A website in their own browser, where they are signed in and where Claude's extension is. */
+    async site({ sites, browser, unasked }) {
+      let into = null; for (const { url, title } of sites) { try { into = await client.openSite({ url, title, browser, ...(!unasked && { said: history.at(-1) }) }); } catch (error) { return { say: sentence(error.message), tone: 'problem', buttons: [['Settings', 'settings', () => openPanel('settings', { at: 'sites' })]] }; } }
+      return { say: `Opened ${listed(sites.map((s) => s.title))} in ${into?.browser || 'your browser'}` };
+    },
+    /** Where websites open from now on. */
+    async websites({ sites, browser = null }) {
+      const { list = [] } = client.settings.browsers || {}; const bare = (text) => text.toLowerCase().replace(/[^a-z]+/g, ''); const one = browser && (list.find((b) => bare(b.name) === bare(browser)) || list.find((b) => bare(b.name).includes(bare(browser)))); if (browser && !one) return { say: `${upper(browser)} is not on this Mac`, tone: 'problem' };
+      await client.choose({ sites, ...(sites === 'browser' && { browser: one?.name || null }) }); return { say: sites === 'board' ? 'Websites now open in a card on the board' : `Websites now open in ${client.settings.browsers?.use || 'your browser'}` };
+    },
     async macApp({ names }) {
-      const open = []; for (const name of names) { try { open.push((await client.openMacApp(name)).name); } catch (error) { return { say: sentence(error.message), tone: 'problem' }; } }
+      const open = []; for (const name of names) { try { open.push((await client.openMacApp(name, history.at(-1))).name); } catch (error) { return { say: sentence(error.message), tone: 'problem' }; } }
       return { say: `Opened ${listed(open)} in ${open.length > 1 ? 'their own windows' : 'its own window'}. macOS lets no app show another one inside it, so only what is also a website can run on the board` };
     },
     close: () => closePanel(), panel: ({ name, args }) => openPanel(name, args),
@@ -199,6 +209,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     async instead({ text }) { const done = await instead(last?.changes || [], text, { keep: true }); return { say: done.say, tone: done.ok ? 'info' : 'problem', buttons: shown.buttons }; },
     /** How often the board may ask Claude by itself: a number an hour, or null for no limit. */
     async memory({ do: what, text, about }) {
+      if (what === 'talk') { openPanel('talk'); return null; }
       if (what === 'show') {
         const words = (about || '').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []; const all = client.memory.facts.filter((f) => !words.length || words.some((w) => f.text.toLowerCase().includes(w))); openPanel('settings', { at: 'memory' });
         return { say: !client.memory.on ? 'The memory is off. You can turn it on in Settings' : all.length ? `The board remembers: ${all.slice(-3).map((f) => f.text).join('. ')}${all.length > 3 ? `, and ${all.length - 3} more, in Settings` : ''}` : about ? `The board remembers nothing about ${about} yet` : 'The board remembers nothing about you yet. Say “remember that” and what it should know' };
@@ -302,6 +313,8 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const news = made.length ? words.replace(/^[A-Z]\w+ing\b.*?(?:[.!?](?=\s|$)|$)\s*/s, '') : words; const about = /^done$/i.test(news) ? '' : news && ended(news);
     if (mine && made.length) { if (still(mine.camera) || inView(made)) board.reveal(made); else buttons.push(['Show it', 'eye', () => board.fit(made)]); }
     // An answer with nothing drawn is said as it is: "Done" would be wrong.
+    // What Claude did to the view and not to the board: "zoom to 3", "open Gmail". Only the page that asked does it.
+    if (mine) for (const { action, args } of job.acts || []) Promise.resolve(VIEW[action]?.({ ...args, unasked: true })).then((done) => { if (done?.tone === 'problem') show(done.say, done); }).catch((error) => console.error(error));
     show([said, ...(made.length || !about ? [said ? '' : 'Done.', where, about] : [job.say])].filter(Boolean).join(' ') || 'Done.', { buttons });
   }
   client.on('jobs', (job) => {

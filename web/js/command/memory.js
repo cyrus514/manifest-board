@@ -12,6 +12,9 @@ const ALL = /^(?:forget|delete|clear|erase|wipe|remove|empty|reset) (?:(?:everyt
 const FORGET = /^(?:please )?(?:forget|stop remembering|don'?t remember|un-?remember|remove from (?:your )?memory)(?: about| (?:the fact )?that)? (?<what>(?!(?:it|that|this|about it|about that)$).+?)(?: any ?more)?$/i;
 const OFF = /^(?:turn|switch) (?:off (?:the |your |my )?memory|(?:the |your |my )?memory off)$|^(?:stop|quit) remembering(?: (?:things|anything|everything|me|what i (?:say|ask)))?$|^don'?t remember (?:anything|things|what i (?:say|ask))$/i;
 const ON = /^(?:turn|switch) (?:on (?:the |your |my )?memory|(?:the |your |my )?memory (?:back )?on)$|^(?:start|begin) remembering(?: (?:things|again|what i (?:say|ask)))?(?: again)?$/i;
+/** A new thread, and looking at the one of now. */
+const FRESH = /^(?:(?:let'?s |can we |i want to )?(?:start|begin|open|have|make|do)(?: over)?(?: with)?(?: me)? )?(?:an? )?(?:whole |completely |brand )?(?:new|fresh|another|different|blank) (?:conversation|chat|talk|thread|topic|subject)$|^(?:clear|reset|end|close|finish|forget|delete|leave) (?:the|this|our|my) (?:whole )?(?:conversation|chat|thread)$|^change (?:the )?(?:topic|subject)$|^(?:let'?s |can we )?talk about something (?:else|different|new)$/i;
+const THREAD = /^(?:(?:show|open|see|read|give|bring up)(?: me)? )?(?:(?:the|our|my|this|your) )?(?:(?:whole |full |entire |last )?conversation(?: (?:history|log|panel|so far))?|chat (?:history|log|panel)|chats?|history of (?:our|the|this) (?:conversation|chat)|what we(?:'ve| have)? (?:said|talked about)(?: so far)?)$/i;
 const ME = /^(?:me|myself|us|all this|this)$/i;
 /** "My sister is called Ada" as Claude will read it, a month from now. The words stay theirs. */
 export const factOf = (text) => { const words = text.replace(/[\s.!]+$/, '').trim(); return words && words[0].toUpperCase() + words.slice(1); };
@@ -20,6 +23,7 @@ function keeping(said) {
   const cmd = said.replace(/[\s.!?]+$/, '');
   if (ON.test(cmd)) return view({ do: 'on' }, 'The board remembers again'); if (OFF.test(cmd)) return view({ do: 'off' }, 'The board remembers nothing new now. What it knew is kept until you say “forget everything you know”');
   if (ALL.test(cmd)) return view({ do: 'clear' }, 'Forgot everything');
+  if (FRESH.test(cmd)) return view({ do: 'fresh' }, 'This is a new conversation'); if (THREAD.test(cmd) && !/^(?:my|your|chats?$)/i.test(cmd)) return view({ do: 'talk' }, 'Here is our conversation');
   let m = cmd.match(SHOW); if (m) { const about = m.groups.about || m.groups.about2; return view({ do: 'show', ...(about && !ME.test(about) && { about }) }, 'Here is what the board remembers'); }
   m = cmd.match(FROM_NOW); if (m) return view({ do: 'add', text: factOf(`From now on: ${m.groups.what}`) }, 'The board will remember that');
   m = cmd.match(KEEP); if (m && !VIEW.test(m.groups.what) && (m.groups.that || (SAYS.test(m.groups.what) && !/^to\b/i.test(m.groups.what)))) return view({ do: 'add', text: factOf(m.groups.what) }, 'The board will remember that');

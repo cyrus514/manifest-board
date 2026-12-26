@@ -190,7 +190,9 @@ const list = async (reader) => { const { apps, others } = JSON.parse(await start
 const clearOld = () => started('/usr/bin/tccutil', ['reset', 'Accessibility', 'local.manifest.reader'], 8000);
 
 const TYPED_MOST = 80; export const typedAs = (text) => tidy(text).slice(0, TYPED_MOST);
-export function createScreen({ dataDir, reader = findReader(), ask = launch, begin = launchWatch, pace = { look: 250, lease: 3000 }, apps = list, forget = ask === launch ? clearOld : async () => {}, onChange = () => {}, again = 5000 }) {
+export function createScreen({ dataDir, reader = findReader(), ask = launch, begin = launchWatch, pace = { look: 250, lease: 3000 }, apps = list, forget = ask === launch ? clearOld : async () => {}, onChange = () => {}, again = 5000, prefer = () => null }) {
+  // "My browser" is the one websites are opened in, when that is another one than the Mac has set.
+  const given = apps; apps = async (at) => { const all = await given(at); const name = prefer(); const one = name && all.find((a) => a.name === name); if (one) for (const a of all) a.usual = a === one; return all; };
   const file = join(dataDir, 'screen.json'); const room = join(dataDir, 'reads'); mkdirSync(room, { recursive: true, mode: 0o700 });
   for (const old of readdirSync(room)) if (/^[\w-]{36}\.json/.test(old)) rmSync(join(room, old), { force: true }); // left by a read that was cut off, or by a reader that still follows for a board that is gone
   let on = (() => { try { return JSON.parse(readFileSync(file, 'utf8')).on === true; } catch { return false; } })();

@@ -13,7 +13,7 @@ import { addressOf, videoAt } from '../web/js/command/video.js';
 import { fitted, place as placeAt, resize as resizeTo, shiftOps, sideIn, sizable, sizeTo, withContents } from '../web/js/shared/place.js';
 import { jsonIn, LOCAL } from './feeds.mjs';
 import { appIn } from './screen.mjs';
-import { aboutBoard, ACT, boardAsSeen, buildAct, buildMessage, goneWished, handles, mentioned, pointsBack, spelled, SYSTEM, wishOf } from './prompt.mjs';
+import { aboutBoard, ACT, boardAsSeen, buildAct, buildMessage, fitting, goneWished, handles, mentioned, pointsBack, spelled, SYSTEM, wishOf } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
 const FAST = 'claude-haiku-5-5';
@@ -37,7 +37,8 @@ const MENDS = 2;                      // turns Claude gets to repair what it dre
 const LOOK_EVERY_MS = 250;            // at what a drawing waits for
 const LOOK_MOST_MS = 5 * 60_000;
 const SOON_MS = 3 * 60_000;           // a page that finds a drawing broken says so when it first shows it
-const TALK = 6;                       // exchanges Claude is told about
+const TALK = 40;                      // exchanges of the conversation Claude is told about, as far as they fit
+const THREAD = { quick: 5000, whole: 14000 }; // characters of them
 const AHEAD_MOST_MS = 30 * 60_000;    // how long a claude started ahead may wait
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
@@ -215,7 +216,7 @@ const ratio = (value) => { const text = String(value ?? '').trim().toLowerCase()
 /** What a plain command may do when Claude gives it: only what somebody could do by hand on the board itself. */
 const PLAIN_KEYS = new Set(['x', 'y', 'w', 'h', 'color', 'size', 'style', 'shape', 'title', 'text', 'label', 'from', 'to']);
 /** Changes of the view, for the page that asked. Nothing here opens an app, a session or an address, or starts reading anything. */
-const VIEWS = new Set(['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'zoomTo', 'scene', 'pan', 'select', 'theme', 'close', 'state']);
+const VIEWS = new Set(['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'zoomTo', 'scene', 'pan', 'select', 'theme', 'close', 'state', 'site']);
 const SIDE_WORDS = { left: /\bleft\b/i, right: /\bright\b/i, top: /\b(?:top|above|over)\b/i, bottom: /\b(?:bottom|below|under(?:neath)?|beneath)\b/i };
 /** What makes a thing this thing, whatever its place, size and name: a copy has the same. */
 const core = (item) => JSON.stringify(Object.entries(item).filter(([key]) => !['id', 'n', 'x', 'y', 'w', 'h', 'by', 'at', 'createdAt', 'title', 'points'].includes(key)).sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -257,7 +258,7 @@ const listens = (html) => new Map(html.split(/<\/script\s*>/i).flatMap((part) =>
  * `mend` is for repairing what an earlier answer drew: { of: Map(item id -> the visualId it had), undo }. It touches nothing else, and what it does joins
  * the undo step of that answer, whose lists the store still holds: one Undo takes off the drawing, never only its repair.
  */
-export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null, selection = [], lately = [], cards = [], quick = false }) {
+export function createDrawing({ store, visuals, prompt, label, targets = [], viewport = null, reserved = () => [], onPlace = () => {}, feeds = null, seen = store.board, mend = null, selection = [], lately = [], cards = [], quick = false, where = 'board' }) {
   const live = typeof store.record === 'function';
   const shadow = live ? null : copyOf(store.board);
   const board = () => shadow || store.board;
@@ -570,7 +571,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const said = words(String(text ?? '')).replace(/\s+/g, ' ').slice(0, 300)
       // Claude knows the colours by the board's names, and the grammar by what people call them.
       .replace(/\bink(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )ink$/i, 'black').replace(/\bpaper(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )paper$/i, 'white'); if (!said) return;
-    const steps = parseAll(said, { board: boardAsSeen(board(), plates), selection: there(selection), recent: there(touched.length ? touched : lately), sessions: cards, viewport, by: 'claude' });
+    const steps = parseAll(said, { board: boardAsSeen(board(), plates), selection: there(selection), recent: there(touched.length ? touched : lately), sessions: cards, viewport, sites: where, by: 'claude' });
     for (const step of steps) {
       if (step.kind === 'view' && (step.action === 'undo' || step.action === 'redo')) takeBack(step.action, step.args?.times);
       else if (step.kind === 'view' && VIEWS.has(step.action) && !(step.action === 'state' && !step.args?.ids?.length)) { if (shown.length < 6) shown.push({ action: step.action, args: step.args || {} }); if (step.say) told.push({ say: ended(step.say), ids: aboutOf(step) }); }
@@ -913,13 +914,14 @@ const stillSo = (say, then, board) => (say.match(/\d+/g) || []).every((n) => !th
 /** What only the full instruction can make. In a short answer it means that the request was more than a change. */
 const DRAWS = new Set(['draw', 'visual', 'drawing', 'feed', 'video', 'save', 'swarm', 'text', 'shape']);
 
-export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {}, memory = null }) {
+export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {}, memory = null, sites = () => 'board' }) {
   const visuals = createVisuals({ dataDir, port });
   const room = join(dataDir, 'claude-runs-here'); // an empty folder, so no project instructions are read
   mkdirSync(room, { recursive: true });
   const jobs = new Map();     // id -> job
   const talk = [];            // the last exchanges: { at, asked, job } or, done without Claude, { at, asked, did, items }. What was said before the last start comes from server/memory.mjs
-  for (const e of memory?.talk.slice(-TALK) || []) talk.push({ at: e.at, asked: e.asked, did: e.did, items: e.items, told: [] });
+  for (const e of memory?.thread.slice(-TALK) || []) talk.push({ at: e.at, asked: e.asked, did: e.did, said: e.say, items: e.items, told: [] });
+  const talked = () => broadcast('talk', { at: Date.now() });
   const children = new Set();
   let stopped = false;
 
@@ -973,25 +975,25 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     Object.assign(job, { state, endedAt: Date.now(), looking: false });
     if (say !== undefined) job.say = say;
     if (error) job.error = error;
-    tell(job, true); prune(); const entry = talk.find((e) => e.job === job); if (entry && state === 'done') keep(entry);
+    tell(job, true); prune(); const entry = talk.find((e) => e.job === job); if (entry && state === 'done') keep(entry); if (entry) talked();
   }
 
   /* ---- What was said before: "do the same for Discord" ---- */
-  function remember(entry) { talk.push({ at: Date.now(), ...entry }); if (talk.length > TALK + 1) talk.shift(); } // the newest is the request itself
+  function remember(entry) { talk.push({ at: Date.now(), ...entry }); if (talk.length > TALK + 1) talk.shift(); talked(); } // the newest is the request itself
   /** Something said and done without Claude. One sentence can come in several changes. */
   function heard({ said, did = '', ops = [] } = {}) {
     const asked = String(said || '').trim().slice(0, 400); if (!asked) return; const last = talk.at(-1);
     // What only made room for it is not what they were talking about.
     const meant = ops.filter((o) => o.op !== 'update' || Object.keys(o.patch).some((key) => key !== 'x' && key !== 'y')); const all = (meant.length ? meant : ops).flatMap((o) => o.id || o.item?.id || []);
-    const now = String(did).slice(0, 120).trim(); const said_ = new Set(now.match(/\d+/g)?.map(Number)); const by = all.filter((id) => said_.has(store.board.items[id]?.n)); const ids = meant.length || !by.length ? all : by;
+    const now = String(did).slice(0, 300).trim(); const said_ = new Set(now.match(/\d+/g)?.map(Number)); const by = all.filter((id) => said_.has(store.board.items[id]?.n)); const ids = meant.length || !by.length ? all : by;
     if (last && !last.job && last.asked === asked && Date.now() - last.at < 5000) { last.items = [...new Set([...last.items, ...ids])]; if (now) last.told.push(now); } else remember({ asked, did: now, items: ids, told: now ? [now] : [] }); talk.at(-1).then = numbersOf(store.board); keep(talk.at(-1));
   }
   /** For another day: their words, and what came of it by name, since the numbers will be others then. */
   function keep(entry) {
     if (!memory) return; const { job } = entry; const ids = job ? [...new Set(job.deeds.flatMap((d) => d.items.map((i) => i.id)))] : entry.items; const names = ids.map((id) => store.board.items[id]).filter(Boolean).slice(0, 3).map(called);
-    memory.log({ at: entry.at, asked: entry.asked, did: job ? (job.said || job.say || '') : names.length ? `done, with ${list(names)}` : 'done', items: ids });
+    memory.log({ at: entry.at, asked: entry.asked, did: names.length ? `${job ? '' : 'done, '}with ${list(names)}` : job ? '' : 'done', say: job ? (job.said || job.say || '') : entry.told.join('. '), items: ids });
   }
-  /** The last exchanges as Claude is told them: the person's own words, and what the board did by name and number. */
+  /** The conversation as Claude is told it: the person's own words, what the board did by name and number, and what Claude answered. */
   function before(job, board) {
     const { byId } = handles(board); const one = ({ id, name }) => (board.items[id] ? `${byId.get(id) || ''} ${name}`.trim() : `${name} (no longer on the board)`);
     const at = talk.findIndex((e) => e.job === job);
@@ -1001,8 +1003,16 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       const { told = [], then = {} } = e.job || e; const own = told.map((t) => (typeof t === 'string' ? t : t.say).replace(/\.$/, '')).filter((say) => stillSo(say, then, board)).slice(0, 4).join('. ');
       const did = [deeds.map(({ how, items }) => `${how} ${items.length > 4 ? `${items.length} items` : list(items.map(one))}`).join(', '), own].filter(Boolean).join(': ');
       const how = !e.job ? (did ? '' : own) : !over(e.job) ? (did ? '' : 'still being drawn') : e.job.state === 'cancelled' ? 'they stopped it' : e.job.state === 'failed' ? 'it did not work out' : '';
-      return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || 'nothing on the board changed', items: deeds.flatMap((d) => d.items.map((i) => i.id)) };
+      // What Claude said, unless the deeds say the same already.
+      const answer = e.job ? (over(e.job) ? e.job.said || (e.job.state === 'done' ? e.job.say : '') : '') : e.said || '';
+      return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || (answer ? '' : e.did && !e.job ? e.did : 'nothing on the board changed'), ...(answer && answer.replace(/\.$/, '') !== own && { said: answer }), items: deeds.flatMap((d) => d.items.map((i) => i.id)) };
     });
+  }
+  /** The conversation of now, for whoever wants to read it: what was asked, and what the board answered. */
+  function thread() {
+    const here = before(null, store.board); const live = talk.map((e, i) => ({ at: e.at, asked: e.asked, items: here[i].items.filter((id) => store.board.items[id]), say: e.job ? (over(e.job) ? e.job.error || e.job.say || e.job.said || '' : '') : e.said || e.told.join('. ') || e.did || '', state: e.job && !over(e.job) ? 'working' : e.job?.state === 'failed' ? 'failed' : 'done' }));
+    const known = new Set(live.map((e) => e.at)); const older = (memory?.thread || []).filter((e) => !known.has(e.at) && e.at < (live[0]?.at ?? Infinity)).map((e) => ({ at: e.at, asked: e.asked, say: e.say || e.did, items: e.items.filter((id) => store.board.items[id]), state: 'done' }));
+    return [...older, ...live].slice(-200);
   }
   /** The person goes on about a drawing that is still being looked at. It is theirs then, and Claude's own repairs would only get in the way. */
   function handOver(prompt, about) {
@@ -1107,11 +1117,11 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     try {
       if (over(job) || stopped) return null;
       if (!faults) says(job, job.opening); job.said = '';
-      const name = job.prompt.replace(/\s+/g, ' ').slice(0, 80); const seen = faults ? store.board : boardAsSeen(store.board, job.numbers); const quick = job.short && !faults; const said = before(job, seen);
+      const name = job.prompt.replace(/\s+/g, ' ').slice(0, 80); const seen = faults ? store.board : boardAsSeen(store.board, job.numbers); const quick = job.short && !faults; const said = fitting(before(job, seen), quick ? THREAD.quick : THREAD.whole);
       const of = faults && new Map(faults.map((f) => [f.id, job.made.get(f.id).visualId]));
       const drawing = createDrawing({
         feeds, seen, store, visuals, prompt: job.prompt, label: `Claude, ${name}`, targets: job.targets.length ? job.targets : job.selection, viewport: job.viewport, mend: of && { of, undo: job.undo },
-        quick, selection: job.selection, lately: said.at(-1)?.items || [], cards: sessions.list(),
+        quick, selection: job.selection, lately: said.at(-1)?.items || [], cards: sessions.list(), where: sites(),
         reserved: () => [...jobs.values()].filter((other) => other !== job && !over(other) && !other.looking && other.at).map((other) => other.at),
         onPlace: ({ x, y, w, h }) => { if (!faults) job.at = { x, y, w, h }; },
       });
@@ -1122,7 +1132,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         if (wider) return;
         if (quick && DRAWS.has(event.name)) { widen(); return; }
         if (event.name === 'remember' || event.name === 'forget') { if (event.type === 'tag' && event.complete && !faults) note(event); return; }
-        if (event.name === 'say') { if (event.type === 'tag') { const line = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 300); if (line) job.said = line; if (line && !quick) job.say = line; } } else {
+        if (event.name === 'say') { if (event.type === 'tag') { const line = words(event.body).replace(/\s+/g, ' ').replace(/\bplates? (?=#?\d)/gi, '').slice(0, 1200); if (line) job.said = line; if (line && !quick) job.say = line; } } else {
           if (!quick) job.state = 'drawing';
           if (event.type === 'open') drawing.open(event.attrs);
           // A part cut off by a failure or a stop is not drawn; one that only lacks its end tag is.
@@ -1250,7 +1260,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   }
 
   return {
-    start, cancel, halt, info, heard, report, wake, forgetTalk() { talk.splice(0, talk.length, ...talk.filter((e) => e.job && !over(e.job))); },
+    start, cancel, halt, info, heard, report, wake, forgetTalk() { talk.splice(0, talk.length, ...talk.filter((e) => e.job && !over(e.job))); talked(); }, thread,
     jobs: () => { prune(); return [...jobs.values()].map(view); },
     serveVisual: visuals.serve, saveVisual: visuals.save,
     stop() { stopped = true; clearInterval(tick); LANES.forEach(letGo); for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) job.stopping = 'cancel'; } for (const child of children) if (alive(child)) child.kill('SIGTERM'); },

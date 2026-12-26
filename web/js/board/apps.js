@@ -104,10 +104,12 @@ export function createApps(ctx) {
     face(view);
   };
 
+  /** The page that is open in the card, in their own browser. Where the board cannot start one, the browser it runs in opens it. */
+  function out(view, it) { const url = view.page.url || it.app.url; client.openSite({ url, title: it.title }).catch(() => window.open(url, '_blank', 'noopener')); }
   /** A command about one app, done and put into words. */
   function work(what, id) {
     const view = views.get(id); const it = saved(id); if (!view || !it) return { say: 'That app is no longer on the board', tone: 'problem' }; const name = it.title || String(it.n);
-    if (what === 'out') { window.open(view.page.url || it.app.url, '_blank', 'noopener'); return { say: `Opened ${name} in your browser` }; }
+    if (what === 'out') { out(view, it); return { say: `Opened ${name} in your browser` }; }
     if (!mac) return { say: `${name} runs in the Manifest app on your Mac, not in a browser`, tone: 'problem' };
     if (what === 'use') { use(id); return { say: `You can use ${name} now. Press anywhere else on the board when you are done` }; }
     if (what === 'back' && !view.page.back) return { say: `There is no page before this one in ${name}` };

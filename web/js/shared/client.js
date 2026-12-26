@@ -34,9 +34,13 @@ export function createClient() {
     /** What is chosen in Settings, such as { asksPerHour: 30 }. Every open page hears of it as 'settings'. */
     choose: async (patch) => { client.settings = await api('POST', '/api/settings', patch); emit('settings'); },
     lookAtSettings: async () => { client.settings = await api('GET', '/api/settings'); emit('settings'); },
-    /** What the board remembers: { do: 'add' | 'forget', text }, { do: 'remove', id }, { do: 'clear' | 'on' | 'off' }. Gives back what to say. */
+    /** What the board remembers: { do: 'add' | 'forget', text }, { do: 'remove', id }, { do: 'clear' | 'fresh' | 'on' | 'off' }. Gives back what to say. */
     /** Starts an app of this Mac in its own window. */
-    openMacApp: (name) => api('POST', '/api/apps/open', { name }),
+    openMacApp: (name, said) => api('POST', '/api/apps/open', { name, said }),
+    /** Opens a website in their own browser: { url, title, browser, said }. Gives back which one it was. */
+    openSite: (site) => api('POST', '/api/sites/open', site),
+    /** The conversation of now, the oldest first: [{ at, asked, say, items, state }]. 'talk' tells that it went on. */
+    thread: async () => (await api('GET', '/api/talk')).turns,
     remember: async (what) => { const { say, several, id, ...now } = await api('POST', '/api/memory', what); client.memory = now; emit('memory'); return { say, several, id }; },
     /** Gets something this Mac is missing, such as ('claude', 'sign-in'). How it goes arrives as 'setup'. */
     getReady: (id, what, text) => api('POST', '/api/setup', { id, do: what, ...(text && { text }) }),
@@ -176,6 +180,7 @@ export function createClient() {
     events.addEventListener('feed', (event) => { const { key, ...value } = JSON.parse(event.data); client.feeds[key] = value; emit('feed', key); });
     events.addEventListener('sources', (event) => { client.sources = JSON.parse(event.data); emit('sources'); });
     for (const name of ['ai', 'settings', 'setup', 'update', 'ear', 'memory']) events.addEventListener(name, (event) => { client[name] = JSON.parse(event.data); emit(name); });
+    events.addEventListener('talk', () => emit('talk'));
     events.addEventListener('job', (event) => {
       const job = JSON.parse(event.data);
       const at = client.jobs.findIndex((j) => j.id === job.id);

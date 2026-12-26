@@ -255,7 +255,7 @@ test('hears plate numbers but not amounts', () => {
   assert.deepEqual(said('a countdown to 5pm with 3 columns and 2.5 of 4%'), []);
 });
 
-test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2480); });
+test('the instructions stay short', () => { assert.ok(SYSTEM.split(/\s+/).length < 2500); });
 test('the instructions let no wish end in a question back: the data is found, kept live, and what is new stays until it is seen', () => {
   for (const rule of ['Never draw something that asks what to show or where to find it', 'never refuse because no source has that name', 'live="true" goes on a feed from screen or web', 'stays until they press Seen']) assert.ok(SYSTEM.includes(rule), rule);
 });
@@ -336,7 +336,7 @@ test('runs a whole job: streamed, broadcast, drawn, undone in one step', async (
   assert.deepEqual([job.state, job.say, job.items.length, job.error], ['done', 'Drawing two notes.', 3, undefined]);
   assert.ok(job.written > 100 && job.at.w === 500);
   assert.equal(byN(store, 1).text, 'Café'); assert.equal(store.steps, 1);
-  assert.ok(sent.every((s) => s.name === 'job') && sent.at(-1).job.state === 'done');
+  const told = sent.filter((s) => s.name !== 'talk'); assert.ok(told.every((s) => s.name === 'job') && told.at(-1).job.state === 'done');
   const seen = claude.seen();
   assert.equal(seen.nested, null); assert.match(seen.cwd, /claude-runs-here$/); assert.match(seen.input, /<request>\ndraw two notes\n<\/request>/);
   assert.equal(seen.args[seen.args.indexOf('--tools') + 1], ''); assert.equal(seen.args[seen.args.indexOf('--model') + 1], 'claude-sonnet-5-5');

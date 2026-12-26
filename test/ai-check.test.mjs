@@ -163,13 +163,23 @@ test('a stop during a repair keeps the drawing', async (t) => {
 });
 
 /* ---- What was said before ---- */
-test('the next request knows the last six, in the person\'s words and by the numbers of now', async (t) => {
+test('the next request knows the conversation, in the person\'s words, by the numbers of now and with what Claude answered', async (t) => {
   const note = (n) => `<say>Did ${n}.</say><note id="a">Note ${n}</note>`; const real = claude(t, [1, 2, 3, 4, 5, 6, 7].map(note)); const { ai, store, ask, only } = board(t);
   for (let i = 1; i <= 5; i += 1) await ask(`write <b>note ${i}</b>`);
   assert.doesNotMatch(real.asked(0), /<before>/); store.commit([{ op: 'remove', ids: [only()[0].id] }]); ai.heard({ said: 'make 2 bigger', ops: [{ op: 'update', id: only()[0].id, patch: { w: 300, x: 5 } }, { op: 'update', id: only()[1].id, patch: { x: 400, y: 5 } }] }); await ask('do the same for 3');
-  const told = real.asked(5).match(/<before>\n[^]*<\/before>/)[0].split('\n'); assert.equal(told.length, 9); assert.match(told[2], /^0 min ago: "write ‹b›note 1‹\/b›" \(drew "Note 1" \(no longer on the board\)\)$/);
-  assert.match(told[3], /"write ‹b›note 2‹\/b›" \(drew 1 "Note 2"\)$/); assert.match(told[7], /"make 2 bigger" \(done at once, with 1 "Note 2"\)$/);
-  await ask('and one more'); assert.equal(real.asked(6).match(/ min ago: "/g).length, 6);
+  const told = real.asked(5).match(/<before>\n[^]*<\/before>/)[0].split('\n'); assert.equal(told.length, 9); assert.match(told[2], /^0 min ago: "write ‹b›note 1‹\/b›" \(drew "Note 1" \(no longer on the board\)\) You said: "Did 1\."$/);
+  assert.match(told[3], /"write ‹b›note 2‹\/b›" \(drew 1 "Note 2"\) You said: "Did 2\."$/); assert.match(told[7], /"make 2 bigger" \(done at once, with 1 "Note 2"\)$/);
+  await ask('and one more'); assert.equal(real.asked(6).match(/ min ago: "/g).length, 7);
+  assert.deepEqual(ai.thread().slice(0, 1).map((e) => [e.asked, e.say, e.items, e.state]), [['write <b>note 1</b>', 'Did 1.', [], 'done']]); assert.equal(ai.thread().length, 8); ai.forgetTalk(); assert.deepEqual(ai.thread(), []);
+});
+test('a question is answered in words, in full, and the next one can go on from the answer', async (t) => {
+  const answer = `The cheaper one is the train. ${'It takes longer but needs no parking. '.repeat(12)}`.trim(); const real = claude(t, [`<say>${answer}</say>`, '<say>About forty more.</say>']); const { ai, ask } = board(t);
+  const first = await ask('what is cheaper, the train or the car?'); assert.equal(first.say, answer); await ask('and how much is the difference to the second one?');
+  assert.ok(real.asked(1).includes(`"what is cheaper, the train or the car?" You said: "${answer}"`)); assert.deepEqual(ai.thread().map((e) => e.say), [answer, 'About forty more.']);
+});
+test('a long conversation is still there after thirty turns', async (t) => {
+  const real = claude(t, ['<say>Blue it is.</say>']); const { ai, ask } = board(t); ai.heard({ said: 'my project is called Lighthouse', did: 'Added a note' }); for (let i = 0; i < 30; i += 1) ai.heard({ said: `step ${i}`, did: `Moved ${i}` });
+  await ask('what was my project called?'); const told = real.asked(0).match(/<before>\n[^]*<\/before>/)[0]; assert.match(told, /"my project is called Lighthouse" \(Added a note\)/); assert.equal(told.match(/ min ago: "/g).length, 31);
 });
 test('hears when a request leans on the one before, and shows what that was about', () => {
   for (const yes of ['make it bigger', 'no, the other one', 'do the same for Discord', 'and yesterday?', 'what about next week', 'bigger please', 'ok now in celsius', 'can you put that in a table instead']) assert.ok(pointsBack(yes), yes);

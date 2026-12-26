@@ -18,3 +18,4 @@
 .memory-list { max-height: 320px; overflow-y: auto; } .memory-list[hidden] { display: none; }
 /* The panel's title stays on top while it scrolls, so what it goes to stops below that. */
 .panel section { scroll-margin-top: 72px; }
+.choice-select { min-height: 40px; max-width: 100%; padding: 0 var(--space-sm); border: 1px solid var(--edge-strong); border-radius: var(--radius-control); background: var(--color-paper-3); color: var(--color-ink); font: inherit; }

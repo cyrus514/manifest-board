@@ -1,0 +1,14 @@
+/* The conversation panel: their words on the right, what came of them on the left. */
+.talk-about { color: var(--color-ink-2); font-size: var(--text-sm); }
+.talk { display: grid; gap: var(--space-md); margin: 0; padding: 0; list-style: none; } .talk[hidden] { display: none; }
+.talk-day { justify-self: center; color: var(--color-ink-2); font-size: var(--text-sm); }
+.talk-turn { display: grid; gap: var(--space-xs); }
+.talk-you, .talk-board { max-width: 88%; padding: var(--space-xs) var(--space-md); border-radius: 18px; overflow-wrap: anywhere; text-wrap: pretty; }
+.talk-you { justify-self: end; border-bottom-right-radius: 6px; background: var(--color-accent); color: var(--color-accent-ink); }
+.talk-board { display: grid; gap: var(--space-2xs); justify-self: start; border-bottom-left-radius: 6px; background: var(--color-paper-2); }
+.talk-board.is-failed { background: var(--color-accent-2); color: var(--note-text); }
+.talk-board time { color: var(--color-ink-2); font-size: 0.75rem; } .talk-board.is-failed time { color: inherit; }
+.talk-items { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.talk-item { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; padding: 0 var(--space-sm) 0 4px; border: 0; border-radius: var(--radius-pill); background: var(--glass-hover); color: var(--color-ink); font: inherit; font-size: var(--text-sm); cursor: pointer; }
+.talk-item:hover { background: var(--glass-press); } .talk-item > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-note:empty { display: none; }
