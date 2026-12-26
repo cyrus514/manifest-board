@@ -1,6 +1,6 @@
 // Apps on the board: websites that run in a card. Each one is a web view of its own that lies over its card in the window. The page says where every
-// card is and what covers it (web/js/board/apps.js); nothing in here decides what is opened. macOS lets no app show another app's window inside its
-// own, so an app that is not on the web stays in its own window.
+// card is and what covers it (web/js/board/apps.js); nothing in here decides what is opened. An app that is not on the web keeps its own window, which
+// is moved over its card: app/Neighbours.swift.
 //
 // These pages come from the internet, so they are kept apart from the board: other cookies, other rules, no way to talk to the board's page, and
 // no way to reach this Mac or anything in the home network. The board's own web view still loads nothing from outside.
@@ -85,6 +85,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
     private var waiting: [[String: Any]] = []
     private var broken: String?
     private var quiet = false
+    private var neighbours: Neighbours!
     /// Where the apps keep who is signed in: a place of their own, apart from the board and from Safari.
     private static let store = UUID(uuidString: "6D3B2C1E-5A0F-4E7B-9C64-8F1D2A7E4B90")!
 
@@ -96,6 +97,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
         overlay.frame = root.bounds
         overlay.autoresizingMask = [.width, .height]
         root.addSubview(overlay, positioned: .above, relativeTo: board)
+        neighbours = Neighbours(board: board, tell: { [weak self] in self?.tell($0) })
         board.configuration.userContentController.add(self, name: "apps")
         seal()
     }
@@ -119,13 +121,27 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let board, message.webView === board, board.url?.path == "/", let body = message.body as? [String: Any], let what = body["do"] as? String else { return }
-        if what == "lay" { lay(body["apps"] as? [[String: Any]] ?? []); return }
+        if what == "lay" {
+            let all = body["apps"] as? [[String: Any]] ?? []
+            neighbours.lay(all.prefix(12).compactMap { app in
+                guard let id = app["id"] as? String, let name = app["mac"] as? String else { return nil }
+                func number(_ key: String) -> CGFloat { return CGFloat((app[key] as? NSNumber)?.doubleValue ?? 0) }
+                let rect = CGRect(x: number("x"), y: number("y"), width: number("w"), height: number("h"))
+                // An address only of the kind a page here may have, and only as an address: the browser gets it as a word of its own.
+                let url = (app["url"] as? String).map { text in URL(string: text).flatMap { Apps.isOutside($0) ? $0.absoluteString : nil } ?? "refused" }
+                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, rect: rect, show: (app["show"] as? Bool ?? false) && rect.width >= 1 && rect.height >= 1)
+            })
+            lay(all.filter { $0["mac"] == nil })
+            return
+        }
         if what == "quiet" {
             quiet = body["on"] as? Bool ?? false
             for pane in panes.values { pane.web.setAllMediaPlaybackSuspended(quiet) {} }
             return
         }
-        guard let id = body["id"] as? String, let pane = panes[id] else { return }
+        guard let id = body["id"] as? String else { return }
+        if neighbours.has(id) { neighbours.act(what, id); return }
+        guard let pane = panes[id] else { return }
         switch what {
         case "back": pane.web.goBack()
         case "reload": if pane.web.url == nil, let home = pane.home { pane.web.load(URLRequest(url: home)) } else { pane.web.reload() }
@@ -171,7 +187,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
         if let pane { if !pane.isHidden, now.map({ !$0.isDescendant(of: pane) }) ?? true { window.makeFirstResponder(pane.web) } } else if inside, let board { window.makeFirstResponder(board) }
     }
     /// The board's page is going away; the next one says again where everything is.
-    func hide() { for pane in panes.values { pane.isHidden = true } }
+    func hide() { for pane in panes.values { pane.isHidden = true }; neighbours.hide() }
 
     private func tell(_ news: [String: Any]) {
         guard let board, let data = try? JSONSerialization.data(withJSONObject: news) else { return }

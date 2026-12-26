@@ -1,0 +1,226 @@
+// Manifest Windows: moves and sizes the window of another app, so that it lies over its card on the board, and puts it back afterwards.
+//
+// That is all it does, and opening the app, or an address in a new window of it, when the person opened that card. It reads no words in a window, presses nothing and types nothing: it only looks at where a window is, how large, of which kind,
+// and whether it is minimised or in full screen. It listens to the Manifest it lies in and to nobody else, and ends together with it.
+//
+// It is its own small app so that the permission (System Settings, Privacy & Security, Accessibility) belongs to this file alone and stays valid when
+// the board is updated. Change it only when you must: every new build has to be allowed again. What lies where is worked out in app/Neighbours.swift.
+import AppKit
+import ApplicationServices
+
+// MARK: Which apps
+
+let folders = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+/// The app of that name in the usual folders, or in a folder of its maker inside one of them. A name is only a name, never a way to somewhere else.
+func appNamed(_ name: String) -> URL? {
+    guard !name.isEmpty, name.count < 200, !name.contains("/"), !name.hasPrefix("."), !name.contains("\0") else { return nil }
+    let files = FileManager.default
+    let deeper = folders.flatMap { folder in ((try? files.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") && !$0.hasSuffix(".app") }.sorted().map { folder + "/" + $0 } }
+    for folder in folders + deeper where files.fileExists(atPath: "\(folder)/\(name).app/Contents/Info.plist") { return URL(fileURLWithPath: "\(folder)/\(name).app") }
+    return nil
+}
+/// Where a running app may come from. Safari is shown in Applications and lies in a place of its own.
+func isUsual(_ url: URL?) -> Bool {
+    guard let url else { return false }
+    let above = url.standardizedFileURL.deletingLastPathComponent()
+    return (folders + ["/System/Cryptexes/App/System/Applications"]).contains { above.path == $0 || above.deletingLastPathComponent().path == $0 }
+}
+func isOurs(_ id: String) -> Bool { return id.lowercased().hasPrefix("local.manifest") }
+
+// MARK: One window
+
+func value(_ element: AXUIElement, _ name: String) -> (found: CFTypeRef?, error: AXError) {
+    var found: CFTypeRef?
+    let error = AXUIElementCopyAttributeValue(element, name as CFString, &found)
+    return (found, error)
+}
+func isOn(_ element: AXUIElement, _ name: String) -> Bool { return value(element, name).found as? Bool ?? false }
+func frame(_ window: AXUIElement) -> CGRect? {
+    var at = CGPoint.zero, size = CGSize.zero
+    guard let a = value(window, kAXPositionAttribute).found, let b = value(window, kAXSizeAttribute).found, CFGetTypeID(a) == AXValueGetTypeID(), CFGetTypeID(b) == AXValueGetTypeID(),
+          AXValueGetValue(a as! AXValue, .cgPoint, &at), AXValueGetValue(b as! AXValue, .cgSize, &size) else { return nil }
+    return CGRect(origin: at, size: size)
+}
+func put(_ window: AXUIElement, _ rect: CGRect) {
+    var at = rect.origin, size = rect.size
+    guard let a = AXValueCreate(.cgPoint, &at), let b = AXValueCreate(.cgSize, &size) else { return }
+    // The place comes twice: a size that does not fit on the display it is still on is cut down, and a new size can push it away.
+    AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, a)
+    AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, b)
+    AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, a)
+}
+
+// MARK: The windows it holds
+
+struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect }
+var held: [String: Held] = [:]
+var wanted: [String: Int] = [:] // the latest take of each card, so that an older one that still waits stops
+var turns = 0
+var asked = false
+var line: Int32 = -1
+
+func tell(_ news: [String: Any]) {
+    guard var data = try? JSONSerialization.data(withJSONObject: news) else { return }
+    data.append(10)
+    data.withUnsafeBytes { bytes in
+        var sent = 0
+        while sent < bytes.count { let n = write(line, bytes.baseAddress! + sent, bytes.count - sent); if n <= 0 { return }; sent += n }
+    }
+}
+func numbers(_ rect: CGRect) -> [String: Any] { return ["x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height] }
+
+/// The browsers built on Chromium open an address in a new window of one profile when they are started once more with these words.
+func isChromium(_ app: URL) -> Bool {
+    // Many apps carry Chromium in them; a browser is one that takes addresses.
+    let kinds = Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+    guard kinds.contains(where: { ($0["CFBundleURLSchemes"] as? [String] ?? []).contains("https") }) else { return false }
+    let inside = app.appendingPathComponent("Contents/Frameworks").path
+    return ((try? FileManager.default.contentsOfDirectory(atPath: inside)) ?? []).contains { $0.hasSuffix(" Framework.framework") && $0 != "Electron Framework.framework" && FileManager.default.fileExists(atPath: "\(inside)/\($0)/Resources/chrome_100_percent.pak") }
+}
+/// Without an address: the same as a press on the app in the Dock. It starts, or answers with a window if it runs without one.
+func open(_ app: URL, _ address: String?, _ profile: String?) {
+    let how = NSWorkspace.OpenConfiguration()
+    how.activates = false
+    guard let address, let url = URL(string: address) else { NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }; return }
+    guard isChromium(app) else { NSWorkspace.shared.open([url], withApplicationAt: app, configuration: how) { _, _ in }; return }
+    how.createsNewApplicationInstance = true // it hands the address to the one that runs, and ends
+    how.arguments = (profile.map { ["--profile-directory=\($0)"] } ?? []) + ["--new-window", address]
+    NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }
+}
+/// Every normal window of an app, its main one first.
+func windows(_ app: NSRunningApplication) -> [AXUIElement] {
+    let element = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(element, 1)
+    let main = value(element, kAXMainWindowAttribute).found, all = value(element, kAXWindowsAttribute).found as? [AXUIElement] ?? []
+    var list = main.map { CFGetTypeID($0) == AXUIElementGetTypeID() ? [$0 as! AXUIElement] : [] } ?? []
+    list += all.filter { one in !list.contains { CFEqual($0, one) } }
+    for one in list { AXUIElementSetMessagingTimeout(one, 1) }
+    return list.filter { value($0, kAXSubroleAttribute).found as? String == kAXStandardWindowSubrole }
+}
+
+/// One window for one card: with an address a new window that shows it, otherwise the main one that no other card has.
+func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) {
+    turns += 1
+    let turn = turns
+    wanted[id] = turn
+    guard let url = appNamed(name), let bundle = Bundle(url: url)?.bundleIdentifier else { tell(["id": id, "state": "failed", "why": "There is no app called \(name.prefix(60)) in your Applications folder"]); return }
+    let path = url.path
+    guard !isOurs(bundle) else { tell(["id": id, "state": "failed", "why": "Manifest cannot lie on its own board"]); return }
+    guard address?.hasPrefix("https://") ?? true, profile?.range(of: "^(Default|Profile [0-9]{1,4})$", options: .regularExpression) != nil || profile == nil else { tell(["id": id, "state": "failed", "path": path, "why": "This address cannot be opened here"]); return }
+    guard AXIsProcessTrusted() else { tell(["id": id, "state": "asks", "path": path]); return }
+    func there(_ one: Held) { tell(numbers(frame(one.window) ?? one.was).merging(["id": id, "state": "there", "path": path, "pid": Int(one.app.processIdentifier)]) { a, _ in a }) }
+    if let one = held[id], !one.app.isTerminated, frame(one.window) != nil, !isOn(one.window, kAXMinimizedAttribute) { there(one); return } // it still has it
+    held[id] = nil
+    func running() -> [NSRunningApplication] { return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { isUsual($0.bundleURL) && !$0.isTerminated } }
+    let before = address == nil ? [] : running().flatMap(windows), start = Date()
+    var opened = false
+    if address != nil { opened = true; open(url, address, profile) }
+    func look() {
+        guard wanted[id] == turn else { return }
+        let waited = Date().timeIntervalSince(start)
+        var full = false, taken = false
+        for app in running() {
+            var list = windows(app)
+            let free = list.filter { one in !held.values.contains { CFEqual($0.window, one) } }
+            taken = taken || free.count < list.count
+            // A new window is waited for. Some apps open an address in a window they have: then it is that one, in front.
+            list = address != nil && waited < 6 ? free.filter { one in !before.contains { CFEqual($0, one) } } : free
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            if isOn(element, kAXHiddenAttribute) { AXUIElementSetAttributeValue(element, kAXHiddenAttribute as CFString, kCFBooleanFalse) }
+            guard let window = list.first(where: { !isOn($0, kAXMinimizedAttribute) }) ?? list.first else { continue }
+            if isOn(window, "AXFullScreen") { full = true; AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse); continue }
+            if isOn(window, kAXMinimizedAttribute) { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse); continue } // it is taken once it is out
+            guard let was = frame(window) else { continue }
+            let one = Held(window: window, app: app, was: was)
+            held[id] = one
+            there(one)
+            return
+        }
+        if waited > (taken && address == nil ? 5 : 15) {
+            tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen" : taken ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
+            return
+        }
+        if !opened, !full { opened = true; open(url, nil, nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { look() }
+    }
+    look()
+}
+/// Every place is answered with where the window really is now, because an app need not get as small as it is told to.
+func place(_ id: String, _ rect: CGRect) {
+    guard AXIsProcessTrusted() else { tell(["id": id, "state": "asks"]); return }
+    guard let one = held[id] else { tell(["id": id, "state": "gone"]); return }
+    put(one.window, rect)
+    if let now = frame(one.window) { tell(numbers(now).merging(["id": id, "state": "placed", "pid": Int(one.app.processIdentifier)]) { a, _ in a }) } else { drop(id) }
+}
+/// In front of the other windows of its app, so that this one comes up when the app does.
+func raise(_ id: String) {
+    guard let one = held[id], AXIsProcessTrusted() else { return }
+    AXUIElementSetAttributeValue(one.window, kAXMainAttribute as CFString, kCFBooleanTrue)
+    AXUIElementPerformAction(one.window, kAXRaiseAction as CFString)
+}
+func giveBack(_ id: String) { if let one = held.removeValue(forKey: id), AXIsProcessTrusted() { put(one.window, one.was) } }
+func drop(_ id: String) { held[id] = nil; tell(["id": id, "state": "gone"]) }
+
+func look() {
+    let trusted = AXIsProcessTrusted()
+    if asked, trusted { asked = false; tell(["allowed": true]) }
+    for (id, one) in held {
+        if !trusted { held[id] = nil; tell(["id": id, "state": "asks"]); continue }
+        // An app that is busy does not answer for a while. That is no window that was closed.
+        let (minimised, error) = value(one.window, kAXMinimizedAttribute)
+        if one.app.isTerminated || error == .invalidUIElement || minimised as? Bool == true { drop(id) }
+    }
+}
+
+// MARK: The line to Manifest
+
+func hear(_ data: Data) {
+    guard let said = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let what = said["do"] as? String else { return }
+    if what == "ask" {
+        asked = true
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        return
+    }
+    guard let id = said["id"] as? String else { return }
+    func number(_ key: String) -> CGFloat? { return (said[key] as? NSNumber).map { CGFloat($0.doubleValue) }.flatMap { $0.isFinite && abs($0) < 100_000 ? $0 : nil } }
+    switch what {
+    case "take": take(id, said["name"] as? String ?? "", said["url"] as? String, said["profile"] as? String)
+    case "place": if let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w >= 1, h >= 1 { place(id, CGRect(x: x, y: y, width: w, height: h)) }
+    case "raise": raise(id)
+    case "back": wanted[id] = nil; giveBack(id)
+    default: break
+    }
+}
+/// The other end has to be the Manifest this one lies in.
+func isManifest(_ line: Int32) -> Bool {
+    var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size), path = [CChar](repeating: 0, count: 4096)
+    guard getsockopt(line, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+    let contents = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    return URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath().path == contents.appendingPathComponent("MacOS/Manifest").resolvingSymlinksInPath().path
+}
+func connect(to path: String) -> Bool {
+    line = socket(AF_UNIX, SOCK_STREAM, 0)
+    var to = sockaddr_un()
+    to.sun_family = sa_family_t(AF_UNIX)
+    guard line >= 0, path.utf8.count < MemoryLayout.size(ofValue: to.sun_path) else { return false }
+    withUnsafeMutableBytes(of: &to.sun_path) { $0.copyBytes(from: path.utf8) }
+    var quiet: Int32 = 1
+    setsockopt(line, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
+    return withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(line, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0 && isManifest(line)
+}
+
+guard CommandLine.arguments.count == 2, connect(to: CommandLine.arguments[1]) else { exit(1) }
+Thread.detachNewThread {
+    var rest = Data(), bytes = [UInt8](repeating: 0, count: 65536)
+    while true {
+        let n = read(line, &bytes, bytes.count)
+        if n <= 0 { break }
+        rest.append(contentsOf: bytes[0..<n])
+        while let stop = rest.firstIndex(of: 10) { let one = Data(rest[rest.startIndex..<stop]); rest = Data(rest[rest.index(after: stop)...]); DispatchQueue.main.async { hear(one) } }
+    }
+    // Manifest is gone, however it ended: every window goes back to where it was.
+    DispatchQueue.main.async { for id in Array(held.keys) { giveBack(id) }; exit(0) }
+}
+Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in look() }
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.run()
