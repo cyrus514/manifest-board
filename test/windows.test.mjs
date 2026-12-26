@@ -38,11 +38,14 @@ out["ours"] = [isOurs("local.manifest.reader"), isOurs("local.manifest.windows")
 hear(Data(#"{"do":"take","id":"a","name":"../x"}"#.utf8)); out["none"] = said()["state"]
 // Each of these is refused before anything is asked or opened.
 out["refused"] = [("http://a.example", nil), ("file:///etc/hosts", nil), ("--load-extension=/tmp", nil), ("https://a.example", "../x"), ("https://a.example", "Default --x"), ("https://a.example", "Profile 1\\n")].map { (one: (String, String?)) -> String in take("a", "Calculator", one.0, one.1); return said()["why"] as? String ?? "" }
+later("a", CGRect(x: 1, y: 1, width: 9, height: 9), false); later("a", CGRect(x: 2, y: 1, width: 9, height: 9), true); later("b", CGRect(x: 3, y: 1, width: 9, height: 9), true)
+out["later"] = [next["a"]!.moving ? 1 : 0, Int(next["a"]!.rect.minX), next["b"]!.moving ? 1 : 0]
 func at(_ x: Double) -> CGRect { return CGRect(x: x, y: 10, width: 500, height: 400) }
 // Window 1 was there, 2 is the small one, 3 came at the same moment.
 out["new"] = [opened([at(0), at(50)], before: [1], now: [1: at(0), 2: at(50)]), opened([at(0)], before: [1], now: [1: at(0)]), opened([at(0), at(50), at(90)], before: [1], now: [1: at(0), 2: at(50), 3: at(90)]), opened([at(0)], before: [1], now: [1: at(0), 2: at(0)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: CGRect(x: 0, y: 0, width: 1920, height: 38)])].map { $0 ?? -1 }
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 ` });
+  assert.deepEqual(got.later, [0, 2, 1], 'a place that is waited for is answered, also when the card moves on at once');
   assert.deepEqual(got.new, [1, -1, -1, -1, -1, -1, 0], 'only a window that surely was opened for the card is taken, because it is closed again with it');
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
   assert.deepEqual(got.ours, [true, true, true, false]); assert.equal(got.none, 'failed');
@@ -97,6 +100,10 @@ MainActor.assumeIsolated {
     // The person dragged the window itself: inside the board its card is told, outside it comes back.
     near.hear(["id": "b", "state": "moved", "x": 300, "y": Double(first) - 600, "w": 320, "h": 240]); out["dragged"] = [told.last?["type"] ?? "", told.last?["x"] ?? 0, told.last?["y"] ?? 0, told.last?["w"] ?? 0, sent.count]; told = []
     near.hear(["id": "b", "state": "moved", "x": 9000, "y": 0, "w": 320, "h": 240]); out["outside"] = [told.count, sent.count]; told = []; sent = []
+    near.lay([entry("b", 15, false, url: web)]); told = []; near.hear(["id": "b", "state": "moved", "x": 300, "y": Double(first) - 600, "w": 320, "h": 240]); out["behind"] = told.count; near.lay([entry("b", 15, url: web)]); told = []; sent = []
+    func one(_ n: Int, _ pid: pid_t, _ x: Double, _ w: Double) -> Shown { return Shown(number: n, pid: pid, frame: CGRect(x: x, y: 0, width: w, height: w)) }
+    // 5 lies on a card, 6 is another window of the same app, 7 a question that 5 asks.
+    out["here"] = [[one(5, 9, 0, 500), one(6, 9, 0, 900)], [one(6, 9, 0, 900), one(5, 9, 0, 500)], [one(7, 9, 100, 200), one(5, 9, 0, 500)], [one(8, 3, 0, 50)]].map { Neighbours.isOn([5], front: 9, $0) }
     for _ in 1...2 { near.hear(["id": "b", "pictures": "on", "shot": "AAAA"]) }; near.hear(["id": "zz", "pictures": "on", "shot": "AAAA"]); out["pictures"] = told.map { "\\($0["type"]!) \\($0["src"] ?? $0["state"] ?? "")" }
     print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 }
@@ -110,5 +117,6 @@ MainActor.assumeIsolated {
   assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself'); assert.deepEqual(got.reload, [['take a'], ['a opening']]);
   assert.deepEqual(got.address, ['https://a.example/', 'Default']); assert.deepEqual(got.other, [['back a', 'take b']]); assert.deepEqual(got.old, [[], ['b opening']]); assert.equal(got.opened, 1);
   assert.deepEqual(got.along, [5, 5]); assert.deepEqual(got.still, [1, 0]); assert.deepEqual(got.dragged, ['moved', 200, 100, 320, 0]); assert.deepEqual(got.outside, [0, 1]);
+  assert.equal(got.behind, 0, 'a window behind the board takes no card along'); assert.deepEqual(got.here, [true, false, true, false]);
   assert.deepEqual(got.pictures, ['shot data:image/jpeg;base64,AAAA', 'pictures on', 'shot data:image/jpeg;base64,AAAA']);
 });

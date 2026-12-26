@@ -129,7 +129,7 @@ function opening(free, ctx) {
   for (const form of ctx.by === 'claude' ? FORMS : [...FORMS, WISHES, NAMED]) {
     const m = text.match(form); if (!m) continue; const { verb = '', kind, near } = m.groups; let { what } = m.groups; const loose = form === WISHES || form === NAMED; if (loose && !kind && (EVERYDAY.test(what) || /^my /i.test(what) || siteCalled(what)?.weak)) continue; what = what.replace(/^["'“]|["'”]$/g, '');
     // "Show my Gmail" asks for a drawing of what is in it. "Show Gmail on the board", and all that says open, wants the app itself.
-    if (/^(?:show|give|have|get|add|put|place)/i.test(verb) && /^my /i.test(what) && !kind) continue; if (/^twitch$/i.test(what) && !kind && !mac && form === FORMS[0]) return null;
+    if (/^(?:show|give|have|get|add|put|place)/i.test(verb) && /^my /i.test(what) && !kind) continue; if (/^twitch$/i.test(what) && !kind && !mac && (loose || form === FORMS[0])) return null;
     const online = web || Boolean(browser) || (PAGE.test(kind || '') && !/^ web ?app$/i.test(kind)); const sure = Boolean(kind) || mac; const asApp = !online && /app|program/i.test(kind || '') && !/^ web/i.test(kind); const opens = STARTS.test(verb); const how = { sure, mac, asApp, online, opens, out }; const first = parts(what).length === 1 ? target(what, ctx, how) : null; if (loose && !(first && (first.app || !ctx.macApps?.length || form === WISHES || kind)) && !appsOn(what, ctx)) continue;
     const away = out || named || (browser && chosen !== 'window') || (chosen === 'browser' && !board && first?.url); let here = !mac && !near && !away && appsOn(what, ctx);
     // A card with the website is not the app they ask for now, nor the other way round. "Go to Notion" means the one that is there.

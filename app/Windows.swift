@@ -40,6 +40,12 @@ func value(_ element: AXUIElement, _ name: String) -> (found: CFTypeRef?, error:
     return (found, error)
 }
 func isOn(_ element: AXUIElement, _ name: String) -> Bool { return value(element, name).found as? Bool ?? false }
+/// An app that hangs would hold up everything here for six seconds with every question. One second has to do.
+func application(_ pid: pid_t) -> AXUIElement {
+    let element = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(element, 1)
+    return element
+}
 func frame(_ window: AXUIElement) -> CGRect? {
     var at = CGPoint.zero, size = CGSize.zero
     guard let a = value(window, kAXPositionAttribute).found, let b = value(window, kAXSizeAttribute).found, CFGetTypeID(a) == AXValueGetTypeID(), CFGetTypeID(b) == AXValueGetTypeID(),
@@ -95,8 +101,7 @@ func open(_ app: URL, _ address: String?, _ profile: String?) {
 }
 /// Every normal window of an app, its main one first. Some apps draw their own window and do not call it a normal one: with `loose` a large one of those counts when there is no other.
 func windows(_ app: NSRunningApplication, loose: Bool = false) -> [AXUIElement] {
-    let element = AXUIElementCreateApplication(app.processIdentifier)
-    AXUIElementSetMessagingTimeout(element, 1)
+    let element = application(app.processIdentifier)
     let main = value(element, kAXMainWindowAttribute).found, all = value(element, kAXWindowsAttribute).found as? [AXUIElement] ?? []
     var list = main.map { CFGetTypeID($0) == AXUIElementGetTypeID() ? [$0 as! AXUIElement] : [] } ?? []
     list += all.filter { one in !list.contains { CFEqual($0, one) } }
@@ -139,7 +144,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     guard address?.hasPrefix("https://") ?? true, profile?.range(of: "^(Default|Profile [0-9]{1,4})$", options: .regularExpression) != nil || profile == nil else { tell(["id": id, "state": "failed", "path": path, "why": "This address cannot be opened here"]); return }
     guard AXIsProcessTrusted() else { tell(["id": id, "state": "asks", "path": path]); return }
     func there(_ one: Held) { tell(numbers(frame(one.window) ?? one.was).merging(["id": id, "state": "there", "path": path, "pid": Int(one.app.processIdentifier)]) { a, _ in a }) }
-    if let one = held[id], !one.app.isTerminated, frame(one.window) != nil, !isOn(one.window, kAXMinimizedAttribute) { there(one); return } // it still has it
+    if let one = held[id], !one.app.isTerminated, frame(one.window) != nil, fetching.contains(id) || !isOn(one.window, kAXMinimizedAttribute) { there(one); return } // it still has it
     held[id] = nil
     func running() -> [NSRunningApplication] { return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { isUsual($0.bundleURL) && !$0.isTerminated } }
     let most: Double = running().isEmpty ? 40 : 15 // a large app takes its time to start
@@ -189,7 +194,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             // A new window is waited for. Some browsers open an address in a window they have: then it is that one, in front. The others never lose the
             // window the person works in to a card.
             if made { let seen = free.compactMap { one in frame(one).map { (one, $0) } }; list = opened(seen.map { $0.1 }, before: known, now: counted([app])).map { [seen[$0].0] } ?? [] } else { list = address != nil && waited < 6 ? free.filter { one in !before.contains { CFEqual($0, one) } } : free }
-            let element = AXUIElementCreateApplication(app.processIdentifier)
+            let element = application(app.processIdentifier)
             if isOn(element, kAXHiddenAttribute) { AXUIElementSetAttributeValue(element, kAXHiddenAttribute as CFString, kCFBooleanFalse) }
             guard let window = list.first(where: { !isOn($0, kAXMinimizedAttribute) }) ?? list.first else { continue }
             if unwanted { if opening == turn { opening = 0 }; press(window); return }
@@ -219,7 +224,7 @@ var next: [String: (rect: CGRect, moving: Bool)] = [:]
 var due = false
 /// While a card is dragged, places come faster than an app can follow. Only the newest one of each window counts, so it never runs behind.
 func later(_ id: String, _ rect: CGRect, _ moving: Bool) {
-    next[id] = (rect, moving)
+    next[id] = (rect, moving && (next[id]?.moving ?? true)) // one that waits for its answer still gets it, for the newest place
     guard !due else { return }
     due = true
     DispatchQueue.main.async {
@@ -254,14 +259,14 @@ var glides: [pid_t: Bool] = [:]
 func calm(_ app: NSRunningApplication) {
     let pid = app.processIdentifier
     guard glides[pid] == nil else { return }
-    let element = AXUIElementCreateApplication(pid)
+    let element = application(pid)
     let on = !NSWorkspace.shared.isVoiceOverEnabled && isOn(element, "AXEnhancedUserInterface")
     glides[pid] = on
     if on { AXUIElementSetAttributeValue(element, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
 }
-func glideAgain() {
-    guard !glides.isEmpty, !placed.values.contains(where: { -$0.timeIntervalSinceNow < 1 }) else { return }
-    for (pid, on) in glides where on { AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
+func glideAgain(now: Bool = false) {
+    guard !glides.isEmpty, now || !placed.values.contains(where: { -$0.timeIntervalSinceNow < 1 }) else { return }
+    for (pid, on) in glides where on { AXUIElementSetAttributeValue(application(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) }
     glides = [:]
 }
 
@@ -295,7 +300,9 @@ func letGo(_ id: String) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             dragged.remove(id)
             held[id]?.size = nil
-            if let one = held[id], let now = frame(one.window) { tell(numbers(now).merging(["id": id, "state": "moved"]) { a, _ in a }) }
+            guard let one = held[id] else { return }
+            // Places were left out meanwhile, and Manifest may wait for the answer to one: so there is always one.
+            if let now = frame(one.window) { tell(numbers(now).merging(["id": id, "state": "moved"]) { a, _ in a }) } else { drop(id) }
         }
     }
 }
@@ -359,16 +366,23 @@ func giveBack(_ id: String) {
     guard let button = value(window, kAXCloseButtonAttribute).found, CFGetTypeID(button) == AXUIElementGetTypeID() else { return false }
     return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
 }
+func leave() {
+    for id in Array(held.keys) { giveBack(id) }
+    glideAgain(now: true)
+}
 func drop(_ id: String) { held[id] = nil; tell(["id": id, "state": "gone"]) }
 
+/// Until when an app that did not answer is left alone: asked every second, it would hold up the windows of all the others.
+var busy: [String: Date] = [:]
 func look() {
     let trusted = AXIsProcessTrusted()
     if asked, trusted { asked = false; tell(["allowed": true]) }
     glideAgain()
-    for (id, one) in held where !fetching.contains(id) {
+    for (id, one) in held where !fetching.contains(id) && (!trusted || one.app.isTerminated || (busy[id] ?? .distantPast) < Date()) {
         if !trusted { held[id] = nil; tell(["id": id, "state": "asks"]); continue }
         // An app that is busy does not answer for a while. That is no window that was closed.
         let (minimised, error) = value(one.window, kAXMinimizedAttribute)
+        busy[id] = error == .cannotComplete ? Date().addingTimeInterval(8) : nil
         if one.app.isTerminated || error == .invalidUIElement || minimised as? Bool == true { drop(id) }
     }
 }
@@ -423,10 +437,10 @@ Thread.detachNewThread {
         while let stop = rest.firstIndex(of: 10) { let one = Data(rest[rest.startIndex..<stop]); rest = Data(rest[rest.index(after: stop)...]); DispatchQueue.main.async { hear(one) } }
     }
     // Manifest is gone, however it ended: every window goes back to where it was, and the small ones close.
-    DispatchQueue.main.async { for id in Array(held.keys) { giveBack(id) }; exit(0) }
+    DispatchQueue.main.async { leave(); exit(0) }
 }
 Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in look() }
 // macOS ends this app when the person has allowed pictures. Manifest starts it again, and it begins with nothing.
-NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in for id in Array(held.keys) { giveBack(id) } }
+NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in leave() }
 NSApplication.shared.setActivationPolicy(.accessory)
 NSApplication.shared.run()

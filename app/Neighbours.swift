@@ -114,6 +114,8 @@ final class Neighbours {
     private var raised = false // since the board was last pressed
     private var watching = false
     private var started = Date.distantPast
+    private var restarted = Date.distantPast
+    private var away = false // the helper started again by itself while the person was in another window
     private var pictures = ""
 
     /// `open` makes the line to the helper and gives back how to say something on it.
@@ -154,7 +156,7 @@ final class Neighbours {
             if one.show, !card.show { card.ready = false; card.target = nil }
             card.show = one.show
             cards[one.id] = card
-            if first { take(one.id) } else { place(one.id, moving: one.moving) }
+            if first { away = false; take(one.id) } else { place(one.id, moving: one.moving) }
         }
         let now = Set(over)
         // "Zoom out" or "delete it", said while they work in that window: the board is what they want to see now, so it comes to the front.
@@ -166,7 +168,14 @@ final class Neighbours {
     var isHere: Bool {
         if NSApp.isActive { return true }
         guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
-        return cards.values.contains { $0.held && $0.show && $0.pid == front }
+        let here = Set(cards.values.filter { $0.held && $0.show && $0.pid == front && $0.number != 0 }.map { $0.number })
+        return !here.isEmpty && Neighbours.isOn(here, front: front, Neighbours.windows())
+    }
+    /// The same app can have windows elsewhere: their usual browser window is not at the board, only because a small one of it lies there. A question the window asks lies inside of it.
+    nonisolated static func isOn(_ cards: Set<Int>, front pid: pid_t, _ all: [Shown]) -> Bool {
+        let its = all.filter { $0.pid == pid }
+        guard let first = its.first else { return false }
+        return cards.contains(first.number) || (first.frame.width > 0 && its.contains { cards.contains($0.number) && $0.frame != first.frame && $0.frame.contains(first.frame) })
     }
     func has(_ id: String) -> Bool { return cards[id] != nil }
     /// The page is going away; the next one says again where everything is.
@@ -176,7 +185,7 @@ final class Neighbours {
         guard let card = cards[id] else { return }
         switch what {
         case "allow": connect(); send?(["do": "ask"])
-        case "reload": take(id)
+        case "reload": away = false; take(id)
         case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current) }
         case "window": leaveFullScreen()
         case "shot": if card.held, card.number != 0 { send?(["do": "shot", "id": id, "number": card.number]) }
@@ -195,7 +204,8 @@ final class Neighbours {
         send = nil
         pictures = ""
         // macOS ends it when the person allows pictures. It starts again by itself then, but not over and over.
-        let again = -started.timeIntervalSinceNow > 10
+        let again = -started.timeIntervalSinceNow > 10 && -restarted.timeIntervalSinceNow > 60
+        if again { restarted = Date(); away = !NSApp.isActive }
         for id in Array(cards.keys) {
             let had = cards[id]?.held ?? false
             cards[id]?.held = false
@@ -252,7 +262,7 @@ final class Neighbours {
             cards[id]?.number = number
             if let icon { say(id, card.state, icon: icon) }
             if isFull { say(id, "full") }
-            home(from: cards[id]?.pid ?? 0)
+            if !away { home(from: cards[id]?.pid ?? 0) }
             place(id)
         case "placed":
             guard card.held, card.waits else { return }
@@ -274,6 +284,7 @@ final class Neighbours {
             guard card.held else { return }
             cards[id]?.waits = false
             cards[id]?.target = nil
+            guard card.show else { return } // behind the board it may lie where they like
             // Let go outside of the board, it goes back to its card.
             if let page = onPage(now), let board, board.bounds.contains(CGPoint(x: page.midX, y: page.midY)) { tell(["type": "moved", "id": id, "x": page.minX, "y": page.minY, "w": page.width, "h": page.height]) } else { place(id) }
         default: // asks, gone or failed
