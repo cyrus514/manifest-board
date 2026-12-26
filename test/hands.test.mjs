@@ -67,11 +67,17 @@ test('Return after writing a message counts as sending, a task called "Pay rent"
 test('what cannot be done is not done and said', async () => {
   const things = [{ role: 'AXButton', name: 'Go', nth: 0, types: false }, { role: 'AXTextField', name: 'Search', nth: 2, types: true }];
   assert.deepEqual(wire(handStep({ type: '#2', text: 'milk', add: true }, things)), { do: 'type', role: 'AXTextField', name: 'Search', nth: 2, text: 'milk', add: true }); assert.deepEqual(wire(handStep({ key: 'cmd+Enter' }, things)), { do: 'key', key: 'return', with: ['cmd'] }); assert.deepEqual(wire(handStep({ scroll: 'down' }, things)), { do: 'scroll', way: 'down' }); assert.deepEqual(wire(handStep({ wait: true })), { do: 'wait' });
-  for (const bad of [{ press: 9 }, { type: 1, text: 'x' }, { key: 'f5' }, { key: 'a' }, { fly: 1 }, null, { press: 'Go' }]) assert.equal(handStep(bad, things).do, 'none', JSON.stringify(bad));
+  assert.deepEqual(wire(handStep({ open: 1 }, things)), { do: 'press', role: 'AXButton', name: 'Go', nth: 0, twice: true }); assert.deepEqual(wire(handStep({ drag: 1, to: 2 }, things)), { do: 'drag', role: 'AXButton', name: 'Go', nth: 0, to: { role: 'AXTextField', name: 'Search', nth: 2 } });
+  assert.equal(deedOf(handStep({ drag: 1, to: 2 }, [things[0], { ...things[0], name: 'Trash' }])), 'delete');
+  for (const bad of [{ drag: 1, to: 9 }, { drag: 1 }, { open: 7 }, { press: 9 }, { type: 1, text: 'x' }, { key: 'f5' }, { key: 'a' }, { fly: 1 }, null, { press: 'Go' }]) assert.equal(handStep(bad, things).do, 'none', JSON.stringify(bad));
   assert.equal(planIn('text', things), null); assert.equal(planIn({ steps: [] }, things), null); assert.equal(planIn({ press: 1 }, things).steps.length, 1); assert.equal(planIn({ steps: Array(20).fill({ press: 1 }) }, things).steps.length, 8);
   const lost = await doing([{ steps: [{ press: 99 }] }], { said: 'press it' }); assert.deepEqual([lost.end.state, lost.steps.length], ['failed', 0]); assert.match(lost.end.say, /Nothing was changed/);
   const stuck = await doing([(i) => ({ steps: [{ press: no(i, 'Buy milk') }] })], { said: 'tick milk', refuses: () => 'did not work' }); assert.equal(stuck.end.state, 'failed'); assert.match(stuck.seen[1], /which did not work/); assert.ok(stuck.seen.length < 9);
   const cannot = await doing([{ error: 'There is no list called Home here' }], { said: 'x' }); assert.deepEqual([cannot.end.state, cannot.end.say], ['failed', 'There is no list called Home here']); const which = await doing([{ ask: 'Which of the two?' }], { said: 'x' }); assert.deepEqual([which.end.needs, which.end.say], ['words', 'Which of the two?']);
+});
+
+test('a press that the app took and did nothing with becomes a real click', async () => {
+  const r = await doing([(i) => ({ steps: [{ press: no(i, 'Open the calendar') }] }), (i) => ({ steps: [{ press: no(i, 'Open the calendar') }] }), { error: 'It does not open' }], { said: 'open the calendar' }); assert.deepEqual(r.steps.map((s) => s.by), [undefined, 'mouse']);
 });
 
 test('stop ends it at once, also while it asks and while Claude thinks', async () => {
@@ -92,6 +98,11 @@ const read = (said, more = {}) => { const steps = parseAll(said, { board: board(
 test('what is said about an app on the board is done in that app', () => {
   for (const [said, id, task] of [['mark these tasks as done in Notion', 'n', 'mark these tasks as done'], ['in Notion, tick the first one and delete the second', 'n', 'tick the first one and delete the second'], ['go to Gmail and archive the first one', 'g', 'archive the first one'], ['add milk to my list in the Notion app', 'n', 'add milk to my list'], ['reply that I am coming in Gmail please', 'g', 'reply that I am coming'], ['type hello in 1', 'n', 'type hello']]) assert.deepEqual(read(said), [[id, task]], said);
   for (const said of ['mark these tasks as done', 'check off all the tasks', 'archive the first one', 'scroll down in it']) assert.deepEqual(read(said, { recent: ['n'] }).map((s) => s[0]), ['n'], said);
+});
+test('the app may be named anywhere, and only what is about a window of it counts', () => {
+  for (const [said, task] of [['in the Notion app write a poem about cats', 'write a poem about cats'], ['make a new page in Notion called Trips', 'make a new page in Notion called Trips'], ['search for budget in Notion', 'search for budget'], ['go to my tasks in Notion', 'go to my tasks']]) assert.deepEqual(read(said), [['n', task]], said);
+  for (const said of ['go to usage in Notion and show every plan', 'send this note to Notion', 'read my tasks in Notion', 'put a red box on Notion', 'move the note next to 1', 'show my tasks in Notion', 'scroll down', 'draw a line from 3 to Notion', 'what did you just do']) assert.ok(!read(said, { recent: ['n'] }).some(Array.isArray), said);
+  assert.deepEqual(read('scroll down', { using: 'n' }), [['n', 'scroll down']]); assert.deepEqual(read('mark these as done', { recent: ['t'], using: 'n' }), ['ai'], 'busy with a note');
 });
 test('what is about the board stays with the board', () => {
   for (const said of ['delete 3', 'put a red frame around 1 and 2', 'move 3 next to 1', 'open Notion', 'close Notion', 'zoom to Notion', 'add a note saying buy milk', 'delete Notion', 'connect 1 to 2', 'make Notion bigger', 'undo', 'put 3 under Notion', 'move Notion to the left', 'search Google for shoes', 'delete it', 'change the note to blue', 'add 3 to Notion', 'mark 3 as done', 'open Spotify'])

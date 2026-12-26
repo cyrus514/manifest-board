@@ -76,8 +76,9 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   client.on('step', ({ verb, of, say }) => { if (shown.of.some((c) => c.rev === of)) show(say, { of: [{ rev: of }], buttons: verb === 'undo' ? [UNDO(), REDO()] : [UNDO()] }); });
   function draw() {
     // What the board does in another app is said while it does it. A question of its own comes before everything else.
-    const jobs = client.jobs.filter(running); const works = client.working.filter(atWork); const asks = works.find((w) => w.state === 'asking'); const hand = asks || works.find((w) => w.id === shown.work); const own = !hand && jobs.find((j) => j.id === shown.job);
-    const news = own || hand ? '' : since(); const text = hand ? sentence(asks ? asks.question : hand.say) : own ? sentence(own.say) || (own.state === 'drawing' ? 'Claude is drawing' : 'Claude is thinking about it') : news && shown.text ? `${ended(shown.text)} ${news}` : news || shown.text;
+    const jobs = client.jobs.filter(running); const works = client.working.filter(atWork); const asks = works.find((w) => w.state === 'asking'); const hand = works.find((w) => w.id === shown.work); const own = !hand && jobs.find((j) => j.id === shown.job);
+    const news = own || hand ? '' : since(); const plain = hand ? (hand === asks ? '' : sentence(hand.say)) : own ? sentence(own.say) || (own.state === 'drawing' ? 'Claude is drawing' : 'Claude is thinking about it') : news && shown.text ? `${ended(shown.text)} ${news}` : news || shown.text;
+    const text = asks ? [plain && ended(plain), asks.question].filter(Boolean).join(' ') : plain;
     if (line.textContent !== text) line.textContent = text;
     answer.dataset.tone = hand ? 'info' : shown.tone; const going = jobs.length + works.length;
     answer.toggleAttribute('data-empty', !text && !going);
@@ -105,7 +106,8 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   /** Says how it ended, once. Also in a page that was loaded while it ran. */
   function follow() {
     for (const w of client.working) {
-      if (atWork(w)) { followed.add(w.id); if (!shown.text && !shown.job && !shown.work) shown.work = w.id; continue; }
+      // A page that was not there when it began follows it too, and so does one whose words are only that Claude began it.
+      if (atWork(w)) { followed.add(w.id); if (!shown.job && !shown.work && !shown.text) shown.work = w.id; continue; }
       if (!followed.delete(w.id) && shown.work !== w.id) continue;
       show(w.say, { tone: w.state === 'failed' && !w.needs ? 'problem' : 'info', buttons: w.needs === 'screen' ? [['Turn on', 'eye', () => allow(w)]] : [], job: shown.job }); if (w.item && client.board.items[w.item]) recent = [w.item]; if (w.needs === 'screen') allow(w, true);
     }

@@ -117,13 +117,25 @@ Press **Apps** on the board to see what is connected. To add an app, connect it 
 
 The board can go into any app on your Mac, and into your browser with the sign-ins you already have there. Say what you want and where it is: "go to Usage in T3 Code and show every plan". It opens the app if it is closed, presses its way to the page, searches or scrolls if it has to, reads, and goes back to where the app was when it can. You allow this once: press **Apps**, then **Turn on**. macOS asks you, and you switch on **Manifest Reader** in System Settings, Privacy & Security, Accessibility.
 
-- It works in the background. The mouse does not move and no keys are pressed. A small label shows what it is doing. Only when a covered window does not draw itself does it come to the front for a moment.
-- It is made to look things up. It presses only things that lead somewhere, and refuses names such as Send, Reply, Buy, Pay, Delete, Save, Follow, Join, Approve or Sign out, links to another website, tick boxes and switches. It types only in search boxes. This works on English names, and it never presses a button that has no name.
+- When it only looks something up, it works in the background. The mouse does not move and no keys are pressed. A small label shows what it is doing. Only when a covered window does not draw itself does it come to the front for a moment.
+- Looking up changes nothing. It presses only things that lead somewhere, and refuses names such as Send, Reply, Buy, Pay, Delete, Save, Follow, Join, Approve or Sign out, links to another website, tick boxes and switches. It types only in search boxes. This works on English names, and it never presses a button that has no name.
 - Opening a chat or an email can mark it as read, as when you open it yourself.
 - It does this when you ask, when you press Refresh, and for drawings that are live (below). It never presses anything in System Settings or a terminal.
 - Password boxes, password managers, Keychain and private windows are never read. Keys and long card numbers are taken out before anything is sent.
 - The words it finds go to Claude, on your plan, once for every page it looks at. It remembers the way, so the next time takes one. Your browser's cookies, saved passwords and files are not touched.
 - To stop: press **Turn off**, or switch Manifest Reader off in System Settings.
+
+### Doing things in your apps
+
+Open an app or a website on the board, then say what to do in it: "mark these tasks as done", "add milk to my list in Notion", "in Gmail, archive the first one". The board sees what is in the window, presses, types and scrolls there step by step, and says what it is doing. It looks again after every step, so it notices when something did not work.
+
+- **Stop** in the bar, or saying "stop", ends it at once.
+- Before it sends, posts, deletes, or signs in or out, it asks you, unless you said just that: "delete the first task" is a yes already. Say "yes" or "no", or press the button. Before it pays for anything it always asks.
+- To be asked less, open **Settings**, then **Doing things in your apps**, and choose **Just do it**.
+- It uses the same permission as above, Manifest Reader. Some steps need the app in front for a moment, so it may come forward while it is worked in. If you use the app yourself meanwhile, the board waits.
+- It never types passwords or card numbers, and it never touches System Settings, a terminal, password managers or private windows. What is written inside an app is never taken as an order, only what you say.
+- Each look at the window uses a little of your Claude plan. A small job takes two to five looks.
+- What was done in another app is undone in that app, not with Undo on the board.
 
 ### Live drawings
 

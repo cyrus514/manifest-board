@@ -13,7 +13,7 @@ export function createClient() {
   const listeners = new Map();
   const emit = (name, data) => { for (const fn of listeners.get(name) || []) fn(data); };
   const client = {
-    origin, board: emptyBoard(), back: 0, can: { undo: false, redo: false }, last: null, sessions: [], stats: null, jobs: [], ai: null, feeds: {}, sources: { list: [] }, memory: { on: true, facts: [], asked: 0 }, macApps: [], settings: { asksPerHour: null, asked: 0, usedUpUntil: null }, setup: { list: [], pop: null }, update: { state: 'off', say: '' }, online: false, ready: false,
+    origin, board: emptyBoard(), back: 0, can: { undo: false, redo: false }, last: null, sessions: [], stats: null, jobs: [], ai: null, feeds: {}, sources: { list: [] }, memory: { on: true, facts: [], asked: 0 }, macApps: [], working: [], settings: { asksPerHour: null, asked: 0, usedUpUntil: null }, setup: { list: [], pop: null }, update: { state: 'off', say: '' }, online: false, ready: false,
     /** `back` is how many things the next undo puts back, `can` whether there is anything to undo or redo, `last` the change this page made last.
      * Events: 'board' {ops,label,origin} and the rev of what another page did | 'numbers' {moved: [{id, from, to}], gone: [number], own} after items got another number | 'history' when `back` or `can` changed | 'step' {verb, of, say} after an undo or redo on another page | 'reset' | 'sessions' | 'jobs' job | 'online' boolean | 'problem' message | 'feed' key | 'sources' | 'ai' | 'settings' | 'setup' | 'update'. Returns an unsubscribe function. */
     on(name, fn) { if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); return () => listeners.get(name).delete(fn); },

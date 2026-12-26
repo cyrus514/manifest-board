@@ -30,6 +30,7 @@ function show(of, title, ctx, near = null, about = title.replace(/^W/, 'w')) {
 }
 
 function steps(cmd, ctx) {
+  if (/\byou just\b/i.test(ctx.raw || cmd)) return null; // what the board itself did a moment ago, which Claude is told
   const day = cmd.match(TIME); if (day) { const when = timeOf(day.groups.when); return show(when, TITLE[when], ctx); }
   for (const form of FORMS) {
     const m = cmd.match(form); if (!m) continue;

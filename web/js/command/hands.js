@@ -10,42 +10,50 @@ const DEEDS = 'mark|tick|check(?: off)?|uncheck|untick|complete|finish|type|writ
 /** These mean something on the board as well, so they need the app to be named as the place, in front or at the end. */
 const DEED = rx(`^(?:${DEEDS})\\b`);
 /** Things of the board, not of an app. */
-const OF_BOARD = /\b(?:board|arrows?|connections?|frames?|sticky(?: notes?)?|stickies|plates?|drawings?|visuals?|shapes?|circles?|rectangles?|cards?)\b|^(?:\w+ )?#?\d+(?:(?:,| and| to) #?\d+)*(?: (?:to|next|under|above|below|beside|left|right|up|down)\b.*)?$/i;
-/** To have it on the board, or to know something, is not to do something in the app. */
-const LOOKS = /^(?:search|look up|find|go to|open|read|close|next|new|start|run)\b/i;
+const OF_BOARD = /\b(?:board|arrows?|connections?|frames?|sticky(?: notes?)?|stickies|plates?|drawings?|visuals?|shapes?|circles?|rectangles?|squares?|box|boxes|borders?|cards?)\b|^(?:\w+ )?#?\d+(?:(?:,| and| to) #?\d+)*(?: (?:to|next|under|above|below|beside|left|right|up|down)\b.*)?$/i;
+/** To know something, or to have it drawn, is not to do something in the app. */
+const LOOKS = /^read\b|(?:\b(?:and|then)|,) (?:show|tell|draw|list|read|give|summari[sz]e|chart)\b/i;
+const BROWSERS = /^(?:google ?)?(?:chrome|safari|firefox|helium|brave|arc|edge|microsoft ?edge|vivaldi|opera|chromium|dia|comet|zen|orion)$/i;
 /** Said without the app, these can only be about what an app shows, when an app is what they are busy with. */
 const PLAIN = rx('^(?:(?:mark|tick|check|cross)\\b.+\\b(?:done|complete[d]?|finished|off|read|unread|important|as \\w+)|(?:complete|finish|tick|check off|uncheck|untick) (?:all |both )?(?:these|those|this|that|the|my|every|all)\\b.*|(?:reply|respond) (?:to|with|that|saying)\\b.+|(?:archive|star|unstar|snooze|mute|unmute) .+|(?:click|tap|press|hit)(?: on)? (?:the |that |this )?.+|(?:scroll) (?:up|down)(?: .+)?)$');
 
 /** The cards of apps and websites, the one they are busy with first. */
 export function appsHere(ctx) {
-  const all = seen(ctx.board).filter(isApp); const near = [ctx.using, ...(ctx.selection || []), ...(ctx.recent || [])].map((id) => ctx.board.items[id]).filter(isApp); return [...new Set([...near, ...all])];
+  const all = seen(ctx.board).filter(isApp); const near = [...(ctx.selection || []), ...(ctx.recent || []), ctx.using].map((id) => ctx.board.items[id]).filter(isApp); return [...new Set([...near, ...all])];
 }
 const namesOf = (it) => [...new Set([it.title, !it.app.url && it.app.mac].filter(Boolean).flatMap((n) => [n, n.replace(/^(?:Microsoft|Google|Adobe|Apple) /i, '')]).map(bare))];
 /** The card that these words name: "Notion", "my Gmail", "the Notion app", "the app", "it", "7". */
 export function appCalled(words, ctx) {
   const said = words.trim().replace(/^(?:the|my|that|this|our) /i, '').replace(/ (?:app|application|window|site|website|page|tab|card)$/i, ''); const all = appsHere(ctx); if (!all.length || !said) return null;
   const name = bare(said); const found = all.find((i) => namesOf(i).includes(name)); if (found) return found; const n = said.match(/^(?:number )?#?(\d+)$/i); if (n) return all.find((i) => i.n === Number(n[1])) || null;
-  if (!/^(?:it|there|here|app|application|window|site|website|page|tab)$/i.test(said)) return null; const busy = all.find((i) => [ctx.using, ...(ctx.selection || []), ...(ctx.recent || [])].includes(i.id)); return busy || (all.length === 1 ? all[0] : null);
+  if (!/^(?:it|there|here|app|application|window|site|website|page|tab)$/i.test(said)) return null; const kind = /^(?:site|website|page|tab)$/i.test(said) ? all.filter((i) => i.app.url) : all; const busy = kind.find((i) => [ctx.using, ...(ctx.selection || []), ...(ctx.recent || [])].includes(i.id)); return busy || (kind.length === 1 ? kind[0] : null);
 }
 const work = (item, task, ctx) => ({ kind: 'view', action: 'hands', args: { app: item.title || item.app.mac, task, id: item.id, said: ctx.raw || task }, say: '' });
 const IN = '(?:in|on|inside|inside of|within|into|with|using|through|from|to|at)';
 
 /** The whole sentence at once, also when it says several things: what is said in front is about all of it. */
 export function doingAll(text, ctx) {
-  if (ctx.by === 'claude' || !ctx.holds) return null; const cmd = stripTail(stripLead(text)).trim(); const m = cmd.match(/^(?:go (?:in)?to|in|on|inside|over in|using|with|use) (?<app>[^,:]{2,40}?)(?:\s*[,:]\s*(?:and |then |please )?|\s+(?:and|then|to|please)\s+)(?<task>.+)$/is); if (!m) return null;
-  const item = appCalled(m.groups.app, ctx); const task = stripLead(m.groups.task); return item && DEED.test(task) ? work(item, task, ctx) : null;
+  if (ctx.by === 'claude' || !ctx.holds) return null; const cmd = stripTail(stripLead(text)).trim(); const m = cmd.match(/^(?:go (?:in)?to|in|on|inside|over in|using|with|use) (?<app>[^,:]{2,40}?)(?:\s*[,:]\s*(?:and |then |please )?|\s+(?:and|then|to|please)\s+)(?<task>.+)$/is);
+  for (const { groups } of [m, named(cmd, ctx)].filter(Boolean)) { const item = appCalled(groups.app, ctx); const task = stripLead(groups.task); if (item && DEED.test(task) && !LOOKS.test(task)) return work(item, task, ctx); } return null;
 }
+/** The names of the apps here, for a pattern, the longest first. */
+const namesHere = (ctx) => [...new Set(appsHere(ctx).flatMap((i) => [i.title, !i.app.url && i.app.mac]).filter(Boolean))].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+/** "In Notion write a poem", with nothing said between the two. */
+const named = (cmd, ctx) => { const names = namesHere(ctx); return names ? cmd.match(rx(`^(?:in|on|inside|using|with) (?:my |the )?(?<app>(?:${names})(?: app| window| website| site)?) (?<task>.+)$`)) : null; };
 function doing(free, ctx) {
   if (ctx.by === 'claude' || !ctx.holds) return null; const whole = doingAll(free, ctx); if (whole) return whole; const cmd = stripTail(stripLead(free)).trim(); if (!DEED.test(cmd)) return null;
   // The last "in …" that names an app here: "write a note in the list of today in Notion".
   const at = [...cmd.matchAll(new RegExp(`\\s${IN}\\s+`, 'gi'))].reverse();
   for (const m of at) {
-    const item = appCalled(cmd.slice(m.index + m[0].length), ctx); if (!item) continue; const task = cmd.slice(0, m.index).trim(); if (OF_BOARD.test(task.replace(/^\S+ /, '')) || LOOKS.test(task) || !/\s/.test(task)) return null;
+    const where = cmd.slice(m.index + m[0].length); const item = appCalled(where, ctx); if (!item) continue; const task = cmd.slice(0, m.index).trim(); const within = /^\s(?:in|on|inside|inside of|within|using|through)\s/i.test(m[0]);
+    if (OF_BOARD.test(task.replace(/^\S+ /, '')) || LOOKS.test(task) || !/\s/.test(task) || (BROWSERS.test(item.title || item.app.mac) && /^(?:open|go to|put|play)\b/i.test(task))) return null; if (/\d$/.test(where) && (!/^\s(?:in|inside|within)\s/i.test(m[0]) || /^(?:put|move|drag|set|make|add|copy|pick)\b/i.test(task))) return null;
     // "Send this to Notion", "add 3 to Notion": what is meant lies on the board, so Claude has to see it first.
-    if (/^\s(?:to|into|from|with|at)\s/i.test(m[0]) && /\b(?:this|that|these|those|it|them|\d+)$/i.test(task)) return null; return work(item, /^\s(?:in|on|inside|inside of|within|using|through)\s/i.test(m[0]) ? task : cmd, ctx);
+    if (!within && /\b(?:this|that|these|those|it|them|\d+|next|closer|close|over)\b/i.test(task)) return null; return work(item, within ? task : cmd, ctx);
   }
+  // "Make a new page in Notion called Trips".
+  const names = namesHere(ctx); if (names && rx(`\\s(?:in|inside|within|using) (?:my |the )?(?:${names})\\s`).test(cmd) && !OF_BOARD.test(cmd) && !LOOKS.test(cmd)) { const item = appCalled(cmd.match(rx(`\\s(?:in|inside|within|using) (?:my |the )?(${names})\\s`))[1], ctx); if (item) return work(item, cmd, ctx); }
   // "Mark these tasks as done" with an app in front of them. A drawing that was touched last can have such a list too, and then Claude looks.
-  const near = [...(ctx.selection || []), ctx.using, ...(ctx.recent || [])].map((id) => ctx.board.items[id]).find(Boolean); return isApp(near) && PLAIN.test(cmd) && !OF_BOARD.test(cmd) && !/^\S+ (?:off )?(?:number )?#?\d/i.test(cmd) ? work(near, cmd, ctx) : null;
+  const near = [...(ctx.selection || []), ...(ctx.recent || []), ctx.using].map((id) => ctx.board.items[id]).find(Boolean); if (/^scroll (?:up|down)$/i.test(cmd) && near?.id !== ctx.using) return null; return isApp(near) && PLAIN.test(cmd) && !OF_BOARD.test(cmd) && !/^\S+ (?:off )?(?:number )?#?\d/i.test(cmd) ? work(near, cmd, ctx) : null;
 }
 export const handling = [doing];
 

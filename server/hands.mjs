@@ -17,12 +17,14 @@ Up to ${AT_ONCE} steps, done in this order. Then you see the window again. "say"
 {"press": 12} a button, link, row, tab, menu item or tick box.
 {"type": 13, "text": "…"} puts the text into that text box in place of what is in it. With "add": true it goes after what is there.
 {"key": "return"} one of return, escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or a letter with "with": ["cmd"].
+{"open": 12} a double click: opens a file, or plays a song in a list. {"drag": 12, "to": 15} drags one thing onto another, when there is no menu or button for it.
 {"menu": 12} its right-click menu. {"scroll": 14} to that thing, {"scroll": "down"} or "up" by a page. {"wait": true} when it is still loading.
 {"done": "Marked Buy milk and Call Ada as done"} once the window shows that all of it is done. One short sentence, only what you really did.
 {"ask": "There are two lists called Home. Which one?"} only when you cannot know which thing is meant and a wrong guess would matter.
 {"error": "…"} when it cannot be done here: why, and what the person can do, in one plain sentence.
 
 How to work:
+- First look whether it is so already. Then answer "done", say that it was, and press nothing.
 - (tick box #5: Buy milk, on) is ticked already. Never press what is already as it should be: that would undo it.
 - Put several steps into one answer only when none of them changes what the next one needs, such as ticks in one list. After something that opens a page, a menu or a dialog, stop there and look.
 - Do exactly what was asked, to exactly the things that were meant. "These" are the ones the window shows now. Never do more, never something similar, and leave everything else as it is.
@@ -58,6 +60,7 @@ export function deedOf(step, last = null) {
     if (step.key === 'return' && (step.with?.includes('cmd') || step.with?.includes('ctrl') || (last?.do === 'type' && TALKS.test(last.thing.name)))) return 'send';
     return (step.key === 'delete' && step.with?.includes('cmd')) || (step.key === 'q' && step.with?.includes('cmd')) ? 'delete' : step.final ? 'account' : null;
   }
+  if (step.do === 'drag') return DEEDS.delete.test(step.to.name) && step.to.name.split(/\s+/).length <= 6 ? 'delete' : step.final ? 'account' : null;
   if (step.do !== 'press') return null; const { role, name } = step.thing;
   if (NAMED.has(role) && name.split(/\s+/).length <= 6) for (const kind of ['pay', 'delete', 'send', 'account']) if (DEEDS[kind].test(name)) return kind;
   return step.final ? 'account' : null;
@@ -71,7 +74,7 @@ export function mustAsk(kind, step, { said = '', mode = 'ask', granted = new Set
 }
 export function questionFor(kind, step, app) {
   if (step.do === 'key') return `Press ${step.with?.length ? shortKey(step).replace(/\+/g, ' and ') : 'Return'} in ${app}?${kind === 'send' ? ' That may send it' : ''}`;
-  const name = tidy(step.thing.name, 60); return kind === 'pay' ? `Press “${name}” in ${app}? That can cost money` : `Press “${name}” in ${app}?`;
+  const name = tidy(step.thing.name, 60); if (step.do === 'drag') return `Move “${name}” to “${tidy(step.to.name, 60)}” in ${app}?`; return kind === 'pay' ? `Press “${name}” in ${app}? That can cost money` : `Press “${name}” in ${app}?`;
 }
 
 /* ---------------- What Claude answered ---------------- */
@@ -88,6 +91,8 @@ export function handStep(one, things) {
     return KEYS.has(key) || (/^[a-z0-9]$/.test(key) && held.some((h) => h !== 'shift')) ? { do: 'key', key, ...(held.length && { with: held }), ...final } : { do: 'none', why: `the key ${tidy(one.key, 20)}, which is not one of them` };
   }
   if (typeof one.scroll === 'string' && /^(?:up|down)$/i.test(one.scroll)) return { do: 'scroll', way: one.scroll.toLowerCase() };
+  if (one.drag !== undefined) { const [thing, to] = [one.drag, one.to].map((v) => things[numberOf(v) - 1]); return thing && to && thing !== to ? { do: 'drag', thing, to, ...final } : { do: 'none', why: 'a drag from or to something that is not there' }; }
+  if (one.open !== undefined) { const step = handStep({ ...one, open: undefined, press: one.open }, things); return step.do === 'press' ? { ...step, twice: true } : step; }
   for (const what of ['press', 'type', 'menu', 'scroll']) {
     if (one[what] === undefined) continue; const no = numberOf(one[what]); const thing = things[no - 1]; if (!thing) return { do: 'none', why: `#${tidy(one[what], 10)}, which is not there` };
     if (what === 'type' && !thing.types) return { do: 'none', why: `typing into ${JSON.stringify(tidy(thing.name, 60))}, which is no text box` };
@@ -99,15 +104,16 @@ export function handStep(one, things) {
 export function planIn(answer, things) {
   if (Array.isArray(answer)) answer = answer.length === 1 && answer[0]?.steps ? answer[0] : { steps: answer }; if (!answer || typeof answer !== 'object') return null;
   for (const key of ['done', 'ask', 'error']) if (typeof answer[key] === 'string' && answer[key].trim()) return { [key]: tidy(answer[key], 300) };
-  const list = Array.isArray(answer.steps) ? answer.steps : ['press', 'type', 'key', 'menu', 'scroll', 'wait'].some((k) => k in answer) ? [answer] : null; if (!list?.length) return null;
+  const list = Array.isArray(answer.steps) ? answer.steps : ['press', 'type', 'key', 'menu', 'scroll', 'wait', 'open', 'drag'].some((k) => k in answer) ? [answer] : null; if (!list?.length) return null;
   return { steps: list.slice(0, AT_ONCE).map((one) => handStep(one, things)), say: tidy(answer.say, 100) };
 }
 /** For the reader: what it looks the thing up by. */
-export const wire = (s) => (s.thing ? { do: s.do, role: s.thing.role, name: s.thing.name, nth: s.thing.nth, ...(s.do === 'type' && { text: s.text, ...(s.add && { add: true }) }) } : { do: s.do, ...(s.key && { key: s.key }), ...(s.with && { with: s.with }), ...(s.way && { way: s.way }) });
+export const wire = (s) => (s.thing ? { do: s.do, role: s.thing.role, name: s.thing.name, nth: s.thing.nth, ...(s.do === 'type' && { text: s.text, ...(s.add && { add: true }) }), ...(s.twice && { twice: true }), ...(s.by && { by: s.by }), ...(s.to && { to: { role: s.to.role, name: s.to.name, nth: s.to.nth } }) } : { do: s.do, ...(s.key && { key: s.key }), ...(s.with && { with: s.with }), ...(s.way && { way: s.way }) });
 
+const same = (a, b) => a.role === b.role && a.name === b.name && a.nth === b.nth;
 const WHY = { gone: 'which was not there any more', 'did not work': 'which did not work', 'moved on': 'but the app shows another page now', person: 'but the person was using the app' };
 const named = (s) => JSON.stringify(tidy(s.thing.name, 120).replace(/<\/?(?:screen|task)>/gi, ''));
-const did = (s) => (s.do === 'none' ? s.why : s.do === 'wait' ? 'waited' : s.do === 'key' ? `pressed the key ${shortKey(s)}` : s.way ? `scrolled ${s.way}` : `${{ press: 'pressed', type: 'typed into', menu: 'opened the menu of', scroll: 'scrolled to' }[s.do]} ${named(s)}`);
+const did = (s) => (s.do === 'none' ? s.why : s.do === 'wait' ? 'waited' : s.do === 'key' ? `pressed the key ${shortKey(s)}` : s.way ? `scrolled ${s.way}` : s.do === 'drag' ? `dragged ${named(s)} onto ${named({ thing: s.to })}` : `${s.twice ? 'double clicked' : { press: 'pressed', type: 'typed into', menu: 'opened the menu of', scroll: 'scrolled to' }[s.do]} ${named(s)}`);
 /** What went before, so that nothing is done twice. */
 export const soFar = (rounds) => rounds.slice(-12).map((r, i) => `${i + 1}. ${r.steps.map((s) => `${did(s)}${s.problem ? `, ${WHY[s.problem] || 'which did not work'}` : ''}`).join(', then ')}${r.idle ? ' (the window shows nothing new)' : ''}`).join('\n');
 
@@ -143,6 +149,8 @@ export function createHands({ screen, ask, mode = () => 'ask', cardOf = () => nu
       const bad = plan.steps.findIndex((s) => s.do === 'none'); const steps = bad < 0 ? plan.steps : plan.steps.slice(0, bad + 1); const good = steps.filter((s) => s.do !== 'none');
       // Up to the first step that needs a yes. That one is done by itself.
       let stop = good.length; let before = last; for (let i = 0; i < good.length; i += 1) { const kind = deedOf(good[i], before); if (mustAsk(kind, good[i], { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) { stop = i; break; } before = good[i]; }
+      // An app can take a press and do nothing with it. The second time it is a real click.
+      const idler = rounds.at(-1)?.idle && rounds.at(-1).steps.filter((s) => s.do === 'press' && !s.problem); if (idler) for (const s of good) if (s.do === 'press' && !s.twice && idler.some((was) => same(was.thing, s.thing))) s.by = 'mouse';
       let now = good.slice(0, stop); const words = plan.say || (now[0]?.thing ? `Using ${tidy(now[0].thing.name, 40)}` : `Working in ${job.app}`);
       if (!now.length && good.length) {
         const step = good[0]; const kind = deedOf(step, last); if (!await askPerson(job, questionFor(kind, step, job.app))) throw say(`Left it there, so that was not done in ${job.app}. ${what(rounds)}`, { declined: true });
@@ -159,7 +167,7 @@ export function createHands({ screen, ask, mode = () => 'ask', cardOf = () => nu
     throw say(`That was too much for one go in ${job.app}. ${what(rounds)} Say "go on" to continue`);
   }
   /** What was done when it ends early. Nobody may believe that nothing happened. */
-  const what = (rounds) => { const all = rounds.flatMap((r) => r.steps).filter((s) => !s.problem && ['press', 'type'].includes(s.do)); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : 'Nothing was changed'; };
+  const what = (rounds) => { const all = rounds.flatMap((r) => r.steps).filter((s) => !s.problem && ['press', 'type', 'drag'].includes(s.do)); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : 'Nothing was changed'; };
 
   return {
     list, busy: () => jobs.some(running),
@@ -169,12 +177,14 @@ export function createHands({ screen, ask, mode = () => 'ask', cardOf = () => nu
       const job = { id: randomUUID(), app: name, mac: card?.mac || null, site: card?.site || null, item: card?.id || null, task: wish, said: tidy(said, 1000), state: 'waiting', say: `Working in ${name}`, question: null, needs: null, answers: [], asked: 0, pauses: 0, startedAt: clock(), stopping: false, answer: null };
       const { there, on, allowed, asking } = screen.state(); jobs = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(-KEPT)]; jobs.push(job);
       if (!there) { end(job, 'failed', 'Doing things in your apps works in the Manifest app on a Mac'); return view(job); }
-      if (!on || asking || allowed === false) { end(job, 'failed', `Your Mac has to allow that once. Press Turn on, then say it again`, { needs: 'screen' }); return view(job); }
+      if (!on || asking || allowed === false) { end(job, 'failed', `Your Mac has to allow that once. Press Turn on, and it goes on by itself`, { needs: 'screen' }); return view(job); }
       // A website that the board shows by itself is a page of Manifest, not of an app the reader may touch.
       if (card && !card.mac) { end(job, 'failed', `${name} runs inside the board itself, where it cannot do that yet. Under Settings, choose to open websites through your own browser, then open ${name} again`); return view(job); }
+      // Going on to something else in there, without an answer to the question, is a no.
+      for (const other of jobs) if (other.state === 'asking') other.answer?.(false);
       onChange(list());
       line = line.then(() => work(job)).then((done) => end(job, 'done', done), (error) => {
-        if (error.stopped || job.stopping) end(job, 'stopped', `Stopped working in ${job.app}`); else if (error.declined) end(job, 'stopped', error.message); else if (error.problem === 'not allowed') end(job, 'failed', 'Your Mac has to allow that once. Press Turn on, then say it again', { needs: 'screen' });
+        if (error.stopped || job.stopping) end(job, 'stopped', `Stopped working in ${job.app}`); else if (error.declined) end(job, 'stopped', error.message); else if (error.problem === 'not allowed') end(job, 'failed', 'Your Mac has to allow that once. Press Turn on, and it goes on by itself', { needs: 'screen' });
         else { if (!error.plain) console.error('Could not work in an app:', error); end(job, 'failed', error.plain ? error.message : `That did not work in ${job.app}`, error.asks ? { needs: 'words' } : {}); }
       });
       return view(job);
