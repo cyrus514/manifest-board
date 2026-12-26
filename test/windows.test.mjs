@@ -95,6 +95,14 @@ MainActor.assumeIsolated {
     let more = Neighbours(board: view, tell: { told.append($0) }, open: { _, _ in { sent.append($0) } }, forget: { done in sent.append(["do": "forget"]); done() }); _ = does()
     more.lay([entry("c", 10)]); more.hear(["id": "c", "state": "asks"]); _ = does(); more.act("allow", "c"); more.hear(["id": "c", "state": "there", "pid": 0, "x": 0, "y": 0, "w": 500, "h": 400]); more.hear(["id": "c", "state": "asks"]); out["kept"] = does()
     more.act("allow", "c"); more.hear(["id": "c", "state": "asks"]); _ = does(); more.act("allow", "c"); more.hear(["id": "c", "state": "asks"]); out["twice"] = does(); told = []
+    // The picture goes only once the window lies over the board: not while it is behind it, and again each time it comes back, also to the same place.
+    let seen = Neighbours(board: view, tell: { told.append($0) }, open: { _, _ in { sent.append($0) } }, forget: { $0() }); var up = false
+    let its = Shown(number: 777, pid: 5, frame: CGRect(x: 0, y: 0, width: 300, height: 200)), own = Shown(number: window.windowNumber, pid: 1, frame: CGRect(x: 0, y: 0, width: 800, height: 600)); seen.look = { up ? [its, own] : [own, its] }
+    func lies() -> Int { RunLoop.main.run(until: Date().addingTimeInterval(0.15)); defer { told = [] }; return told.filter { $0["type"] as? String == "lies" }.count }
+    let done: [String: Any] = ["id": "s", "state": "placed", "x": 0, "y": 0, "w": 300, "h": 200]
+    seen.lay([entry("s", 10)]); seen.hear(["id": "s", "state": "there", "pid": 5, "x": 0, "y": 0, "w": 300, "h": 200]); told = []; seen.hear(done); var landed = [lies()]; up = true; landed.append(lies()); landed.append(lies())
+    for _ in 1...2 { seen.lay([entry("s", 10, false)]); seen.lay([entry("s", 10)]); landed.append(lies()); seen.hear(done); landed.append(lies()) }
+    seen.lay([entry("s", 12)]); seen.lay([entry("s", 12, false)]); seen.hear(done); landed.append(lies()); out["landed"] = landed; sent = []; told = []
     // Along with its card: every place is sent at once and none waits for an answer. Once it lies still the same place is sent again, and that one is answered.
     let web = "https://a.example/"
     near.hear(["id": "b", "state": "there", "pid": 0, "x": 0, "y": 0, "w": 500, "h": 400]); near.hear(["id": "b", "state": "placed", "x": 0, "y": 0, "w": 300, "h": 200]); sent = []; told = []
@@ -123,5 +131,6 @@ MainActor.assumeIsolated {
   assert.deepEqual(got.kept, ['end ', 'take c', 'place c'], 'what is allowed already is not taken away'); assert.deepEqual(got.twice, ['end ', 'take c', 'ask ']);
   assert.deepEqual(got.along, [5, 5]); assert.deepEqual(got.still, [1, 0]); assert.deepEqual(got.dragged, ['moved', 200, 100, 320, 0]); assert.deepEqual(got.outside, [0, 1]);
   assert.equal(got.behind, 0, 'a window behind the board takes no card along'); assert.deepEqual(got.here, [true, false, true, false]);
+  assert.deepEqual(got.landed, [0, 1, 0, 0, 1, 0, 1, 0]);
   assert.deepEqual(got.pictures, ['shot data:image/jpeg;base64,AAAA', 'pictures on', 'shot data:image/jpeg;base64,AAAA']);
 });

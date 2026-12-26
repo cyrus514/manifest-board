@@ -103,6 +103,7 @@ final class Neighbours {
         var waits = false // for the answer to that
         var held = false
         var iconSent = false
+        var size: CGSize? // of its window, until the page knows that it lies there
         var tries = 0 // to find it on the screen
         var ready = false // it is at its place, so it may lie over the board
         var loose = false // moved along since its last answer, so the place it was sent to last is not sure
@@ -113,6 +114,8 @@ final class Neighbours {
     private let open: (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?)
     private var send: (([String: Any]) -> Void)?
     private let forget: (@escaping @Sendable () -> Void) -> Void
+    var look: () -> [Shown] = Neighbours.windows // what lies on the screen now
+    private var landing = 0
     private var forgetting = false
     private var forgotten = false
     private var allowing: String? // the card where they pressed Allow, until a helper that just started has looked
@@ -172,7 +175,7 @@ final class Neighbours {
             card.profile = one.profile
             if one.show { card.rect = one.rect }
             // Behind the board it stayed where it was. It comes up only once it is at its card again.
-            if one.show, !card.show { card.ready = false; card.target = nil }
+            if one.show, !card.show { card.ready = false; card.target = nil; card.size = nil }
             card.show = one.show
             cards[one.id] = card
             if first { away = false; take(one.id) } else { place(one.id, moving: one.moving) }
@@ -210,7 +213,7 @@ final class Neighbours {
             if !cards.values.contains(where: { $0.held }) { restart() }
             take(id)
         case "reload": away = false; take(id)
-        case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current) }
+        case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current); land() }
         case "window": leaveFullScreen()
         case "shot": if card.held, card.number != 0 { send?(["do": "shot", "id": id, "number": card.number]) }
         case "pictures": send?(["do": "pictures", "id": id])
@@ -327,8 +330,10 @@ final class Neighbours {
             }
             cards[id]?.ready = true
             if !isFull {
-                say(id, Neighbours.isSmall(now, for: target) ? "small" : "there")
-                tell(["type": "lies", "id": id, "w": now.width, "h": now.height])
+                let small = Neighbours.isSmall(now, for: target)
+                say(id, small ? "small" : "there")
+                // One that is too large stays behind the board, but its picture needs the size. The others are told once they are up: see land().
+                if small { tell(["type": "lies", "id": id, "w": now.width, "h": now.height]) } else { cards[id]?.size = now.size }
             }
             place(id) // it may have moved on meanwhile
             arrange()
@@ -405,7 +410,7 @@ final class Neighbours {
     private func find(_ id: String, _ frame: CGRect) -> Int {
         guard let pid = cards[id]?.pid else { return 0 }
         let taken = cards.filter { $0.key != id }.map { $0.value.number }
-        return Neighbours.windows().first { $0.pid == pid && !taken.contains($0.number) && abs($0.frame.minX - frame.minX) < 3 && abs($0.frame.minY - frame.minY) < 3 && abs($0.frame.width - frame.width) < 3 && abs($0.frame.height - frame.height) < 3 }?.number ?? 0
+        return look().first { $0.pid == pid && !taken.contains($0.number) && abs($0.frame.minX - frame.minX) < 3 && abs($0.frame.minY - frame.minY) < 3 && abs($0.frame.width - frame.width) < 3 && abs($0.frame.height - frame.height) < 3 }?.number ?? 0
     }
     enum Step: Equatable { case nothing, front, below(Int), raise }
     /// What has to happen so that the shown windows lie over the board and the others behind it. `all` is from front to back.
@@ -422,9 +427,10 @@ final class Neighbours {
 
     /// Only while the board is the app in use: nothing here comes to the front while the person is somewhere else.
     private func arrange() {
+        defer { land() }
         guard let window = board?.window, window.isVisible, NSApp.isActive, !isFull, !raising, cards.values.contains(where: { $0.number != 0 }) else { return }
         let above = Set(over.compactMap { cards[$0]?.number }), under = Set(cards.values.map { $0.number }).subtracting(above).subtracting([0])
-        switch Neighbours.step(Neighbours.windows(), board: window.windowNumber, over: above, under: under) {
+        switch Neighbours.step(look(), board: window.windowNumber, over: above, under: under) {
         case .nothing: break
         case .front: window.orderFront(nil)
         case .below(let number): window.order(.below, relativeTo: number)
@@ -448,10 +454,30 @@ final class Neighbours {
                 await until { NSApp.isActive }
             }
             // Once is enough: whatever still lies between them stays there.
-            let all = Neighbours.windows(), above = Set(over.compactMap { cards[$0]?.number })
+            let all = look(), above = Set(over.compactMap { cards[$0]?.number })
             if let lowest = all.last(where: { above.contains($0.number) }), NSApp.isActive { board?.window?.order(.below, relativeTo: lowest.number) }
             raising = false
+            arrange() // a card may have come or gone meanwhile
         }
+    }
+    nonisolated static func isUp(_ number: Int, over board: Int, _ all: [Shown]) -> Bool {
+        guard let own = all.firstIndex(where: { $0.number == board }), let at = all.firstIndex(where: { $0.number == number }) else { return false }
+        return at < own
+    }
+    /// The page takes the picture of a window away when it hears that the window lies there. So it hears that only once the window really is in front of the
+    /// board, which takes a while when its app has to come up first, and does not happen while the person is in another app.
+    private func land() { landing += 1; land(landing, 20) }
+    private func land(_ turn: Int, _ tries: Int) {
+        guard turn == landing, let board = board?.window?.windowNumber else { return }
+        let ids = over.filter { cards[$0]?.size != nil && cards[$0]?.waits == false }
+        guard !ids.isEmpty else { return }
+        let all = look()
+        for id in ids {
+            guard let card = cards[id], let size = card.size, Neighbours.isUp(card.number, over: board, all) else { continue }
+            cards[id]?.size = nil
+            tell(["type": "lies", "id": id, "w": size.width, "h": size.height])
+        }
+        if tries > 0, ids.contains(where: { cards[$0]?.size != nil }) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.land(turn, tries - 1) } }
     }
 
     private func until(_ done: () -> Bool) async {
