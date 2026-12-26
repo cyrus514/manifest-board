@@ -32,7 +32,7 @@ export function askedWords({ asksPerHour: most, asked = 0, usedUpUntil = null })
 }
 
 /** Fills the panel. `ask` shows a question with two answers and gives back whether it was yes. Returns a clean-up function. */
-export function renderSettings(panel, { client, ask = async () => true, open = () => {}, talks = false, at = '' }) {
+export function renderSettings(panel, { client, ask = async () => true, open = () => {}, talks = false, holds = false, at = '' }) {
   let gone = false;
 
   /* ---- Questions to Claude ---- */
@@ -73,17 +73,18 @@ export function renderSettings(panel, { client, ask = async () => true, open = (
   /* ---- Where websites open ---- */
   const place = (value, title, ...more) => { const radio = make('input', { type: 'radio', name: 'sites', value, onchange: () => tellSites({ sites: value }) }); const words = make('span', {}); return { radio, words, el: make('div', { className: 'choice' }, make('label', {}, radio, make('span', {}, make('b', {}, title), words)), ...more) }; };
   const which = make('select', { className: 'choice-select', 'aria-label': 'Which browser', onchange: () => tellSites({ sites: 'browser', browser: which.value || null }) }); const whichRow = make('div', { className: 'stepper' }, which);
-  const theirs = place('browser', 'In my own browser', whichRow); const ours = place('board', 'In a card on the board'); const sitesTrouble = make('p', { role: 'alert' }); sitesTrouble.hidden = true;
+  const theirs = place('browser', 'In my own browser', whichRow); const lying = place('window', 'In my own browser, on the board'); const ours = place('board', 'In a card on the board'); const sitesTrouble = make('p', { role: 'alert' }); sitesTrouble.hidden = true;
   const tellSites = async (patch) => { sitesTrouble.hidden = true; try { await client.choose(patch); } catch (error) { sitesTrouble.textContent = `That was not saved: ${error.message}`; sitesTrouble.hidden = false; } drawSites(); };
+  const onBoard = make('input', { type: 'checkbox', onchange: () => tellSites({ apps: onBoard.checked ? 'board' : 'own' }) });
   let sitesAs = '';
   function drawSites() {
-    const { sites = 'browser', browser = null, browsers = {} } = client.settings; const key = JSON.stringify([sites, browser, browsers]); theirs.radio.checked = sites !== 'board'; ours.radio.checked = sites === 'board'; if (key === sitesAs) return; sitesAs = key; const { list = [], use, claude } = browsers;
-    theirs.words.textContent = `You are signed in there already.${claude ? ` Claude is installed in ${use}, so it can help you on those pages.` : ''}`; ours.words.textContent = 'You sign in once more for the board. Some sites do not let you sign in there.';
+    const { sites = 'browser', browser = null, browsers = {} } = client.settings; const key = JSON.stringify([sites, browser, browsers]); onBoard.checked = client.settings.apps !== 'own'; theirs.radio.checked = sites === 'browser'; lying.radio.checked = sites === 'window'; lying.el.hidden = !holds || !browsers.use; ours.radio.checked = sites === 'board'; if (key === sitesAs) return; sitesAs = key; const { list = [], use, claude } = browsers;
+    theirs.words.textContent = `You are signed in there already.${claude ? ` Claude is installed in ${use}, so it can help you on those pages.` : ''}`; lying.words.textContent = `A real ${use || 'browser'} window lies on a card and moves with it. You are signed in there too.`; ours.words.textContent = 'You sign in once more for the board. Some sites do not let you sign in there.';
     const name = (b) => `${b.name}${b.claude ? ' (has Claude)' : ''}`; const auto = list.find((b) => b.claude);
     which.replaceChildren(make('option', { value: '' }, auto ? `Choose for me: ${auto.name}` : 'The one my Mac uses'), ...list.map((b) => make('option', { value: b.name }, name(b)))); which.value = list.some((b) => b.name === browser) ? browser : ''; whichRow.hidden = list.length < 2;
   }
   const opensIn = make('section', { id: 'settings-sites' }, make('h3', { id: 'sites-name' }, 'Opening websites'), make('p', {}, 'Say “open Gmail”, and it opens where you choose here. “Open Gmail on the board” or “open Gmail in Chrome” does it differently once.'),
-    make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'sites-name' }, theirs.el, ours.el), sitesTrouble);
+    make('div', { className: 'choices', role: 'radiogroup', 'aria-labelledby': 'sites-name' }, theirs.el, lying.el, ours.el), sitesTrouble, holds && make('label', { className: 'memory-on' }, onBoard, make('span', {}, 'Put the windows of my Mac apps on the board')));
 
   /* ---- What it remembers ---- */
   const facts = make('ul', { className: 'apps-list memory-list' }); const knows = make('p', { className: 'apps-checked', role: 'status' }); const keeps = make('input', { type: 'checkbox', onchange: () => tellMemory({ do: keeps.checked ? 'on' : 'off' }) });

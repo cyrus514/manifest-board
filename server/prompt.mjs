@@ -353,7 +353,7 @@ function describe(item, board, names, sessionsById, max) {
     case 'shape': return `${label(item, names)} ${item.shape}${color} "${plain(item.text, max)}" ${box}`;
     case 'visual': return `${label(item, names)} HTML visual "${plain(item.title, max)}"${item.live ? ' live' : ''}${item.saved ? ` keeps ${outline(item)}` : ''} ${box}`;
     case 'video': return `${label(item, names)} video "${plain(item.title, max)}"${item.video.by ? ` by ${plain(item.video.by, 60)}` : ''}${item.video.state === 'ready' ? '' : ' that does not play here'} ${box}`;
-    case 'app': return `${label(item, names)} website running in a card "${plain(item.title, max)}" at ${plain(new URL(item.app.url).hostname, 100)}, whose page you cannot see ${box}`;
+    case 'app': if (item.app.mac) return `${label(item, names)} card with a window of their Mac app ${plain(item.app.mac, 80)}${item.app.url ? ` showing ${plain(new URL(item.app.url).hostname, 100)}` : ''} "${plain(item.title, max)}", which you cannot see ${box}`; return `${label(item, names)} website running in a card "${plain(item.title, max)}" at ${plain(new URL(item.app.url).hostname, 100)}, whose page you cannot see ${box}`;
     default: return `${label(item, names)} ${item.type}${color} "${plain(item.text ?? item.title, max)}" ${box}`;
   }
 }

@@ -53,7 +53,7 @@ export function createBoard({ root, client, renderers = {}, onOpen, onStatus, on
 
   ctx.visuals = createVisuals(ctx);
   ctx.videos = createVideos(ctx);
-  ctx.apps = createApps(ctx);
+  ctx.apps = createApps(ctx); ctx.show = (ids) => fit(ids);
   ctx.items = createItems(ctx);
   const { items } = ctx;
   ctx.camera = createCamera({

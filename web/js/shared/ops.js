@@ -145,8 +145,9 @@ const FIELD = {
       ...(Array.isArray(v.others) && v.others.length && { others: v.others.slice(0, 6).map((o) => ({ ...source(o), title: str(o.title, 'video title', LIMIT.title), ...about(o) })) }),
     };
   },
-  // A website that runs in a card. Only its address: https and out on the internet, never something on this Mac.
-  app: (v) => ({ url: webAddress(typeof v?.url === 'string' ? v.url : '') || fail('an app needs a plain https address') }),
+  // A website that runs in a card, only its address: https and out on the internet, never something on this Mac. Or, with `mac`, an app of this Mac by name,
+  // whose own window lies over the card. With both it is a window of that browser with the address in it.
+  app: (v) => { const url = v?.url === undefined && v?.mac ? null : webAddress(typeof v?.url === 'string' ? v.url : '') || fail('an app needs a plain https address'); return { ...(v.mac && { mac: /^[^/\\:\p{Cc}<>]{1,80}$/u.test(v.mac) && String(v.mac) === v.mac && v.mac[0] !== '.' ? v.mac : fail('that is not the name of an app') }), ...(url && { url }) }; },
   points: (v) => {
     if (!Array.isArray(v) || v.length < 1 || v.length > LIMIT.points) fail(`points must hold 1 to ${LIMIT.points} pairs`);
     return v.map((p) => [num(p[0], 'point', LIMIT.coord), num(p[1], 'point', LIMIT.coord)]);

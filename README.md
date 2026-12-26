@@ -64,8 +64,9 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | See who is live | who's live on Twitch; is ada live on Twitch |
 | Keep an eye on something | keep an eye on my orders on Amazon; tell me when a new video is out; make 3 live; stop checking 2 |
 | Get something out of any app or signed-in site | go to Usage in T3 Code and show every plan; list my last orders from Amazon in Helium; chart who writes most in my Discord |
-| Run an app or a website on the board | open Gmail; open bbc.com; open Spotify next to 3; google red pandas; go back in Gmail; close Gmail |
-| Start an app that is only on your Mac | open Xcode (it opens in its own window) |
+| Open a website | open Gmail (in your own browser, where you are signed in); open Gmail in Chrome; open Gmail on the board; google red pandas; open websites on the board |
+| Have an app of your Mac on the board | open Notes (its own window lies on a card and moves with it); open Notes in its own window; close Notes |
+| Go on with what was said | no, the other one; the same for May; what did you say about the second one?; show our conversation; new conversation |
 | Have it remember something | remember that my sister is called Ada; what do you remember; forget about my sister |
 | Watch a video on the board | get me a video about fixing a bike chain; play the newest video from (a channel); play the video I have open in my browser; paste a link |
 | Control it | pause; skip 30 seconds; louder; mute; next one |

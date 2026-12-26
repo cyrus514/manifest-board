@@ -59,3 +59,24 @@ test('where a page lies, and what is cut out of it', async () => {
   // The head is drawn by the styles, so both have to say the same.
   const css = readFileSync(new URL('../web/apps.css', import.meta.url), 'utf8'); assert.match(css, /--grow: max\(1, min\(1 \/ var\(--scale\), var\(--h, 680\) \* 0\.33 \/ 42\)\)/); assert.match(css, /inset: calc\(42px \* var\(--grow\)\) 0 0/);
 });
+
+/* ---- Windows of apps on this Mac ---- */
+const held = (said, more = {}) => { const s = parseAll(said, { board: emptyBoard(), sessions: [], selection: [], recent: [], macApps: ['Notes', 'Spotify', 'Google Chrome', 'Visual Studio Code'], sites: 'browser', holds: true, macIn: 'board', browser: { name: 'Google Chrome' }, viewport: { x: 0, y: 0, w: 1440, h: 900, scale: 1 }, ...more })[0]; return s.kind === 'ops' ? s.ops.filter((o) => o.op === 'add').map((o) => o.item.app) : s.kind === 'view' ? s.action : s.kind; };
+test('an app of the Mac opens in its window on the board, where the board can hold one', () => {
+  assert.deepEqual(held('open notes'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes on the board'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes and vs code'), [{ mac: 'Notes' }, { mac: 'Visual Studio Code' }]); assert.deepEqual(held('open the spotify app'), [{ mac: 'Spotify' }]);
+  for (const [said, more] of [['open notes on my mac'], ['open notes in its own window'], ['open notes', { macIn: 'own' }], ['open notes', { holds: false }]]) assert.equal(held(said, more), 'macApp', said); assert.equal(held('open spotify'), 'site'); assert.notDeepEqual(held('put notes on the board'), [{ mac: 'Notes' }]); assert.equal(held('open notes', { by: 'claude' }), 'problem', 'Claude starts no apps');
+});
+test('a website can open in a window of their own browser on the board', () => {
+  const gmail = [{ mac: 'Google Chrome', url: 'https://mail.google.com/' }]; assert.deepEqual(held('open gmail', { sites: 'window' }), gmail); assert.deepEqual(held('open gmail in a window on the board'), gmail); assert.deepEqual(held('open gmail on the board'), [{ url: 'https://mail.google.com/' }]);
+  assert.equal(held('open gmail', { sites: 'window', holds: false }), 'site'); assert.equal(held('open gmail', { sites: 'window', browser: null }), 'site'); assert.equal(held('open gmail in chrome', { sites: 'window' }), 'site');
+});
+test('a card names an app of the Mac, never a path', () => {
+  const card = (app) => { const b = emptyBoard(); applyOps(b, [{ op: 'add', item: { id: 'a', type: 'app', title: 'x', app, x: 0, y: 0, w: 960, h: 680 } }]); return b; };
+  for (const mac of ['../../bin/sh', '/bin/sh', '.hidden', 'a:b', '<b>', 7, 'x'.repeat(81)]) assert.throws(() => card({ mac }), /not the name of an app/, String(mac)); assert.throws(() => card({ mac: 'Safari', url: 'file:///etc' }), /plain https/); assert.throws(() => card({}), /plain https/); card({ mac: 'Notes' });
+});
+test('a window gets the largest part of its card that nothing covers', async () => {
+  globalThis.window ??= {}; const { freeOf } = await import('../web/js/board/apps.js');
+  const page = { x: 100, y: 100, w: 900, h: 600 }; const view = { x: 0, y: 0, w: 1440, h: 900 }; assert.deepEqual(freeOf(page, [], view), page); assert.deepEqual(freeOf(page, [{ x: 0, y: 640, w: 1440, h: 200 }], view), { x: 100, y: 100, w: 900, h: 540 });
+  assert.deepEqual(freeOf(page, [{ x: 800, y: 0, w: 400, h: 900 }, { x: 0, y: 0, w: 1440, h: 130 }, { w: 0, h: 0 }], view), { x: 100, y: 130, w: 700, h: 570 }); assert.deepEqual(freeOf({ ...page, x: -200 }, [], view), { x: 0, y: 100, w: 700, h: 600 });
+  assert.equal(freeOf({ ...page, x: -700 }, [], view), null); assert.equal(freeOf(page, [{ x: 0, y: 0, w: 1440, h: 900 }], view), null); assert.equal(freeOf(page, [{ x: 400, y: 0, w: 200, h: 900 }], view), null); assert.equal(freeOf({ x: 0, y: 0, w: 300, h: 200 }, [], view), null);
+});

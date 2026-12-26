@@ -50,7 +50,7 @@ const PANELS = {
   apps: () => renderApps(panel, { client, open: openPanel, run: (text) => command.run(text) }),
   talk: () => renderTalk(panel, { client, go: (ids) => board.fit(ids), fresh: async () => (await client.remember({ do: 'fresh' })).say }),
   skydive: () => renderSkydive(panel, { client, run: (text) => command.run(text) }),
-  settings: ({ at } = {}) => renderSettings(panel, { at, client, ask: popup.ask, open: openPanel, talks: Boolean(voice) }),
+  settings: ({ at } = {}) => renderSettings(panel, { at, client, ask: popup.ask, open: openPanel, talks: Boolean(voice), holds: board.apps.holds }),
 };
 function openPanel(name, args = {}) {
   closePanelContent?.();

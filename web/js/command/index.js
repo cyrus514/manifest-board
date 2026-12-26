@@ -105,7 +105,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -149,7 +149,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     },
     async macApp({ names }) {
       const open = []; for (const name of names) { try { open.push((await client.openMacApp(name, history.at(-1))).name); } catch (error) { return { say: sentence(error.message), tone: 'problem' }; } }
-      return { say: `Opened ${listed(open)} in ${open.length > 1 ? 'their own windows' : 'its own window'}. macOS lets no app show another one inside it, so only what is also a website can run on the board` };
+      return { say: `Opened ${listed(open)} in ${open.length > 1 ? 'their own windows' : 'its own window'}` };
     },
     close: () => closePanel(), panel: ({ name, args }) => openPanel(name, args),
     theme({ theme }) { const night = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'night' : matchMedia('(prefers-color-scheme: dark)').matches; setTheme(theme === 'toggle' ? (night ? 'day' : 'night') : theme); },
@@ -248,7 +248,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
           if (part.scene) scene = part.scene;
           if (part.fit) board.fit(); else if (part.reveal?.length) board.reveal(part.reveal);
           // What was just opened takes the keys and the pointer at once, as a window does.
-          const apps = part.ops.filter((o) => o.op === 'add' && o.item.type === 'app'); if (apps.length === 1 && board.apps.runs) { board.apps.use(apps[0].item.id); focus = false; }
+          const apps = part.ops.filter((o) => o.op === 'add' && o.item.type === 'app'); if (apps.length === 1 && board.apps.runs) { if (apps[0].item.app.mac) board.fit([apps[0].item.id]); board.apps.use(apps[0].item.id); focus = false; }
         } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
         if (!['say', 'instead'].includes(part.action)) last = { ...remember(part, words, was, client.board), changes: changes.slice(count), ...(LOOKS.includes(part.action) && { view }) };

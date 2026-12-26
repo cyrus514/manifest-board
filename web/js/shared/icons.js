@@ -45,6 +45,7 @@ const PATHS = {
   "pause": "<rect x='14' y='4' width='4' height='16' rx='1' /> <rect x='6' y='4' width='4' height='16' rx='1' />",
   "arrow-left": "<path d='m12 19-7-7 7-7' /> <path d='M19 12H5' />",
   "globe": "<circle cx='12' cy='12' r='10' /> <path d='M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20' /> <path d='M2 12h20' />",
+  "app-window": "<rect x='2' y='4' width='20' height='16' rx='2' /><path d='M10 4v4M2 8h20M6 4v4' />",
   "ellipsis": "<circle cx='12' cy='12' r='1' /> <circle cx='19' cy='12' r='1' /> <circle cx='5' cy='12' r='1' />",
 };
 

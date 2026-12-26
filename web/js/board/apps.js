@@ -1,5 +1,7 @@
 // Apps: a website that runs in a card. The page itself is a web view of the Mac app (app/Apps.swift) lying over the card, because most sites let nobody
 // put them into a page. This file tells it where every card lies, how large it is and what covers it. In an ordinary browser a card has only the way there.
+// A card can also hold a window of another app of this Mac (app/Windows.swift): the real one, moved so that it lies over the card. Such a window cannot be
+// cut, so it gets the largest part of the card that nothing covers, and goes behind the board while there is too little of it.
 import { icon } from '../shared/icons.js';
 import { hostOf } from '../shared/sites.js';
 import { make } from './items.js';
@@ -8,6 +10,7 @@ import { labelled } from './visuals.js';
 const HEAD = 42; // as in board.css
 const MOST = 8; // that run at the same time. The one not looked at for longest makes room
 const LEAST = { scale: 0.3, w: 200, h: 120 }; // smaller than this on the screen, a picture of the page does
+const HELD = { scale: 0.45, w: 320, h: 240, part: 0.45 }; // smaller than this no app's window is of use, nor when more of the card is covered
 const EVERY_MS = 120; const SHOT_MS = 6000; const STILL_MS = 180;
 const OVER = '.glass, .offline, .board-bar'; // what floats over the board
 const boards = new Set();
@@ -25,8 +28,20 @@ export function pageBox(box, cam, size) {
   return { x: size.left + cam.x + (box.x + 1) * z, y: size.top + cam.y + box.y * z + head, w: (box.w - 2) * z, h: box.h * z - head - z };
 }
 
+/** The largest part of a card's page that is in view and that nothing covers. Null when too little is left. */
+export function freeOf(page, covers, view) {
+  const cut = (a, b) => { const x = Math.max(a.x, b.x); const y = Math.max(a.y, b.y); return { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y }; };
+  let free = cut(page, view);
+  for (const c of covers) {
+    if (free.w <= 0 || free.h <= 0) return null; const over = cut(free, c); if (!(c.w > 0) || over.w <= 0 || over.h <= 0) continue; const right = free.x + free.w; const end = free.y + free.h;
+    free = [{ ...free, w: over.x - free.x }, { ...free, x: over.x + over.w, w: right - over.x - over.w }, { ...free, h: over.y - free.y }, { ...free, y: over.y + over.h, h: end - over.y - over.h }].sort((a, b) => Math.max(0, b.w) * Math.max(0, b.h) - Math.max(0, a.w) * Math.max(0, a.h))[0];
+  }
+  return free.w >= HELD.w && free.h >= HELD.h && free.w * free.h >= page.w * page.h * HELD.part ? { x: Math.round(free.x), y: Math.round(free.y), w: Math.round(free.w), h: Math.round(free.h) } : null;
+}
+
 export function createApps(ctx) {
   const views = new Map(); const { client } = ctx; const mac = window.webkit?.messageHandlers?.apps; const awake = new Map(); // id -> when it was last seen
+  const held = new Set(); // cards whose window was asked for since the page was loaded. Nothing is started or moved by itself
   let using = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0;
   const saved = (id) => ctx.items.saved(id); const send = (message) => { try { mac?.postMessage(message); } catch { /* the window is closing */ } };
   boards.add((on) => send({ do: 'quiet', on }));
@@ -46,15 +61,34 @@ export function createApps(ctx) {
     // One press on the page starts using it. A drag that ends there moved the card, and is none.
     let from = null; view.shield.addEventListener('pointerdown', (event) => { from = [event.clientX, event.clientY]; });
     view.shield.addEventListener('click', (event) => { const held = from && Math.hypot(event.clientX - from[0], event.clientY - from[1]) < 4; from = null; if (held && ctx.tool === 'select' && !event.shiftKey && !event.altKey) use(view.id); });
+    view.door = labelled('btn btn--primary', 'app-window', 'Bring it here'); view.doors.prepend(view.door); view.door.addEventListener('click', () => { const how = DOORS[view.state]; if (how?.send) { hold(view.id); send({ do: how.send, id: view.id }); } else use(view.id); }); view.globe = globe;
     views.set(view.id, view); if (mac && !beat) beat = setInterval(tick, EVERY_MS); lay();
   }
   const say = (el, text) => { if (el.textContent !== text) el.textContent = text; }; const show = (el, on) => { if (el.hidden === on) el.hidden = !on; };
+  /** What a card says about the window it holds, and what its button does. Without `send` the button asks for the window. */
+  const DOORS = {
+    away: { say: (name) => `${name} opens in its own window. The board can hold that window here`, door: 'Bring it here' }, opening: { say: (name) => `Opening ${name}` },
+    asks: { say: () => 'Your Mac asks once whether Manifest may move windows. Press Allow, then switch on Manifest Windows in the list', door: 'Allow', send: 'allow' },
+    there: { say: (name) => `${name} is behind the board. It comes back when this card is in view and large enough` }, gone: { say: (name) => `${name} was closed`, door: 'Open it again', send: 'reload' },
+    small: { say: (name) => `${name} does not get as small as this card. Zoom in, or make the card larger` }, full: { say: () => 'While the board fills the whole screen, no other window can lie on it', door: 'Leave full screen', send: 'window' },
+    failed: { say: (name, why) => why || `${name} did not open`, door: 'Try again', send: 'reload' },
+  };
+  function faceOfWindow(view, it) {
+    const app = it.app.mac; const name = `${it.n || ''} ${it.title || app}`.trim(); const how = DOORS[held.has(view.id) ? view.state || 'opening' : 'away']; if (!view.editing) say(view.words, it.title || app); say(view.by, it.app.url ? `${hostOf(it.app.url)}, in ${app}` : app === it.title ? 'On your Mac' : app);
+    for (const el of [view.back, view.again, view.out, view.retry, view.away]) show(el, false); show(view.use, Boolean(mac) && held.has(view.id) && view.state === 'there'); say(view.use.lastChild, 'Use'); view.use.setAttribute('aria-label', `Use ${name}`);
+    say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, true); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how.door);
+    view.el.classList.toggle('is-using', false); view.el.classList.toggle('is-window', true);
+  }
+  /** Asks for the window of a card. The rest goes by where the card lies. */
+  function hold(id) { if (held.has(id)) return; const view = views.get(id); if (!view) return; held.add(id); view.state = 'opening'; view.why = ''; face(view); lay(); }
   function paint(view, it) {
+    if (it.app.mac) { faceOfWindow(view, it); lay(); return; }
+    show(view.door, false);
     if (view.url !== it.app.url) { view.url = it.app.url; view.page = {}; view.failed = null; view.picture.hidden = true; view.picture.removeAttribute('src'); view.out.href = it.app.url; view.away.href = it.app.url; }
     face(view, it); lay();
   }
   function face(view, it = saved(view.id)) {
-    if (!it) return; const name = `${it.n || ''} ${it.title || 'App'}`.trim(); const host = hostOf(view.page.url || it.app.url); if (!view.editing) say(view.words, it.title || host); say(view.by, view.page.title && view.page.title !== it.title ? view.page.title : host); view.by.title = host;
+    if (!it) return; if (it.app.mac) { faceOfWindow(view, it); return; } const name = `${it.n || ''} ${it.title || 'App'}`.trim(); const host = hostOf(view.page.url || it.app.url); if (!view.editing) say(view.words, it.title || host); say(view.by, view.page.title && view.page.title !== it.title ? view.page.title : host); view.by.title = host;
     for (const el of [view.back, view.again, view.use]) show(el, Boolean(mac)); view.back.disabled = !view.page.back; view.back.setAttribute('aria-label', `Go back in ${name}`); view.again.setAttribute('aria-label', `Reload ${name}`); view.out.setAttribute('aria-label', `Open ${name} in your browser`);
     say(view.use.lastChild, using === view.id ? 'Done' : 'Use'); view.use.setAttribute('aria-label', `${using === view.id ? 'Stop using' : 'Use'} ${name}`);
     const words = !mac ? `${it.title || host} runs right here in the Manifest app on a Mac. In a browser it can only open in a tab of its own.` : view.failed || (view.asleep ? `${MOST} apps run at a time. Press to run this one` : view.picture.hidden ? `Opening ${it.title || host}` : '');
@@ -63,6 +97,7 @@ export function createApps(ctx) {
 
   /** The page takes clicks, scrolling and keys only while it is in use. Otherwise the board can be moved with the pointer over it, as over any card. */
   function use(id, on = true) {
+    if (saved(id)?.app.mac) { if (!mac || !on) return Boolean(mac); const fresh = !held.has(id); hold(id); if (!fresh) send({ do: 'use', id }); return true; }
     const was = views.get(using); if (was && (!on || using !== id)) { using = null; face(was); send({ do: 'shot', id: was.id }); }
     const view = views.get(id); if (!on || !view || !mac) { lay(); return Boolean(view); } if (using !== id) { using = id; awake.set(id, Date.now()); if (ctx.tool !== 'select') ctx.setTool('select'); face(view); } lay(); return true;
   }
@@ -75,29 +110,39 @@ export function createApps(ctx) {
     // While the board zooms the pages are pictures: a page takes a moment to draw itself in another size.
     if (scale !== cam.z) { if (scale) { still = now + STILL_MS; setTimeout(lay, STILL_MS + 10); } scale = cam.z; }
     const calm = now >= still && !document.querySelector('.popup-scrim:not([hidden])') && cam.z >= LEAST.scale; const inView = [];
+    const windows = [];
     for (const view of views.values()) {
-      const box = pageBox(view.box, cam, size); const on = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top && box.w >= LEAST.w && box.h >= LEAST.h;
+      const box = pageBox(view.box, cam, size); if (saved(view.id)?.app.mac) { view.lying = null; if (held.has(view.id)) windows.push({ view, box }); continue; }
+      const on = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top && box.w >= LEAST.w && box.h >= LEAST.h;
       if (on && !view.failed) inView.push({ view, box }); view.lying = on ? box : null;
     }
     for (const { view } of inView) if (awake.has(view.id) || awake.size < MOST) awake.set(view.id, now); else { const [oldest] = [...awake].filter(([id]) => id !== using && !inView.some((v) => v.view.id === id)).sort((a, b) => a[1] - b[1]); if (oldest) { awake.delete(oldest[0]); awake.set(view.id, now); } }
     while (awake.size > MOST) { const [oldest] = [...awake].filter(([id]) => id !== using).sort((a, b) => a[1] - b[1]); awake.delete(oldest[0]); }
-    const floating = calm && inView.length ? [...document.querySelectorAll(OVER)].map(roundBox) : [];
+    const floating = calm && (inView.length || windows.length) ? [...document.querySelectorAll(OVER)].map(roundBox) : [];
+    const covering = (view) => [...ctx.items.views.values()].filter((v) => v !== view && v.z > view.z && v.type !== 'arrow' && v.type !== 'ink').map((v) => ({ x: size.left + cam.x + v.box.x * cam.z, y: size.top + cam.y + v.box.y * cam.z, w: v.box.w * cam.z, h: v.box.h * cam.z, r: 8 }));
     const apps = [...awake.keys()].filter((id) => views.has(id)).map((id) => {
       const view = views.get(id); const box = view.lying; const visible = Boolean(calm && box && !view.failed); const base = { id, url: view.url, show: visible, use: visible && using === id }; if (!visible) return base;
-      const above = [...ctx.items.views.values()].filter((v) => v !== view && v.z > view.z && v.type !== 'arrow' && v.type !== 'ink').map((v) => ({ x: size.left + cam.x + v.box.x * cam.z, y: size.top + cam.y + v.box.y * cam.z, w: v.box.w * cam.z, h: v.box.h * cam.z, r: 8 }));
-      return { ...base, x: Math.round(box.x * 2) / 2, y: Math.round(box.y * 2) / 2, w: Math.round(box.w * 2) / 2, h: Math.round(box.h * 2) / 2, z: Number(cam.z.toFixed(3)), holes: holesIn(box, [...floating, ...above]) };
+      const above = covering(view); return { ...base, x: Math.round(box.x * 2) / 2, y: Math.round(box.y * 2) / 2, w: Math.round(box.w * 2) / 2, h: Math.round(box.h * 2) / 2, z: Number(cam.z.toFixed(3)), holes: holesIn(box, [...floating, ...above]) };
     });
-    for (const view of views.values()) { const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
+    for (const { view, box } of windows) {
+      const { mac: name, url } = saved(view.id).app; const free = calm && cam.z >= HELD.scale ? freeOf(box, [...floating, ...covering(view)], { x: size.left, y: size.top, w: size.w, h: size.h }) : null; const { profile } = client.settings.browsers?.use === name ? client.settings.browsers : {};
+      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: Boolean(free), ...free });
+    }
+    for (const view of views.values()) { if (saved(view.id)?.app.mac) continue; const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
     const text = JSON.stringify(apps); if (text !== sent) { sent = text; send({ do: 'lay', apps }); }
   }
   const radii = new WeakMap();
   function roundBox(el) { const b = el.getBoundingClientRect(); if (!b.width) return { w: 0, h: 0 }; if (!radii.has(el)) radii.set(el, parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0); return { x: b.left, y: b.top, w: b.width, h: b.height, r: radii.get(el) }; }
-  function tick() { put(); const now = Date.now(); if (now - shotAt < SHOT_MS || document.hidden) return; shotAt = now; for (const app of JSON.parse(sent)) if (app.show) send({ do: 'shot', id: app.id }); }
+  function tick() { put(); const now = Date.now(); if (now - shotAt < SHOT_MS || document.hidden) return; shotAt = now; for (const app of JSON.parse(sent || '[]')) if (app.show && !app.mac) send({ do: 'shot', id: app.id }); }
   client.on('reset', () => { sent = ''; lay(); }); if (mac) addEventListener('resize', lay);
 
   /** News from the Mac app: what page is open, a picture of it, or why there is none. */
   if (mac) window.manifestApps = (news) => {
     const view = views.get(news?.id); if (!view) return;
+    if (news.type === 'window') {
+      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); }
+      if (/^data:image\/png;base64,[\w+/=]+$/.test(news.icon || '')) { const img = make('img', 'app-icon'); img.src = news.icon; img.alt = ''; view.globe.replaceChildren(img); } face(view); return;
+    }
     if (news.type === 'page') { view.page = { title: String(news.title || '').slice(0, 200), url: String(news.url || ''), back: news.back === true }; view.failed = null; }
     else if (news.type === 'shot' && /^data:image\/jpeg;base64,[\w+/=]+$/.test(news.src)) { view.picture.src = news.src; view.picture.hidden = false; }
     else if (news.type === 'failed') { view.failed = String(news.why || 'This page did not open').slice(0, 200); view.picture.hidden = true; if (using === view.id) use(view.id, false); lay(); }
@@ -109,12 +154,18 @@ export function createApps(ctx) {
   /** A command about one app, done and put into words. */
   function work(what, id) {
     const view = views.get(id); const it = saved(id); if (!view || !it) return { say: 'That app is no longer on the board', tone: 'problem' }; const name = it.title || String(it.n);
+    if (it.app.mac) {
+      if (!mac) return { say: `${it.app.mac} can lie on the board only in the Manifest app on your Mac`, tone: 'problem' };
+      if (what === 'use') { ctx.show?.([id]); const fresh = !held.has(id); use(id); return { say: fresh ? `Bringing ${name} here` : `You can use ${name} now` }; }
+      if (what === 'reload') { hold(id); send({ do: 'reload', id }); return { say: `Looking for the window of ${name} again` }; }
+      return { say: what === 'back' ? `Press Back in ${name} itself` : `${name} is in its own window already` };
+    }
     if (what === 'out') { out(view, it); return { say: `Opened ${name} in your browser` }; }
     if (!mac) return { say: `${name} runs in the Manifest app on your Mac, not in a browser`, tone: 'problem' };
     if (what === 'use') { use(id); return { say: `You can use ${name} now. Press anywhere else on the board when you are done` }; }
     if (what === 'back' && !view.page.back) return { say: `There is no page before this one in ${name}` };
     view.failed = null; awake.set(id, Date.now()); face(view); lay(); send({ do: what, id }); return { say: what === 'back' ? `Went back in ${name}` : `Reloading ${name}` };
   }
-  function drop(view) { if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
-  return { build, paint, drop, use, lay, work, get using() { return using; }, runs: Boolean(mac) };
+  function drop(view) { if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); held.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
+  return { build, paint, drop, use, lay, work, get using() { return using; }, runs: Boolean(mac), holds: Boolean(mac) };
 }
