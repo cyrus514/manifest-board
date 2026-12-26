@@ -326,7 +326,10 @@ final class Neighbours {
                 return
             }
             cards[id]?.ready = true
-            if !isFull { say(id, Neighbours.isSmall(now, for: target) ? "small" : "there") }
+            if !isFull {
+                say(id, Neighbours.isSmall(now, for: target) ? "small" : "there")
+                tell(["type": "lies", "id": id, "w": now.width, "h": now.height])
+            }
             place(id) // it may have moved on meanwhile
             arrange()
         case "moved":

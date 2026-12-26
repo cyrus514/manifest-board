@@ -1,8 +1,9 @@
 // Apps: a website that runs in a card. The page itself is a web view of the Mac app (app/Apps.swift) lying over the card, because most sites let nobody
 // put them into a page. This file tells it where every card lies, how large it is and what covers it. In an ordinary browser a card has only the way there.
 // A card can also hold a window of another app of this Mac (app/Windows.swift): the real one, moved so that it lies over the card. Such a window cannot be
-// cut, so it gets the largest part of the card that nothing covers, and goes behind the board while there is too little of it. Then, and while the board
-// zooms, the card shows a picture of it, once the person allowed that. A window the person drags by itself takes its card along.
+// cut. Once the person allowed pictures of it, it always fills its card and never changes its size because something moves: while the card or the board moves,
+// or something covers a part of it, it waits behind the board and the card shows its picture, in the very same place and size. Without pictures it gets the
+// largest part of the card that nothing covers. A window the person drags by itself takes its card along.
 import { icon } from '../shared/icons.js';
 import { hostOf } from '../shared/sites.js';
 import { make } from './items.js';
@@ -12,9 +13,11 @@ const HEAD = 42; // as in board.css
 const MOST = 8; // that run at the same time. The one not looked at for longest makes room
 const LEAST = { scale: 0.3, w: 200, h: 120 }; // smaller than this on the screen, a picture of the page does
 const HELD = { scale: 0.45, w: 320, h: 240, part: 0.45 }; // smaller than this no app's window is of use, nor when more of the card is covered
-const EVERY_MS = 120; const SHOT_MS = 6000; const STILL_MS = 180;
+const EVERY_MS = 120; const SHOT_MS = 6000; const STILL_MS = 180; const REST_MS = 320; // with a picture in its place, a window has time to come back
+const UP_MS = 300; // from the word that a window lies on its card until it surely lies over the picture
+const TOUCH = 6; // so far something may reach over a window without covering it
+const ROUND = 26; // the corners of a window. Around them a picture of it is black
 const LOOK_MS = 1500; // a window that is only a picture now is looked at again this often
-const FRESH_MS = 4000; // a picture this young may stand in for the window while its card is moved
 const OVER = '.glass, .offline, .board-bar'; // what floats over the board
 const boards = new Set();
 /** While the board listens nothing else may be heard. */
@@ -26,8 +29,9 @@ export function holesIn(page, covers) {
     .map((c) => [c.x - page.x, c.y - page.y, c.w, c.h, Math.min(c.r || 0, c.w / 2, c.h / 2)].map((v) => Math.round(v * 2) / 2)).slice(0, 40);
 }
 /** The part of a card under its head, on the screen. The head grows when the board is far away, as `--grow` does in the styles. */
+const headOf = (box, z) => HEAD * Math.max(1, Math.min(1 / z, (box.h * 0.33) / HEAD)) * z;
 export function pageBox(box, cam, size) {
-  const { z } = cam; const head = HEAD * Math.max(1, Math.min(1 / z, (box.h * 0.33) / HEAD)) * z;
+  const { z } = cam; const head = headOf(box, z);
   return { x: size.left + cam.x + (box.x + 1) * z, y: size.top + cam.y + box.y * z + head, w: (box.w - 2) * z, h: box.h * z - head - z };
 }
 
@@ -42,6 +46,15 @@ export function freeOf(page, covers, view) {
   return free.w >= HELD.w && free.h >= HELD.h && free.w * free.h >= page.w * page.h * HELD.part ? { x: Math.round(free.x), y: Math.round(free.y), w: Math.round(free.w), h: Math.round(free.h) } : null;
 }
 
+/** The whole page of a card, or null when a part of it is out of view, covered, or too small for a window. */
+export function wholeOf(page, covers, view) {
+  if (page.w < HELD.w || page.h < HELD.h || page.x < view.x - TOUCH || page.y < view.y - TOUCH || page.x + page.w > view.x + view.w + TOUCH || page.y + page.h > view.y + view.h + TOUCH) return null;
+  if (covers.some((c) => c.w > 0 && c.h > 0 && Math.min(page.x + page.w, c.x + c.w) - Math.max(page.x, c.x) > TOUCH && Math.min(page.y + page.h, c.y + c.h) - Math.max(page.y, c.y) > TOUCH)) return null;
+  return { x: Math.round(page.x), y: Math.round(page.y), w: Math.round(page.w), h: Math.round(page.h) };
+}
+/** How wide the picture of a window is on its card, in the card's own measure: exactly as wide as the window, so that nobody sees which of the two is there. One that is larger than the card is made to fit. */
+export function pictureWidth(real, box) { const w = real.w / real.z; return Math.round(Math.min(w, w > box.w - 2 + TOUCH ? box.w - 2 : w) * 100) / 100; }
+
 /** Where a window goes while its card or the board moves: the same part of the card as before and the same size, so that the other app only has to move it. */
 export function carried(box, last, z) { return last && last.z === z ? { x: Math.round(box.x + last.dx), y: Math.round(box.y + last.dy), w: last.w, h: last.h } : null; }
 
@@ -49,9 +62,12 @@ export function createApps(ctx) {
   const views = new Map(); const { client } = ctx; const mac = window.webkit?.messageHandlers?.apps; const awake = new Map(); // id -> when it was last seen
   const held = new Set(); // cards whose window was asked for since the page was loaded. Nothing is started or moved by itself
   let pictures = null; // 'on', 'ask' or 'no': whether the Mac lets the board have pictures of these windows
-  let camAt = ''; let movedAt = 0; let using = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0;
+  let camAt = ''; let movedAt = 0; let using = null; let queued = false; let sent = '[]'; let scale = 0; let still = 0; let beat = 0; let shotAt = 0; let down = 0;
   const saved = (id) => ctx.items.saved(id); const send = (message) => { try { mac?.postMessage(message); } catch { /* the window is closing */ } };
   boards.add((on) => send({ do: 'quiet', on }));
+
+  const pictured = (view) => pictures === 'on' && view.shotAt > 0;
+  for (const [name, on] of [['pointerdown', true], ['pointermove', null], ['pointerup', false], ['pointercancel', false]]) if (mac) addEventListener(name, (event) => { const now = on ?? event.buttons > 0; if (now === Boolean(down)) return; down = now ? Date.now() : 0; if (!now) lay(); }, { capture: true, passive: true });
 
   /* ---- The card ---- */
   function build(view) {
@@ -93,11 +109,11 @@ export function createApps(ctx) {
   function hold(id) { if (held.has(id)) return; const view = views.get(id); if (!view) return; held.add(id); view.state = 'opening'; view.why = ''; face(view); lay(); }
   function paint(view, it) {
     if (it.app.mac) {
-      const what = `${it.app.mac} ${it.app.url || ''}`; if (view.what !== what) { if (view.what) { held.delete(view.id); view.state = ''; view.lies = null; } view.what = what; view.shotAt = 0; view.picture.removeAttribute('src'); } // "no, the app": another window belongs here now
+      const what = `${it.app.mac} ${it.app.url || ''}`; if (view.what !== what) { if (view.what) { held.delete(view.id); view.state = ''; view.lies = null; } view.what = what; view.shotAt = 0; view.real = null; view.at = ''; live(view, false); sizePicture(view); view.picture.removeAttribute('src'); } // "no, the app": another window belongs here now
       awake.delete(view.id); faceOfWindow(view, it); lay(); return;
     }
     view.what = '';
-    held.delete(view.id); view.el.classList.remove('is-window'); show(view.door, false);
+    held.delete(view.id); live(view, false); view.real = null; sizePicture(view); view.el.classList.remove('is-window'); show(view.door, false);
     if (view.url !== it.app.url) { view.url = it.app.url; view.page = {}; view.failed = null; view.picture.hidden = true; view.picture.removeAttribute('src'); view.out.href = it.app.url; view.away.href = it.app.url; }
     face(view, it); lay();
   }
@@ -111,11 +127,22 @@ export function createApps(ctx) {
 
   /** The page takes clicks, scrolling and keys only while it is in use. Otherwise the board can be moved with the pointer over it, as over any card. */
   function use(id, on = true) {
-    if (saved(id)?.app.mac) { if (!mac || !on) return Boolean(mac); const fresh = !held.has(id); hold(id); if (!fresh) send({ do: 'use', id }); return true; }
+    if (saved(id)?.app.mac) { if (!mac || !on) return Boolean(mac); const fresh = !held.has(id); hold(id); if (fresh) return true; const one = views.get(id);
+      // Not on its card yet: it would come up where it was before. A window that cannot come there is given to them where it is.
+      if (one && pictured(one) && !one.live) { one.wants = Date.now(); setTimeout(() => { if (one.wants && Date.now() - one.wants > 1400) { one.wants = 0; send({ do: 'use', id }); } }, 1500); lay(); } else send({ do: 'use', id }); return true; }
     const was = views.get(using); if (was && (!on || using !== id)) { using = null; face(was); send({ do: 'shot', id: was.id }); }
     const view = views.get(id); if (!on || !view || !mac) { lay(); return Boolean(view); } if (using !== id) { using = id; awake.set(id, Date.now()); if (ctx.tool !== 'select') ctx.setTool('select'); face(view); } lay(); return true;
   }
   document.addEventListener('pointerdown', (event) => { if (using && !views.get(using)?.el.contains(event.target)) use(using, false); }, true);
+
+  /** Whether the window itself lies over the picture now. Then the picture is not shown: at the edges, or when the person drags the window, there would be two. */
+  function live(view, on) { if (!on) clearTimeout(view.landing); if (Boolean(view.live) === on) return; view.live = on; view.el.classList.toggle('is-live', on); }
+  /** The window lies where it was told to, and is this large. */
+  function landed(view, { w, h }) {
+    if (!(w > 0) || !(h > 0)) return; if (view.lies) { view.real = { w, h, z: view.lies.z }; sizePicture(view); } if (pictures === null) send({ do: 'shot', id: view.id });
+    clearTimeout(view.landing); view.landing = setTimeout(() => { if (!view.shows || view.state !== 'there') return; live(view, true); if (view.wants) { view.wants = 0; send({ do: 'use', id: view.id }); } }, UP_MS);
+  }
+  function sizePicture(view) { const { style } = view.picture; if (!view.real) { style.width = ''; style.borderRadius = ''; return; } style.width = `${pictureWidth(view.real, view.box)}px`; style.borderRadius = `${Math.round(ROUND / view.real.z)}px`; }
 
   /* ---- Where the pages lie ---- */
   function lay() { if (!mac || queued) return; queued = true; queueMicrotask(() => { queued = false; put(); }); }
@@ -125,8 +152,8 @@ export function createApps(ctx) {
     if (scale !== cam.z) { if (scale) { still = now + STILL_MS; setTimeout(lay, STILL_MS + 10); } scale = cam.z; }
     const calm = now >= still && !document.querySelector('.popup-scrim:not([hidden])') && cam.z >= LEAST.scale; const inView = [];
     const windows = []; const cam_ = `${cam.x} ${cam.y}`; if (camAt !== cam_) { if (camAt) movedAt = now; camAt = cam_; }
-    for (const view of views.values()) if (held.has(view.id)) { const at = `${view.box.x} ${view.box.y}`; if (view.at !== at) { if (view.at) movedAt = now; view.at = at; } }
-    const moving = held.size > 0 && now - movedAt < STILL_MS; if (moving) { clearTimeout(settling); settling = setTimeout(lay, STILL_MS + 10); }
+    for (const view of views.values()) if (held.has(view.id)) { const at = `${view.box.x} ${view.box.y}${pictured(view) ? ` ${view.box.w} ${view.box.h}` : ''}`; if (view.at !== at) { if (view.at && !view.byHand) movedAt = now; view.at = at; view.byHand = false; } }
+    const rest = pictures === 'on' ? REST_MS : STILL_MS; const moving = held.size > 0 && (now - movedAt < rest || (pictures === 'on' && down > 0 && movedAt > down)); if (moving) { clearTimeout(settling); settling = setTimeout(lay, rest + 10); }
     for (const view of views.values()) {
       const box = pageBox(view.box, cam, size); if (saved(view.id)?.app.mac) { view.lying = null; if (held.has(view.id)) windows.push({ view, box }); continue; }
       const on = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top && box.w >= LEAST.w && box.h >= LEAST.h;
@@ -142,14 +169,15 @@ export function createApps(ctx) {
     });
     for (const { view, box } of windows) {
       const { mac: name, url } = saved(view.id).app; view.near = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top;
-      // While it moves nothing is measured. A young picture moves along with the card best of all, and the window comes back once it lies still.
-      if (moving && calm) {
+      // A picture moves along with its card better than any window can. The window comes back once all lies still.
+      if (pictured(view) && (moving || !calm)) { if (!view.asked) { view.asked = true; send({ do: 'shot', id: view.id }); } view.shows = false; live(view, false); apps.push({ id: view.id, mac: name, ...(url && { url }), show: false }); continue; }
+      if (moving && calm) { // nothing is measured then
+        live(view, false);
         if (!view.lies || view.lies.z !== cam.z || !view.near) { apps.push({ id: view.id, mac: name, ...(url && { url }), show: false }); continue; }
-        if (pictures === 'on' && !view.asked) { view.asked = true; send({ do: 'shot', id: view.id }); } const shown = !(pictures === 'on' && now - (view.shotAt || 0) < FRESH_MS);
-        apps.push({ id: view.id, mac: name, ...(url && { url }), show: shown, moving: true, ...carried(box, view.lies, cam.z) }); continue;
+        apps.push({ id: view.id, mac: name, ...(url && { url }), show: true, moving: true, ...carried(box, view.lies, cam.z) }); continue;
       }
-      view.asked = false; const free = calm && cam.z >= HELD.scale ? freeOf(box, [...floating, ...covering(view)], { x: size.left, y: size.top, w: size.w, h: size.h }) : null; const { profile } = client.settings.browsers?.use === name ? client.settings.browsers : {};
-      if (calm) view.lies = free && { dx: free.x - box.x, dy: free.y - box.y, w: free.w, h: free.h, z: cam.z };
+      view.asked = false; const free = calm && cam.z >= HELD.scale ? (pictures === 'on' ? wholeOf : freeOf)(box, [...floating, ...covering(view)], { x: size.left, y: size.top, w: size.w, h: size.h }) : null; const { profile } = client.settings.browsers?.use === name ? client.settings.browsers : {};
+      view.shows = Boolean(free); if (!free) live(view, false); if (calm) view.lies = free && { dx: free.x - box.x, dy: free.y - box.y, w: free.w, h: free.h, z: cam.z };
       apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: Boolean(free), ...free });
     }
     for (const view of views.values()) { if (saved(view.id)?.app.mac) continue; const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
@@ -166,7 +194,7 @@ export function createApps(ctx) {
   function follow(view, { x, y, w, h }) {
     const last = view.lies; const it = saved(view.id); if (!last || !it || ![x, y, w, h].every(Number.isFinite)) { sent = ''; lay(); return; } const { cam, size } = ctx.camera; const box = pageBox(view.box, cam, size);
     const patch = { x: Math.round(it.x + (x - box.x - last.dx) / cam.z), y: Math.round(it.y + (y - box.y - last.dy) / cam.z), ...((Math.abs(w - last.w) > 2 || Math.abs(h - last.h) > 2) && { w: Math.round(Math.max(LEAST.w, it.w + (w - last.w) / cam.z)), h: Math.round(Math.max(LEAST.h, it.h + (h - last.h) / cam.z)) }) };
-    view.lies = { ...last, w: Math.round(w), h: Math.round(h) }; sent = ''; if (!ctx.commit([{ op: 'update', id: view.id, patch }], `Moved ${it.title || it.n}`)) lay();
+    view.lies = { ...last, w: Math.round(w), h: Math.round(h) }; view.byHand = true; sent = ''; if (!ctx.commit([{ op: 'update', id: view.id, patch }], `Moved ${it.title || it.n}`)) lay();
   }
   client.on('reset', () => { sent = ''; lay(); }); if (mac) addEventListener('resize', lay);
 
@@ -174,13 +202,14 @@ export function createApps(ctx) {
   if (mac) window.manifestApps = (news) => {
     if (news?.type === 'pictures') { if (['on', 'ask', 'no'].includes(news.state) && news.state !== pictures) { pictures = news.state; for (const one of views.values()) if (held.has(one.id)) face(one); } return; }
     const view = views.get(news?.id); if (!view) return;
+    if (news.type === 'lies') { if (held.has(view.id)) landed(view, news); return; }
     if (news.type === 'moved') { if (held.has(view.id)) follow(view, news); return; }
     if (news.type === 'window') {
       if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); }
       if (/^data:image\/png;base64,[\w+/=]+$/.test(news.icon || '')) { const img = make('img', 'app-icon'); img.src = news.icon; img.alt = ''; view.globe.replaceChildren(img); } face(view); return;
     }
     if (news.type === 'page') { view.page = { title: String(news.title || '').slice(0, 200), url: String(news.url || ''), back: news.back === true }; view.failed = null; }
-    else if (news.type === 'shot' && /^data:image\/jpeg;base64,[\w+/=]+$/.test(news.src)) { view.picture.src = news.src; view.shotAt = Date.now(); if (!view.what) view.picture.hidden = false; }
+    else if (news.type === 'shot' && /^data:image\/jpeg;base64,[\w+/=]+$/.test(news.src)) { view.picture.src = news.src; view.shotAt = Date.now(); if (view.what) sizePicture(view); else view.picture.hidden = false; }
     else if (news.type === 'failed') { view.failed = String(news.why || 'This page did not open').slice(0, 200); view.picture.hidden = true; if (using === view.id) use(view.id, false); lay(); }
     face(view);
   };
@@ -208,6 +237,8 @@ export function createApps(ctx) {
     if (what === 'back' && !view.page.back) return { say: `There is no page before this one in ${name}` };
     view.failed = null; awake.set(id, Date.now()); face(view); lay(); send({ do: what, id }); return { say: what === 'back' ? `Went back in ${name}` : `Reloading ${name}` };
   }
-  function drop(view) { if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); held.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
-  return { build, paint, drop, use, lay, work, get using() { return using; }, runs: Boolean(mac), holds: Boolean(mac) };
+  function drop(view) { clearTimeout(view.landing); if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); held.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
+  /** How high the head of a card with another app's window is on the screen, and how much of it its own button takes at the right. */
+  const headRoom = (id) => { const view = views.get(id); return mac && view && saved(id)?.app.mac ? { h: headOf(view.box, ctx.camera.cam.z), right: 100 } : null; };
+  return { build, paint, drop, use, lay, work, headRoom, get using() { return using; }, runs: Boolean(mac), holds: Boolean(mac) };
 }

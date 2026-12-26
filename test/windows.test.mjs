@@ -75,7 +75,7 @@ MainActor.assumeIsolated {
     let near = Neighbours(board: view, tell: { told.append($0) }, open: { _, _ in opened += 1; return { sent.append($0) } }, forget: { done in sent.append(["do": "forget"]); done() })
     func entry(_ id: String, _ x: Double, _ show: Bool = true, url: String? = nil) -> Neighbours.Entry { return .init(id: id, name: "Notes", url: url, profile: url == nil ? nil : "Default", rect: CGRect(x: x, y: 50, width: 300, height: 200), show: show) }
     func does() -> [String] { defer { sent = [] }; return sent.map { "\\($0["do"]!) \\($0["id"] ?? "")" } }
-    func states() -> [String] { defer { told = [] }; return told.map { "\\($0["id"]!) \\($0["state"]!)\\($0["icon"] == nil ? "" : " icon")" } }
+    func states() -> [String] { defer { told = [] }; return told.filter { $0["state"] != nil }.map { "\\($0["id"]!) \\($0["state"]!)\\($0["icon"] == nil ? "" : " icon")" } }
     near.lay([entry("a", 10, false)]); out["hidden"] = [does(), states()]
     near.lay([entry("a", 10)]); near.lay([entry("a", 20)]); out["first"] = [does(), states()]
     near.hear(["id": "a", "state": "asks", "path": "/System/Applications/Calculator.app"]); near.hear(["id": "a", "state": "asks", "path": "/System/Applications/Calculator.app"]); out["asks"] = [does(), states()]

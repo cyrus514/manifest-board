@@ -111,7 +111,13 @@ test('a window goes along with its card in the size it has', async () => {
   globalThis.window ??= {}; const { carried } = await import('../web/js/board/apps.js'); const last = { dx: 0, dy: 40, w: 700, h: 500, z: 1 };
   assert.deepEqual(carried({ x: 130.4, y: 20 }, last, 1), { x: 130, y: 60, w: 700, h: 500 }); assert.equal(carried({ x: 130, y: 20 }, last, 0.9), null, 'in another size the app has to draw itself again'); assert.equal(carried({ x: 0, y: 0 }, null, 1), null);
 });
-test('a window gets the largest part of its card that nothing covers', async () => {
+test('with pictures a window fills its card or waits behind the board, and never changes its size on the way', async () => {
+  globalThis.window ??= {}; const { wholeOf, pictureWidth } = await import('../web/js/board/apps.js'); const page = { x: 100.4, y: 100, w: 900, h: 600 }; const view = { x: 0, y: 0, w: 1440, h: 900 }; const all = { x: 100, y: 100, w: 900, h: 600 };
+  assert.deepEqual(wholeOf(page, [], view), all); assert.deepEqual(wholeOf(page, [{ x: 0, y: 695, w: 1440, h: 200 }, { w: 0, h: 0 }], view), all, 'a hair is no cover');
+  assert.equal(wholeOf(page, [{ x: 0, y: 640, w: 1440, h: 200 }], view), null); assert.equal(wholeOf({ ...page, x: -20 }, [], view), null); assert.equal(wholeOf({ ...page, y: 320 }, [], view), null); assert.equal(wholeOf({ ...page, w: 300 }, [], view), null);
+  assert.equal(pictureWidth({ w: 480, h: 300, z: 0.5 }, { w: 962 }), 960, 'as wide as the window'); assert.equal(pictureWidth({ w: 700, h: 500, z: 1 }, { w: 962 }), 700, 'one that stayed small is not blown up'); assert.equal(pictureWidth({ w: 1200, h: 800, z: 1 }, { w: 962 }), 960);
+});
+test('without pictures a window gets the largest part of its card that nothing covers', async () => {
   globalThis.window ??= {}; const { freeOf } = await import('../web/js/board/apps.js');
   const page = { x: 100, y: 100, w: 900, h: 600 }; const view = { x: 0, y: 0, w: 1440, h: 900 }; assert.deepEqual(freeOf(page, [], view), page); assert.deepEqual(freeOf(page, [{ x: 0, y: 640, w: 1440, h: 200 }], view), { x: 100, y: 100, w: 900, h: 540 });
   assert.deepEqual(freeOf(page, [{ x: 800, y: 0, w: 400, h: 900 }, { x: 0, y: 0, w: 1440, h: 130 }, { w: 0, h: 0 }], view), { x: 100, y: 130, w: 700, h: 570 }); assert.deepEqual(freeOf({ ...page, x: -200 }, [], view), { x: 0, y: 100, w: 700, h: 600 });
