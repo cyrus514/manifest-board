@@ -112,6 +112,8 @@ func counted(_ apps: [NSRunningApplication]) -> [Int: CGRect] {
 /// Which of these windows was opened for a card: the only one that was not there before. A window that is taken here is closed later, so when two could be it, it is none.
 func opened(_ frames: [CGRect], before: Set<Int>, now: [Int: CGRect]) -> Int? {
     func same(_ a: CGRect, _ b: CGRect) -> Bool { return abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3 }
+    // One the app does not name, because it is on another desktop, counts too: then the one that is seen may be the person's. The low strips are menu bars of full screen.
+    guard now.filter({ !before.contains($0.key) && $0.value.height >= 100 }).count == 1 else { return nil }
     let new = frames.indices.filter { at in now.contains { !before.contains($0.key) && same($0.value, frames[at]) } && !now.contains { before.contains($0.key) && same($0.value, frames[at]) } }
     return new.count == 1 ? new[0] : nil
 }
@@ -191,7 +193,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             there(one)
             return
         }
-        if waited > (taken && address == nil ? 5 : 15) {
+        if waited > (unwanted || (taken && address == nil) ? 5 : 15) {
             if opening == turn { opening = 0 }
             if unwanted { return }
             tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen. Take it out of that, then try again" : taken && address == nil ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])

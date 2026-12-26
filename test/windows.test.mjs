@@ -40,10 +40,10 @@ hear(Data(#"{"do":"take","id":"a","name":"../x"}"#.utf8)); out["none"] = said()[
 out["refused"] = [("http://a.example", nil), ("file:///etc/hosts", nil), ("--load-extension=/tmp", nil), ("https://a.example", "../x"), ("https://a.example", "Default --x"), ("https://a.example", "Profile 1\\n")].map { (one: (String, String?)) -> String in take("a", "Calculator", one.0, one.1); return said()["why"] as? String ?? "" }
 func at(_ x: Double) -> CGRect { return CGRect(x: x, y: 10, width: 500, height: 400) }
 // Window 1 was there, 2 is the small one, 3 came at the same moment.
-out["new"] = [opened([at(0), at(50)], before: [1], now: [1: at(0), 2: at(50)]), opened([at(0)], before: [1], now: [1: at(0)]), opened([at(0), at(50), at(90)], before: [1], now: [1: at(0), 2: at(50), 3: at(90)]), opened([at(0)], before: [1], now: [1: at(0), 2: at(0)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(700)])].map { $0 ?? -1 }
+out["new"] = [opened([at(0), at(50)], before: [1], now: [1: at(0), 2: at(50)]), opened([at(0)], before: [1], now: [1: at(0)]), opened([at(0), at(50), at(90)], before: [1], now: [1: at(0), 2: at(50), 3: at(90)]), opened([at(0)], before: [1], now: [1: at(0), 2: at(0)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: CGRect(x: 0, y: 0, width: 1920, height: 38)])].map { $0 ?? -1 }
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 ` });
-  assert.deepEqual(got.new, [1, -1, -1, -1, -1], 'only a window that surely was opened for the card is taken, because it is closed again with it');
+  assert.deepEqual(got.new, [1, -1, -1, -1, -1, -1, 0], 'only a window that surely was opened for the card is taken, because it is closed again with it');
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
   assert.deepEqual(got.ours, [true, true, true, false]); assert.equal(got.none, 'failed');
   assert.deepEqual(got.refused, Array(6).fill('This address cannot be opened here'));
