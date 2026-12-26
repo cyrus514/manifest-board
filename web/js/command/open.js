@@ -34,7 +34,7 @@ const WORK = [
   [/^(?:open|show|put|launch) (?<what>.+?) in (?:my|the|a) (?:real |normal |own )?(?:web )?browser$/i, 'out'],
   [/^(?:use|let me use|type in|click in|work in) (?<what>.+)$/i, 'use'],
 ];
-/** What the board makes itself when they ask for one, and better than a window beside it. */
+/** What the board makes itself when they ask for one, and better than a window beside it. "Open calculator" is the app once the board can hold its window. */
 const MADE_HERE = /^(?:the |a |my )?(?:calculator|clock|stopwatch|timer|to-?do list)$/i;
 
 const isApp = (item) => item?.type === 'app';
@@ -52,14 +52,14 @@ const SHORT = { vscode: 'visualstudiocode', settingsapp: 'systemsettings', macse
 const onMac = (name, ctx) => { const plain = squeeze(name.replace(/^(?:the|my) /i, '')); const said = SHORT[plain] || plain; return said.length > 1 ? (ctx.macApps || []).find((a) => squeeze(a) === said || squeeze(a.replace(/^(?:Microsoft|Google|Adobe|Apple) | (?:\d{4}|X)$/g, '')) === said) || null : null; };
 
 /** One name: a web app, an address, or an app of this Mac. */
-function target(name, ctx, { sure, mac, asApp = false }) {
+function target(name, ctx, { sure, mac, asApp = false, opens = false }) {
   let what = name.trim(); const one = what.match(/^(?:another|an?(?: (?:new|second|other))?|new|some) (.+)$/i); if (one) { const site = siteCalled(one[1]); if (!site || site.weak) return null; [, what] = one; } if (!what) return null;
   if (mac) { const app = onMac(what, ctx); return app && { app }; }
   const address = addressIn(what); if (address) return ctx.by === 'claude' && !isBareAddress(address.url) ? null : address;
   // "The Spotify app" is the one on their Mac, when they have it.
   if (asApp && ctx.holds && ctx.by !== 'claude') { const app = onMac(what, ctx); if (app) return { app }; }
   const site = siteCalled(what); if (site && (!site.weak || sure || !isThere(what, ctx))) return site;
-  if (MADE_HERE.test(what) || ctx.by === 'claude') return null; const app = onMac(what, ctx); return app && (sure || !isThere(what, ctx)) ? { app } : null;
+  if ((MADE_HERE.test(what) && !(opens && ctx.holds && ctx.macIn !== 'own')) || ctx.by === 'claude') return null; const app = onMac(what, ctx); return app && (sure || !isThere(what, ctx)) ? { app } : null;
 }
 const parts = (text) => text.split(/\s*,\s*(?:and |then )?|\s+(?:and|plus|\+|&)\s+(?:also )?(?:open |launch )?/i).filter(Boolean);
 
@@ -91,8 +91,8 @@ function opening(free, ctx) {
     const m = text.match(form); if (!m) continue; const { verb, kind, near } = m.groups; let { what } = m.groups; what = what.replace(/^["'“]|["'”]$/g, '');
     // "Show my Gmail" asks for a drawing of what is in it. "Show Gmail on the board", and all that says open, wants the app itself.
     if (/^(?:show|give|have|get|add|put|place)/i.test(verb) && /^my /i.test(what) && !kind) continue; if (/^twitch$/i.test(what) && !kind && !mac && form === FORMS[0]) return null;
-    const sure = Boolean(kind) || mac; const asApp = /app/i.test(kind || ''); const away = Boolean(browser) || ((ctx.sites || 'board') === 'browser' && !board && target(what, ctx, { sure, mac, asApp })?.url); const here = !mac && !near && !away && appsOn(what, ctx); if (here && !/\b(?:another|new|second)\b/i.test(cmd)) return here.every((i) => i.app.mac) ? view('app', { do: 'use', ids: here.map((i) => i.id) }, '') : view('zoomTo', { ids: here.map((i) => i.id) }, `${listed(here.map((i) => i.title || i.n))} ${here.length > 1 ? 'are' : 'is'} on the board already`);
-    if (near && !/^(?:it|this|that)$/i.test(what) && isThere(what, ctx) && !sure) continue; const wanted = parts(what).map((name) => target(name, ctx, { sure, mac, asApp })); if (!wanted.length || wanted.length > 8 || wanted.some((t) => !t)) { const whole = target(what, ctx, { sure, mac, asApp }); if (!whole) continue; wanted.splice(0, wanted.length, whole); }
+    const sure = Boolean(kind) || mac; const asApp = /app/i.test(kind || ''); const opens = /^(?:open|launch)/i.test(verb); const away = Boolean(browser) || ((ctx.sites || 'board') === 'browser' && !board && target(what, ctx, { sure, mac, asApp, opens })?.url); const here = !mac && !near && !away && appsOn(what, ctx); if (here && !/\b(?:another|new|second)\b/i.test(cmd)) return here.every((i) => i.app.mac) ? view('app', { do: 'use', ids: here.map((i) => i.id) }, '') : view('zoomTo', { ids: here.map((i) => i.id) }, `${listed(here.map((i) => i.title || i.n))} ${here.length > 1 ? 'are' : 'is'} on the board already`);
+    if (near && !/^(?:it|this|that)$/i.test(what) && isThere(what, ctx) && !sure) continue; const wanted = parts(what).map((name) => target(name, ctx, { sure, mac, asApp, opens })); if (!wanted.length || wanted.length > 8 || wanted.some((t) => !t)) { const whole = target(what, ctx, { sure, mac, asApp, opens }); if (!whole) continue; wanted.splice(0, wanted.length, whole); }
     // "Bring up my calendar" may as well be a drawing of what is in it, which Claude can make.
     if (/^(?:bring|pull|load|run|start)/i.test(verb) && /^my /i.test(what) && wanted.some((t) => t.weak) && !sure) return null;
     const sites = wanted.filter((t) => t.url); const macs = wanted.filter((t) => t.app).map((t) => t.app); const hold = ctx.holds && !mac && (board || near || ctx.macIn !== 'own');
