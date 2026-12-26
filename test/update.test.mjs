@@ -56,7 +56,7 @@ let shared; let first; // the repository as every test finds it
 async function begin() {
   shared = realpathSync(mkdtempSync(join(tmpdir(), 'manifest update '))); const online = join(shared, 'online');
   const files = {
-    'app/Manifest.swift': '// app\n', 'app/Voice.swift': '// voice\n', 'app/Second.swift': '// second\n', 'app/Ear.c': '// ear\n', 'app/Reader.swift': '// reader\n', 'app/Reader.plist': '<plist/>\n', 'app/Manifest.icns': 'icon', 'server/main.mjs': '// board 1\n', 'web/index.html': '<p>board</p>\n', 'docs/a.txt': 'a\n', 'bin/a.mjs': '//\n',
+    'app/Manifest.swift': '// app\n', 'app/Voice.swift': '// voice\n', 'app/Second.swift': '// second\n', 'app/Ear.c': '// ear\n', 'app/Reader.swift': '// reader\n', 'app/Reader.plist': '<plist/>\n', 'app/Windows.swift': '// windows\n', 'app/Windows.plist': '<plist/>\n', 'app/Manifest.icns': 'icon', 'server/main.mjs': '// board 1\n', 'web/index.html': '<p>board</p>\n', 'docs/a.txt': 'a\n', 'bin/a.mjs': '//\n',
     'package.json': '{\n  "version": "1.0.0"\n}\n', 'test/fine.test.mjs': FINE, '.gitignore': 'data/\n', 'scripts/install.sh': text(join(REPO, 'scripts', 'install.sh')), 'scripts/make-app.sh': QUICK,
     // Instead of the real one, which goes to the internet.
     'scripts/get-node.sh': '#!/bin/bash\necho "Downloading, 50%"; if [ -e "$STAND/no-net" ]; then echo "This Mac could not reach nodejs.org."; exit 1; fi\nmkdir -p "$1/node/bin"; echo "Node.js is ready"\n',
@@ -126,7 +126,7 @@ describe('updating', { concurrency: 3 }, () => {
     const { code, out } = await m.install(await m.clone()); assert.equal(code, 0, out + m.seen('copied'));
     assert.deepEqual(lines(out), ['1 of 4  Building a trial copy', '2 of 4  Running the tests', '3 of 4  Saving a copy of your board', '4 of 4  Putting it in place', 'Done. Manifest is open.', 'In Manifest, press Apps and then Turn on, and switch on Manifest Reader. Press Talk and allow the microphone.']);
     const { commit, branch, from, changed, at, of } = m.made(); assert.deepEqual([commit, branch, from, changed], [one, 'main', slash(m.online), false]); assert.ok(at >= of && Date.now() - at < 60000);
-    assert.match(m.seen('swiftc'), /-target arm64-apple-macosx14\.0 .*main\.swift app\/Voice\.swift/); assert.match(m.seen('swiftc'), /-target arm64-apple-macosx14\.0 .*Manifest Reader app\/Reader\.swift/);
+    assert.match(m.seen('swiftc'), /-target arm64-apple-macosx14\.0 .*main\.swift app\/Voice\.swift/); assert.match(m.seen('swiftc'), /-target arm64-apple-macosx14\.0 .*Manifest Reader app\/Reader\.swift/); assert.match(m.seen('swiftc'), /-target arm64-apple-macosx14\.0 .*Manifest Windows app\/Windows\.swift/);
     assert.match(text(join(m.app, 'Contents', 'Info.plist')), /<key>LSMinimumSystemVersion<\/key><string>14\.0</); assert.ok(existsSync(join(m.root, 'scripts', 'get-node.sh')));
     // The newest five copies stay, with the one of just now. What has another name is not its business.
     const left = readdirSync(m.support); for (const name of [...others, ...names.slice(2)]) assert.ok(left.includes(name), name); for (const name of names.slice(0, 2)) assert.ok(!left.includes(name), name);
@@ -147,8 +147,8 @@ describe('updating', { concurrency: 3 }, () => {
     const made = async () => { await m.bash('cd "$1" && zsh scripts/make-app.sh "$2"', slash(mine), slash(out)); return JSON.parse(text(join(out, 'Manifest.app/Contents/Resources/board/made.json')) || 'null'); };
     await git(mine, 'remote', 'set-url', 'origin', 'https://ada:s%40cret@github.com/ada/board.git?token=1'); m.flag('no-14');
     let now = await made(); assert.equal(now.from, 'https://github.com/ada/board.git'); assert.equal(now.changed, true); assert.match(text(join(out, 'Manifest.app/Contents/Info.plist')), /<key>LSMinimumSystemVersion<\/key><string>27\.0</, 'an app for this Mac alone');
-    const branch = WINDOWS ? 'try/this' : 'try/"this"'; await git(mine, 'remote', 'set-url', 'origin', 'git@github.com:ada/board.git'); await git(mine, 'checkout', '--quiet', '-b', branch); m.flag('no-14', false); const before = m.seen('swiftc').split('Reader.swift').length;
-    now = await made(); assert.equal(now.from, 'git@github.com:ada/board.git'); assert.equal(now.branch, branch); assert.equal(m.seen('swiftc').split('Reader.swift').length, before, 'the reader stays the one that was allowed');
+    const branch = WINDOWS ? 'try/this' : 'try/"this"'; await git(mine, 'remote', 'set-url', 'origin', 'git@github.com:ada/board.git'); await git(mine, 'checkout', '--quiet', '-b', branch); m.flag('no-14', false); const built = (file) => m.seen('swiftc').split(file).length, before = [built('Reader.swift'), built('Windows.swift')];
+    now = await made(); assert.equal(now.from, 'git@github.com:ada/board.git'); assert.equal(now.branch, branch); assert.deepEqual([built('Reader.swift'), built('Windows.swift')], before, 'the reader and the one that moves windows stay the ones that were allowed');
   });
 
   /* ---- Noticing ---- */

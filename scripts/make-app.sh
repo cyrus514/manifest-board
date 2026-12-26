@@ -21,7 +21,7 @@ with_swiftc() {
 }
 # With more than one file, Swift runs loose lines only from a file called main.swift.
 cp app/Manifest.swift "$BUILD/main.swift"
-with_swiftc -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift app/Second.swift app/Apps.swift
+with_swiftc -o "$NEW/Contents/MacOS/Manifest" "$BUILD/main.swift" app/Voice.swift app/Second.swift app/Apps.swift app/Neighbours.swift
 cp app/Manifest.icns "$NEW/Contents/Resources/"
 cp -R server web docs bin package.json "$NEW/Contents/Resources/board/"
 mkdir "$NEW/Contents/Resources/board/scripts"; cp scripts/get-node.sh "$NEW/Contents/Resources/board/scripts/"
@@ -55,20 +55,22 @@ cat > "$NEW/Contents/Info.plist" <<PLIST
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
-# The small app that reads other apps' windows. macOS ties the person's permission to this exact file, so the one they
-# already have is kept as it is, and it is only built again when its own code changes.
-READER="$NEW/Contents/Helpers/Manifest Reader.app"; mkdir -p "$NEW/Contents/Helpers"
-MADE="$(cat app/Reader.swift app/Reader.plist | shasum -a 256 | cut -d' ' -f1)"; FRESH=1
-for OLD in "${HAVE:-$APP}/Contents/Helpers/Manifest Reader.app" "$APP/Contents/Helpers/Manifest Reader.app" "$HOME/Applications/Manifest.app/Contents/Helpers/Manifest Reader.app"; do
-  if [ "$(cat "$OLD/Contents/Resources/made-from" 2>/dev/null)" = "$MADE" ] && codesign --verify "$OLD" 2>/dev/null; then ditto "$OLD" "$READER"; FRESH=0; break; fi
-done
-if [ $FRESH = 1 ]; then
-  mkdir -p "$READER/Contents/MacOS" "$READER/Contents/Resources"
-  with_swiftc -o "$READER/Contents/MacOS/Manifest Reader" app/Reader.swift
-  cp app/Reader.plist "$READER/Contents/Info.plist"; cp app/Manifest.icns "$READER/Contents/Resources/"; echo "$MADE" > "$READER/Contents/Resources/made-from"
-  codesign --force --sign - "$READER"
-  echo "Manifest Reader is new. If you let it read your apps before, macOS asks once more."
-fi
+# The small apps that need a permission: one reads other apps' windows, one moves them. macOS ties the person's permission to this exact file, so the
+# one they already have is kept as it is, and it is only built again when its own code changes.
+mkdir -p "$NEW/Contents/Helpers"
+small_app() { # <name> <its code, without .swift or .plist>
+  local SMALL="$NEW/Contents/Helpers/$1.app" MADE OLD; MADE="$(cat "$2.swift" "$2.plist" | shasum -a 256 | cut -d' ' -f1)"; FRESH=1
+  for OLD in "${HAVE:-$APP}/Contents/Helpers/$1.app" "$APP/Contents/Helpers/$1.app" "$HOME/Applications/Manifest.app/Contents/Helpers/$1.app"; do
+    if [ "$(cat "$OLD/Contents/Resources/made-from" 2>/dev/null)" = "$MADE" ] && codesign --verify "$OLD" 2>/dev/null; then ditto "$OLD" "$SMALL"; FRESH=0; return 0; fi
+  done
+  mkdir -p "$SMALL/Contents/MacOS" "$SMALL/Contents/Resources"
+  with_swiftc -o "$SMALL/Contents/MacOS/$1" "$2.swift"
+  cp "$2.plist" "$SMALL/Contents/Info.plist"; cp app/Manifest.icns "$SMALL/Contents/Resources/"; echo "$MADE" > "$SMALL/Contents/Resources/made-from"
+  codesign --force --sign - "$SMALL"
+}
+small_app "Manifest Reader" app/Reader
+if [ $FRESH = 1 ]; then echo "Manifest Reader is new. If you let it read your apps before, macOS asks once more."; fi
+small_app "Manifest Windows" app/Windows; MOVER=$FRESH
 # The program for the second look at what was said. It is small: what it needs comes only when the person asks for it (server/ear.mjs).
 cc -O2 -Wall -target "$ARCH-apple-macosx$MADE_FOR" -o "$NEW/Contents/Helpers/Manifest Ear" app/Ear.c
 codesign --force --sign - "$NEW/Contents/Helpers/Manifest Ear"
@@ -83,5 +85,7 @@ if ! mv "$NEW" "$APP"; then
 fi
 # The permission to listen belongs to one exact build. An answer left from the build before would only get in the way, so macOS asks again.
 if [ "$WHERE" = "$HOME/Applications" ]; then for WHAT in Microphone SpeechRecognition; do tccutil reset $WHAT "$ID" >/dev/null 2>&1 || true; done; fi
+# The same for the app that moves windows, when it is a new one: an old answer looks switched on in System Settings and does nothing.
+if [ "$WHERE" = "$HOME/Applications" ] && [ $MOVER = 1 ]; then tccutil reset Accessibility local.manifest.windows >/dev/null 2>&1 || true; fi
 echo "Built $APP"
 pgrep -qf "$APP/Contents/MacOS/Manifest" && echo "Quit and reopen Manifest to use the new version." || true

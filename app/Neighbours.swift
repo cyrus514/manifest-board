@@ -1,0 +1,371 @@
+// Apps of this Mac on the board. macOS lets nobody put another app's window inside its own, so the real window lies over its card, and the board's
+// window directly beneath it. Where it lies comes from the page (web/js/board/apps.js). Moving it needs a permission, which belongs to a small app
+// of its own (app/Windows.swift); what is in front of what is decided here and needs none.
+import AppKit
+
+// MARK: The line to Manifest Windows
+
+/// A socket in a folder only this person can open. It is there for one helper, and gone from the disk as soon as that has come.
+final class Line: @unchecked Sendable {
+    private let out = DispatchQueue(label: "windows") // it waits until the helper is there
+    private var line: Int32 = -1
+
+    /// `hear` and `ended` are called on the main thread. `launch` starts the helper with the way to the socket.
+    init?(helper: URL, launch: (URL, String) -> Void, hear: @escaping ([String: Any]) -> Void, ended: @escaping () -> Void) {
+        var form = Array((NSTemporaryDirectory() + "manifest-line-XXXXXX").utf8CString)
+        guard mkdtemp(&form) != nil else { return nil }
+        let folder = String(cString: form), path = folder + "/line"
+        let door = socket(AF_UNIX, SOCK_STREAM, 0)
+        var at = sockaddr_un()
+        at.sun_family = sa_family_t(AF_UNIX)
+        let fits = path.utf8.count < MemoryLayout.size(ofValue: at.sun_path)
+        if fits { withUnsafeMutableBytes(of: &at.sun_path) { $0.copyBytes(from: path.utf8) } }
+        guard door >= 0, fits, withUnsafePointer(to: &at, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(door, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }) == 0, listen(door, 4) == 0 else {
+            if door >= 0 { Darwin.close(door) }
+            try? FileManager.default.removeItem(atPath: folder)
+            return nil
+        }
+        _ = fcntl(door, F_SETFD, FD_CLOEXEC)
+        out.suspend()
+        let program = helper.appendingPathComponent("Contents/MacOS/Manifest Windows").resolvingSymlinksInPath().path
+        Thread.detachNewThread {
+            let line = Line.meet(door, program)
+            Darwin.close(door)
+            try? FileManager.default.removeItem(atPath: folder)
+            self.line = line
+            self.out.resume()
+            guard line >= 0 else { DispatchQueue.main.async(execute: ended); return }
+            var rest = Data(), bytes = [UInt8](repeating: 0, count: 65536)
+            while true {
+                let n = read(line, &bytes, bytes.count)
+                if n <= 0 { break }
+                rest.append(contentsOf: bytes[0..<n])
+                while let stop = rest.firstIndex(of: 10) {
+                    let one = Data(rest[rest.startIndex..<stop])
+                    rest = Data(rest[rest.index(after: stop)...])
+                    if let news = try? JSONSerialization.jsonObject(with: one) as? [String: Any] { DispatchQueue.main.async { hear(news) } }
+                }
+            }
+            DispatchQueue.main.async(execute: ended)
+        }
+        launch(helper, path)
+    }
+    /// Waits for the helper, and for nobody else.
+    private static func meet(_ door: Int32, _ program: String) -> Int32 {
+        let end = Date().addingTimeInterval(20)
+        while Date() < end {
+            var ready = pollfd(fd: door, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, 1000) > 0 else { continue }
+            let line = accept(door, nil, nil)
+            guard line >= 0 else { continue }
+            var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size), user: uid_t = 0, group: gid_t = 0, path = [CChar](repeating: 0, count: 4096), quiet: Int32 = 1
+            if getpeereid(line, &user, &group) == 0, user == getuid(), getsockopt(line, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, proc_pidpath(pid, &path, UInt32(path.count)) > 0,
+               URL(fileURLWithPath: String(cString: path)).resolvingSymlinksInPath().path == program {
+                _ = fcntl(line, F_SETFD, FD_CLOEXEC)
+                setsockopt(line, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
+                return line
+            }
+            Darwin.close(line)
+        }
+        return -1
+    }
+    func send(_ message: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        data.append(10)
+        out.async {
+            data.withUnsafeBytes { bytes in
+                var sent = 0
+                while self.line >= 0, sent < bytes.count { let n = write(self.line, bytes.baseAddress! + sent, bytes.count - sent); if n <= 0 { return }; sent += n }
+            }
+        }
+    }
+}
+
+// MARK: The windows
+
+/// One window on the screen, as macOS lists them without any permission: whose, where, and which lies in front.
+struct Shown: Equatable { let number: Int; let pid: pid_t; let frame: CGRect }
+
+@MainActor
+final class Neighbours {
+    struct Card {
+        var name: String
+        var url: String?
+        var profile: String?
+        var rect: CGRect // in the page
+        var show: Bool
+        var state = ""
+        var pid: pid_t = 0
+        var number = 0 // of its window, as macOS counts them
+        var target: CGRect? // where it was sent last
+        var waits = false // for the answer to that
+        var held = false
+        var iconSent = false
+        var tries = 0 // to find it on the screen
+    }
+    private(set) var cards: [String: Card] = [:]
+    private weak var board: NSView?
+    private let tell: ([String: Any]) -> Void
+    private let open: (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?)
+    private var send: (([String: Any]) -> Void)?
+    private var raising = false
+    private var raised = false // since the board was last pressed
+    private var watching = false
+
+    /// `open` makes the line to the helper and gives back how to say something on it.
+    init(board: NSView, tell: @escaping ([String: Any]) -> Void, open: @escaping (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?) = Neighbours.helper) {
+        self.board = board
+        self.tell = tell
+        self.open = open
+    }
+    nonisolated static func helper(_ hear: @escaping ([String: Any]) -> Void, _ ended: @escaping () -> Void) -> (([String: Any]) -> Void)? {
+        let app = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Manifest Windows.app")
+        guard FileManager.default.fileExists(atPath: app.path) else { return nil }
+        let line = Line(helper: app, launch: { app, path in
+            // macOS starts it, not this app: then the permission is the helper's own.
+            let how = NSWorkspace.OpenConfiguration()
+            how.createsNewApplicationInstance = true
+            how.activates = false
+            how.addsToRecentItems = false
+            how.arguments = [path]
+            NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }
+        }, hear: hear, ended: ended)
+        return line.map { line in { line.send($0) } }
+    }
+
+    // MARK: What the page says
+
+    struct Entry { let id: String; let name: String; let url: String?; let profile: String?; let rect: CGRect; let show: Bool }
+    func lay(_ list: [Entry]) {
+        for id in cards.keys where !list.contains(where: { $0.id == id }) { cards[id] = nil; send?(["do": "back", "id": id]) }
+        for one in list {
+            if let old = cards[one.id], old.name != one.name { cards[one.id] = nil; send?(["do": "back", "id": one.id]) }
+            var card = cards[one.id] ?? Card(name: one.name, rect: one.rect, show: false)
+            let first = card.state.isEmpty && one.show
+            card.url = one.url
+            card.profile = one.profile
+            if one.show { card.rect = one.rect }
+            card.show = one.show
+            cards[one.id] = card
+            if first { take(one.id) } else { place(one.id) }
+        }
+        arrange()
+    }
+    func has(_ id: String) -> Bool { return cards[id] != nil }
+    /// The page is going away; the next one says again where everything is.
+    func hide() { for id in cards.keys { cards[id]?.show = false }; arrange() }
+
+    func act(_ what: String, _ id: String) {
+        guard let card = cards[id] else { return }
+        switch what {
+        case "allow": connect(); send?(["do": "ask"])
+        case "reload": take(id)
+        case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current) }
+        case "window": leaveFullScreen()
+        default: break
+        }
+    }
+
+    private func connect() {
+        watch()
+        guard send == nil else { return }
+        send = open({ [weak self] news in MainActor.assumeIsolated { self?.hear(news) } }, { [weak self] in MainActor.assumeIsolated { self?.ended() } })
+    }
+    private func ended() {
+        send = nil
+        for id in cards.keys { cards[id]?.held = false; cards[id]?.waits = false; say(id, "failed", "The part of Manifest that moves windows stopped. Reload starts it again") }
+        arrange()
+    }
+    private func take(_ id: String) {
+        guard let card = cards[id] else { return }
+        cards[id]?.held = false
+        cards[id]?.waits = false
+        cards[id]?.number = 0
+        say(id, "opening")
+        connect()
+        if let send {
+            var ask: [String: Any] = ["do": "take", "id": id, "name": card.name]
+            if let url = card.url { ask["url"] = url }
+            if let profile = card.profile { ask["profile"] = profile }
+            send(ask)
+        } else { say(id, "failed", "This Manifest came without the part that moves windows") }
+    }
+    private func say(_ id: String, _ state: String, _ why: String? = nil, icon: String? = nil) {
+        guard let card = cards[id], card.state != state || icon != nil else { return }
+        cards[id]?.state = state
+        var news: [String: Any] = ["type": "window", "id": id, "state": state]
+        if let why { news["why"] = why }
+        if let icon { news["icon"] = icon }
+        tell(news)
+    }
+
+    // MARK: What the helper says
+
+    func hear(_ news: [String: Any]) {
+        if news["allowed"] as? Bool == true { for id in cards.keys where cards[id]?.state == "asks" { take(id) }; return }
+        guard let id = news["id"] as? String, let state = news["state"] as? String, let card = cards[id] else { return }
+        var icon: String?
+        if !card.iconSent, let path = news["path"] as? String { cards[id]?.iconSent = true; icon = Neighbours.icon(path) }
+        func number(_ key: String) -> CGFloat { return CGFloat((news[key] as? NSNumber)?.doubleValue ?? 0) }
+        let now = CGRect(x: number("x"), y: number("y"), width: number("w"), height: number("h"))
+        switch state {
+        case "there":
+            cards[id]?.held = true
+            cards[id]?.pid = pid_t((news["pid"] as? NSNumber)?.int32Value ?? 0)
+            cards[id]?.target = nil
+            cards[id]?.tries = 0
+            let number = find(id, now)
+            cards[id]?.number = number
+            if let icon { say(id, card.state, icon: icon) }
+            if isFull { say(id, "full") }
+            place(id)
+        case "placed":
+            guard card.held, card.waits, let target = card.target else { return }
+            cards[id]?.waits = false
+            if card.number == 0 { let number = find(id, now); cards[id]?.number = number }
+            if cards[id]?.number == 0 {
+                // A window that just opened still grows for a moment, and one on another desktop is not on the screen at all.
+                cards[id]?.tries += 1
+                if card.tries < 10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.cards[id]?.target = nil; self.place(id) } } else { say(id, "gone", "Its window is on another desktop") }
+                return
+            }
+            if !isFull { say(id, Neighbours.isSmall(now, for: target) ? "small" : "there") }
+            place(id) // it may have moved on meanwhile
+            arrange()
+        default: // asks, gone or failed
+            cards[id]?.held = false
+            cards[id]?.waits = false
+            cards[id]?.number = 0
+            say(id, state, news["why"] as? String, icon: icon)
+            arrange()
+        }
+    }
+    /// Sends a window to where its card is now. While one answer is still to come nothing more is sent, so nothing piles up while the board moves.
+    private func place(_ id: String) {
+        guard let card = cards[id], card.held, card.show, !card.waits, let rect = onScreen(card.rect), rect != card.target else { return }
+        if isFull { say(id, "full"); return }
+        cards[id]?.target = rect
+        cards[id]?.waits = true
+        send?(["do": "place", "id": id, "x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height])
+    }
+
+    // MARK: Places
+
+    /// The app would not get as small as it was told to. A few points are its own rounding: a terminal counts in whole letters.
+    nonisolated static func isSmall(_ now: CGRect, for target: CGRect) -> Bool { return now.width > target.width + 4 || now.height > target.height + 4 }
+    /// AppKit counts up from the lower left corner of the first display, windows of other apps down from its upper left one. The other displays go along with that, also with numbers below zero.
+    nonisolated static func fromTop(_ rect: CGRect, first height: CGFloat) -> CGRect { return CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height) }
+    private func onScreen(_ rect: CGRect) -> CGRect? {
+        guard let board, let window = board.window, let first = NSScreen.screens.first else { return nil }
+        let here = board.isFlipped ? rect : CGRect(x: rect.minX, y: board.bounds.height - rect.maxY, width: rect.width, height: rect.height)
+        let at = Neighbours.fromTop(window.convertToScreen(board.convert(here, to: nil)), first: first.frame.height)
+        return CGRect(x: at.minX.rounded(), y: at.minY.rounded(), width: at.width.rounded(), height: at.height.rounded())
+    }
+    private static func icon(_ path: String) -> String? {
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        guard let bits = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bits)
+        icon.draw(in: NSRect(x: 0, y: 0, width: 128, height: 128))
+        NSGraphicsContext.restoreGraphicsState()
+        return bits.representation(using: .png, properties: [:]).map { "data:image/png;base64,\($0.base64EncodedString())" }
+    }
+
+    // MARK: What lies in front of what
+
+    nonisolated static func windows() -> [Shown] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { one in
+            guard one[kCGWindowLayer as String] as? Int == 0, let number = one[kCGWindowNumber as String] as? Int, let pid = one[kCGWindowOwnerPID as String] as? Int, let bounds = one[kCGWindowBounds as String] as? [String: Any], let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return nil }
+            return Shown(number: number, pid: pid_t(pid), frame: frame)
+        }
+    }
+    private func find(_ id: String, _ frame: CGRect) -> Int {
+        guard let pid = cards[id]?.pid else { return 0 }
+        let taken = cards.filter { $0.key != id }.map { $0.value.number }
+        return Neighbours.windows().first { $0.pid == pid && !taken.contains($0.number) && abs($0.frame.minX - frame.minX) < 3 && abs($0.frame.minY - frame.minY) < 3 && abs($0.frame.width - frame.width) < 3 && abs($0.frame.height - frame.height) < 3 }?.number ?? 0
+    }
+    enum Step: Equatable { case nothing, front, below(Int), raise }
+    /// What has to happen so that the shown windows lie over the board and the others behind it. `all` is from front to back.
+    nonisolated static func step(_ all: [Shown], board: Int, over: Set<Int>, under: Set<Int>) -> Step {
+        guard let own = all.firstIndex(where: { $0.number == board }) else { return .nothing }
+        let near = all.filter { $0.number == board || $0.frame.intersects(all[own].frame) }, at = near.firstIndex { $0.number == board }!
+        guard let lowest = near.lastIndex(where: { over.contains($0.number) }) else { return near[..<at].contains { under.contains($0.number) } ? .front : .nothing }
+        if at > lowest { return near[..<at].contains { under.contains($0.number) } ? .raise : .nothing }
+        // Something else lies between them: if the board simply went below, that would come up over it.
+        return near[at..<lowest].contains { $0.number != board && !over.contains($0.number) } ? .raise : .below(near[lowest].number)
+    }
+    private var isFull: Bool { return board?.window?.styleMask.contains(.fullScreen) ?? false }
+    private var over: [String] { return cards.filter { $0.value.show && $0.value.state == "there" && $0.value.number != 0 }.map { $0.key } }
+
+    /// Only while the board is the app in use: nothing here comes to the front while the person is somewhere else.
+    private func arrange() {
+        guard let window = board?.window, window.isVisible, NSApp.isActive, !isFull, !raising, cards.values.contains(where: { $0.number != 0 }) else { return }
+        let above = Set(over.compactMap { cards[$0]?.number }), under = Set(cards.values.map { $0.number }).subtracting(above).subtracting([0])
+        switch Neighbours.step(Neighbours.windows(), board: window.windowNumber, over: above, under: under) {
+        case .nothing: break
+        case .front: window.orderFront(nil)
+        case .below(let number): window.order(.below, relativeTo: number)
+        case .raise: if !raised { raised = true; raise(over) }
+        }
+    }
+    /// Each of these apps comes to the front once, and then the board: so they lie together, and whatever was between them is behind.
+    private func raise(_ ids: [String]) {
+        raising = true
+        Task { @MainActor in
+            // One at a time, and back to the board after each: only the app in use may hand that on to another.
+            for id in ids {
+                guard NSApp.isActive, let pid = cards[id]?.pid, let app = NSRunningApplication(processIdentifier: pid) else { continue }
+                send?(["do": "raise", "id": id])
+                NSApp.yieldActivation(to: app)
+                app.activate(from: .current)
+                await until { app.isActive }
+                // Asked politely, macOS leaves the other app in front. If the person went on to a third one meanwhile, that one stays.
+                guard app.isActive || NSApp.isActive else { break }
+                NSApp.activate(ignoringOtherApps: true)
+                await until { NSApp.isActive }
+            }
+            // Once is enough: whatever still lies between them stays there.
+            let all = Neighbours.windows(), above = Set(over.compactMap { cards[$0]?.number })
+            if let lowest = all.last(where: { above.contains($0.number) }), NSApp.isActive { board?.window?.order(.below, relativeTo: lowest.number) }
+            raising = false
+        }
+    }
+
+    private func until(_ done: () -> Bool) async {
+        for _ in 0..<25 where !done() { try? await Task.sleep(nanoseconds: 20_000_000) }
+        try? await Task.sleep(nanoseconds: 40_000_000) // the windows follow a moment after
+    }
+
+    // MARK: The board's own window
+
+    private func watch() {
+        guard !watching, let window = board?.window else { return }
+        watching = true
+        let center = NotificationCenter.default
+        func on(_ name: Notification.Name, _ object: AnyObject?, _ then: @escaping @MainActor () -> Void) { center.addObserver(forName: name, object: object, queue: .main) { _ in MainActor.assumeIsolated { then() } } }
+        // macOS puts the window in front when it is pressed, so it goes back below right after that.
+        on(NSApplication.didBecomeActiveNotification, nil) { [weak self] in self?.soon() }
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated { self?.soon() }
+            return event
+        }
+        for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification] { on(name, window) { [weak self] in self?.follow() } }
+        on(NSWindow.didEnterFullScreenNotification, window) { [weak self] in guard let self else { return }; for id in self.cards.keys where self.cards[id]?.held == true { self.say(id, "full") } }
+        on(NSWindow.didExitFullScreenNotification, window) { [weak self] in
+            guard let self else { return }
+            if self.fills, let screen = window.screen { window.setFrame(screen.visibleFrame, display: true) }
+            self.fills = false
+            for id in self.cards.keys { self.cards[id]?.target = nil }
+            self.follow()
+        }
+    }
+    private var fills = false
+    private func leaveFullScreen() {
+        guard isFull else { return }
+        fills = true
+        board?.window?.toggleFullScreen(nil)
+    }
+    private func soon() { if !raising { raised = false }; DispatchQueue.main.async { self.arrange() }; DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.arrange() } }
+    private func follow() { for id in cards.keys { place(id) }; arrange() }
+}
