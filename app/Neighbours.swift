@@ -110,6 +110,8 @@ final class Neighbours {
     private let tell: ([String: Any]) -> Void
     private let open: (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?)
     private var send: (([String: Any]) -> Void)?
+    private let forget: (@escaping @Sendable () -> Void) -> Void
+    private var forgetting = false
     private var raising = false
     private var raised = false // since the board was last pressed
     private var watching = false
@@ -119,10 +121,22 @@ final class Neighbours {
     private var pictures = ""
 
     /// `open` makes the line to the helper and gives back how to say something on it.
-    init(board: NSView, tell: @escaping ([String: Any]) -> Void, open: @escaping (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?) = Neighbours.helper) {
+    init(board: NSView, tell: @escaping ([String: Any]) -> Void, open: @escaping (@escaping ([String: Any]) -> Void, @escaping () -> Void) -> ((([String: Any]) -> Void)?) = Neighbours.helper,
+         forget: @escaping (@escaping @Sendable () -> Void) -> Void = Neighbours.forgetOld) {
         self.board = board
         self.tell = tell
         self.open = open
+        self.forget = forget
+    }
+    /// Takes away the permission of our own helper, never anybody else's, and says when that is done.
+    nonisolated static func forgetOld(_ done: @escaping @Sendable () -> Void) {
+        let tool = Process()
+        tool.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        tool.arguments = ["reset", "Accessibility", "local.manifest.windows"]
+        tool.standardOutput = FileHandle.nullDevice
+        tool.standardError = FileHandle.nullDevice
+        tool.terminationHandler = { _ in DispatchQueue.main.async(execute: done) }
+        do { try tool.run() } catch { done() }
     }
     nonisolated static func helper(_ hear: @escaping ([String: Any]) -> Void, _ ended: @escaping () -> Void) -> (([String: Any]) -> Void)? {
         let app = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Manifest Windows.app")
@@ -184,7 +198,13 @@ final class Neighbours {
     func act(_ what: String, _ id: String) {
         guard let card = cards[id] else { return }
         switch what {
-        case "allow": connect(); send?(["do": "ask"])
+        case "allow":
+            connect()
+            guard card.state == "asks" else { send?(["do": "ask"]); return }
+            if forgetting { return }
+            // A switch that belongs to the build before looks on in System Settings and does nothing. Without it macOS asks afresh.
+            forgetting = true
+            forget { [weak self] in MainActor.assumeIsolated { self?.forgetting = false; self?.send?(["do": "ask"]) } }
         case "reload": away = false; take(id)
         case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current) }
         case "window": leaveFullScreen()

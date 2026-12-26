@@ -131,7 +131,10 @@ describe('updating', { concurrency: 3 }, () => {
     // The newest five copies stay, with the one of just now. What has another name is not its business.
     const left = readdirSync(m.support); for (const name of [...others, ...names.slice(2)]) assert.ok(left.includes(name), name); for (const name of names.slice(0, 2)) assert.ok(!left.includes(name), name);
     const fresh = left.filter((name) => !names.includes(name) && !others.includes(name)); assert.equal(fresh.length, 1, String(fresh)); assert.equal(text(join(m.support, fresh[0], 'board.json')), '{"of":"Manifest"}');
-    assert.equal(await m.up(), 2); assert.equal(m.seen('copied'), ''); assert.match(m.seen('tccutil'), /reset Microphone local\.manifest\.board/); assert.deepEqual(readdirSync(m.at('tmp')), []); assert.deepEqual(readdirSync(m.tools), ['board.json']); assert.deepEqual(readdirSync(dirname(m.app)), ['Manifest.app']);
+    assert.equal(await m.up(), 2); assert.equal(m.seen('copied'), ''); assert.match(m.seen('tccutil'), /reset Microphone local\.manifest\.board/); assert.match(m.seen('tccutil'), /reset Accessibility local\.manifest\.windows/, 'the switch of an older helper looks on and does nothing');
+    // The next version has the same helper: what was allowed stays allowed.
+    rmSync(m.at('stand ins', 'tccutil')); rmSync(m.at('my folder'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); await m.commit('Only the board', { 'server/main.mjs': '// board, newer\n' }); const again = await m.install(await m.clone()); assert.equal(again.code, 0, again.out + m.seen('copied')); assert.match(m.seen('tccutil'), /reset Microphone/); assert.doesNotMatch(m.seen('tccutil'), /windows/);
+    assert.deepEqual(readdirSync(m.at('tmp')), []); assert.deepEqual(readdirSync(m.tools), ['board.json']); assert.deepEqual(readdirSync(dirname(m.app)), ['Manifest.app']);
   });
   long('by hand: a second one at the same time does not start, one that was cut off does not matter, and what goes wrong is copied', async (t) => {
     const m = await mac(t); const mine = await m.clone(); mkdirSync(m.tools, { recursive: true }); const lock = join(m.tools, 'installing');

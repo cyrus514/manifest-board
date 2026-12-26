@@ -72,7 +72,7 @@ MainActor.assumeIsolated {
     let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)); window.contentView = view
     var told: [[String: Any]] = [], sent: [[String: Any]] = [], opened = 0
-    let near = Neighbours(board: view, tell: { told.append($0) }, open: { _, _ in opened += 1; return { sent.append($0) } })
+    let near = Neighbours(board: view, tell: { told.append($0) }, open: { _, _ in opened += 1; return { sent.append($0) } }, forget: { done in sent.append(["do": "forget"]); done() })
     func entry(_ id: String, _ x: Double, _ show: Bool = true, url: String? = nil) -> Neighbours.Entry { return .init(id: id, name: "Notes", url: url, profile: url == nil ? nil : "Default", rect: CGRect(x: x, y: 50, width: 300, height: 200), show: show) }
     func does() -> [String] { defer { sent = [] }; return sent.map { "\\($0["do"]!) \\($0["id"] ?? "")" } }
     func states() -> [String] { defer { told = [] }; return told.map { "\\($0["id"]!) \\($0["state"]!)\\($0["icon"] == nil ? "" : " icon")" } }
@@ -111,7 +111,7 @@ MainActor.assumeIsolated {
   assert.deepEqual(got.flip, [[10, 680, 300, 200], [-1500, -300, 300, 200]]); assert.deepEqual(got.small, [false, true]);
   assert.deepEqual(got.steps, ['below(3)', 'below(3)', 'nothing', 'raise', 'below(2)', 'nothing', 'front', 'nothing', 'raise']);
   assert.deepEqual(got.hidden, [[], []]); assert.deepEqual(got.first, [['take a'], ['a opening']]); assert.deepEqual(got.asks, [[], ['a asks icon']], 'the icon comes once');
-  assert.deepEqual(got.allowed, [['ask ', 'take a'], ['a opening']]);
+  assert.deepEqual(got.allowed, [['forget ', 'ask ', 'take a'], ['a opening']], 'the switch of an older build goes first');
   assert.deepEqual(got.place, [120, 650], 'the page counts from its upper left corner');
   assert.deepEqual(got.waits, [[]], 'nothing is sent while an answer is still to come');
   assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself'); assert.deepEqual(got.reload, [['take a'], ['a opening']]);

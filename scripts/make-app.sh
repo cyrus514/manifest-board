@@ -71,6 +71,7 @@ small_app() { # <name> <its code, without .swift or .plist>
 small_app "Manifest Reader" app/Reader
 if [ $FRESH = 1 ]; then echo "Manifest Reader is new. If you let it read your apps before, macOS asks once more."; fi
 small_app "Manifest Windows" app/Windows; MOVER=$FRESH
+if [ $MOVER = 1 ]; then echo "Manifest Windows is new. To have apps on the board, macOS asks once more."; fi # scripts/install.sh looks for this line
 # The program for the second look at what was said. It is small: what it needs comes only when the person asks for it (server/ear.mjs).
 cc -O2 -Wall -target "$ARCH-apple-macosx$MADE_FOR" -o "$NEW/Contents/Helpers/Manifest Ear" app/Ear.c
 codesign --force --sign - "$NEW/Contents/Helpers/Manifest Ear"

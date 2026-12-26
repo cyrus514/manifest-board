@@ -115,7 +115,7 @@ get_node() {
 }
 
 main() {
-  local line given="" file failed="" n=0 all keep part name kept again=""
+  local line given="" file failed="" n=0 all keep part name kept again="" moves=""
   cd "$(dirname "$0")/.." || exit 1
   APP="$HOME/Applications/Manifest.app"; DATA="$HOME/Library/Application Support/Manifest"; TOOLS="$DATA tools"
   while [ $# -gt 1 ]; do case "$1" in --app) ASKED=1; APP="$2" ;; --tools) TOOLS="$2"; DATA="${TOOLS% tools}" ;; --port) TRYOUT="$2" ;; esac; shift 2; done
@@ -166,17 +166,20 @@ main() {
   mv "$TRY/app/Manifest.app" "$APP" >> "$LOG" 2>&1 || { rm -rf "$APP"; stop "It could not be put in place"; }
   # The permission to listen belongs to one exact build. An answer left from the build before would only get in the way, so macOS asks again.
   [ -n "$TRYOUT" ] || for name in Microphone SpeechRecognition; do tccutil reset $name "$ID" >/dev/null 2>&1; done
+  # The same for the app that moves windows, but only when it is another one than before: the old switch would look on and do nothing.
+  if grep -q "^Manifest Windows is new" "$LOG"; then moves=1; [ -n "$TRYOUT" ] || for name in Accessibility ScreenCapture; do tccutil reset $name local.manifest.windows >/dev/null 2>&1; done; fi
   if ! { open_app && is_up; }; then
     if [ -e "$OLD" ]; then echo "It was put in place, but could not be kept open." >> "$LOG"; CLOSED=1; stop "The new Manifest did not start"; fi
     FINISHED=1; echo; echo "Done. Open Manifest from your Applications folder."; exit 0
   fi
 
   FINISHED=1; ASIDE=""; CLOSED=""
-  if [ -e "$OLD" ] && grep -q "^Manifest Reader is new" "$LOG"; then again=1; fi; rm -rf "$OLD"
+  if [ -e "$OLD" ] && grep -q "^Manifest Reader is new" "$LOG"; then again=1; fi; [ -e "$OLD" ] || moves=""; rm -rf "$OLD"
   # Copies of the board that this made: the newest five stay. Their names sort by date, and nothing with another name is touched.
   n=0; kept="$(for file in "$DATA backup "*; do [ ! -d "$file" ] || [ -L "$file" ] || printf '%s\n' "${file#"$DATA backup "}"; done | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}([0-9]{2})?$' | sort -r)"
   for name in $kept; do n=$((n + 1)); [ $n -le 5 ] || rm -rf "$DATA backup $name"; done
-  if [ -n "$again" ]; then tell 'done' "Manifest is up to date. To read your apps again, press Apps and then Turn on"; else tell 'done' "Manifest is up to date"; fi
+  if [ -n "$again" ]; then tell 'done' "Manifest is up to date. To read your apps again, press Apps and then Turn on"
+  elif [ -n "$moves" ]; then tell 'done' "Manifest is up to date. For apps on the board, press Allow on a card and switch on Manifest Windows"; else tell 'done' "Manifest is up to date"; fi
   [ -n "$ASKED" ] || { echo; echo "Done. Manifest is open."; echo "In Manifest, press Apps and then Turn on, and switch on Manifest Reader. Press Talk and allow the microphone."; }
 }
 main "$@"; exit $?
