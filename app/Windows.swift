@@ -82,6 +82,7 @@ func isChromium(_ app: URL) -> Bool {
 func open(_ app: URL, _ address: String?, _ profile: String?) {
     let how = NSWorkspace.OpenConfiguration()
     how.activates = false
+    if address == nil, let profile, isChromium(app) { how.arguments = ["--profile-directory=\(profile)"] }
     guard let address, let url = URL(string: address) else { NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }; return }
     guard isChromium(app) else { NSWorkspace.shared.open([url], withApplicationAt: app, configuration: how) { _, _ in }; return }
     how.createsNewApplicationInstance = true // it hands the address to the one that runs, and ends
@@ -99,6 +100,23 @@ func windows(_ app: NSRunningApplication) -> [AXUIElement] {
     return list.filter { value($0, kAXSubroleAttribute).found as? String == kAXStandardWindowSubrole }
 }
 
+/// The windows of these apps as macOS itself counts them: on every desktop, and also while the app is too busy to answer.
+func counted(_ apps: [NSRunningApplication]) -> [Int: CGRect] {
+    let pids = Set(apps.map { Int($0.processIdentifier) }), list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.reduce(into: [:]) { all, one in
+        guard let pid = one[kCGWindowOwnerPID as String] as? Int, pids.contains(pid), one[kCGWindowLayer as String] as? Int == 0, let number = one[kCGWindowNumber as String] as? Int,
+              let bounds = one[kCGWindowBounds as String] as? [String: Any], let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return }
+        all[number] = frame
+    }
+}
+/// Which of these windows was opened for a card: the only one that was not there before. A window that is taken here is closed later, so when two could be it, it is none.
+func opened(_ frames: [CGRect], before: Set<Int>, now: [Int: CGRect]) -> Int? {
+    func same(_ a: CGRect, _ b: CGRect) -> Bool { return abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3 }
+    let new = frames.indices.filter { at in now.contains { !before.contains($0.key) && same($0.value, frames[at]) } && !now.contains { before.contains($0.key) && same($0.value, frames[at]) } }
+    return new.count == 1 ? new[0] : nil
+}
+var opening = 0 // the take whose small window is on its way. The next one waits, or two cards would get each other's
+
 /// One window for one card: with an address a new window that shows it, otherwise the main one that no other card has.
 func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) {
     turns += 1
@@ -113,11 +131,29 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     if let one = held[id], !one.app.isTerminated, frame(one.window) != nil, !isOn(one.window, kAXMinimizedAttribute) { there(one); return } // it still has it
     held[id] = nil
     func running() -> [NSRunningApplication] { return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { isUsual($0.bundleURL) && !$0.isTerminated } }
-    let made = address != nil && isChromium(url), before = address == nil ? [] : running().flatMap(windows), start = Date()
-    var opened = false
-    if address != nil { opened = true; open(url, address, profile) }
+    let made = address != nil && isChromium(url), before = address == nil || made ? [] : running().flatMap(windows)
+    var start = Date(), sent = false
+    if address != nil, !made { sent = true; open(url, address, profile) }
+    // A browser that just starts brings back the windows of last time. They are the person's: it starts without the address, and that comes once they are all there.
+    var known: Set<Int> = [], since = Date(), started = false
+    func again(_ seconds: Double) { DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { look() } }
+    func ready() -> Bool {
+        if opening != 0, opening != turn { start = Date(); since = start; return false }
+        opening = turn
+        let apps = running()
+        if apps.isEmpty, !started { started = true; open(url, nil, profile) }
+        let now = Set(counted(apps).keys)
+        if now != known { known = now; since = Date() }
+        let young = started || apps.contains { $0.launchDate.map { -$0.timeIntervalSinceNow < 15 } ?? false }
+        return !apps.isEmpty && (!young || (-since.timeIntervalSinceNow > 3 && (!now.isEmpty || -start.timeIntervalSinceNow > 10)))
+    }
     func look() {
-        guard wanted[id] == turn else { return }
+        guard wanted[id] == turn else { if opening == turn { opening = 0 }; return }
+        if made, !sent {
+            if ready() { sent = true; start = Date(); open(url, address, profile) } else if -start.timeIntervalSinceNow > 30 { opening = 0; tell(["id": id, "state": "failed", "path": path, "why": "\(name) did not start"]); return }
+            again(0.2)
+            return
+        }
         let waited = Date().timeIntervalSince(start)
         var full = false, taken = false
         for app in running() {
@@ -126,7 +162,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             taken = taken || free.count < list.count
             // A new window is waited for. Some browsers open an address in a window they have: then it is that one, in front. The others never lose the
             // window the person works in to a card.
-            list = made || (address != nil && waited < 6) ? free.filter { one in !before.contains { CFEqual($0, one) } } : free
+            if made { let seen = free.compactMap { one in frame(one).map { (one, $0) } }; list = opened(seen.map { $0.1 }, before: known, now: counted([app])).map { [seen[$0].0] } ?? [] } else { list = address != nil && waited < 6 ? free.filter { one in !before.contains { CFEqual($0, one) } } : free }
             let element = AXUIElementCreateApplication(app.processIdentifier)
             if isOn(element, kAXHiddenAttribute) { AXUIElementSetAttributeValue(element, kAXHiddenAttribute as CFString, kCFBooleanFalse) }
             guard let window = list.first(where: { !isOn($0, kAXMinimizedAttribute) }) ?? list.first else { continue }
@@ -135,15 +171,17 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             guard let was = frame(window) else { continue }
             let one = Held(window: window, app: app, was: was, made: made)
             held[id] = one
+            if opening == turn { opening = 0 }
             there(one)
             return
         }
         if waited > (taken && address == nil ? 5 : 15) {
+            if opening == turn { opening = 0 }
             tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen" : taken && address == nil ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
             return
         }
-        if !opened, !full { opened = true; open(url, nil, nil) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { look() }
+        if !sent, !full { sent = true; open(url, nil, nil) }
+        again(0.4)
     }
     look()
 }
