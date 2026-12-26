@@ -79,7 +79,7 @@ MainActor.assumeIsolated {
     near.lay([entry("a", 10, false)]); out["hidden"] = [does(), states()]
     near.lay([entry("a", 10)]); near.lay([entry("a", 20)]); out["first"] = [does(), states()]
     near.hear(["id": "a", "state": "asks", "path": "/System/Applications/Calculator.app"]); near.hear(["id": "a", "state": "asks", "path": "/System/Applications/Calculator.app"]); out["asks"] = [does(), states()]
-    near.act("allow", "a"); near.hear(["allowed": true]); out["allowed"] = [does(), states()]
+    near.act("allow", "a"); near.hear(["id": "a", "state": "asks"]); near.act("use", "zz"); near.hear(["allowed": true]); out["allowed"] = [does(), states()]
     near.hear(["id": "a", "state": "there", "pid": 0, "x": 0, "y": 0, "w": 500, "h": 400])
     let first = NSScreen.screens.first?.frame.height ?? 0
     out["place"] = [sent.last?["x"] ?? 0, Double(first) - ((sent.last?["y"] as? CGFloat).map { Double($0) } ?? 0)]; _ = does()
@@ -91,6 +91,10 @@ MainActor.assumeIsolated {
     near.lay([entry("b", 10, url: "https://a.example/")]); out["address"] = [sent.last?["url"] ?? "", sent.last?["profile"] ?? ""]; out["other"] = [does()]
     near.hear(["id": "a", "state": "there"]); near.act("use", "zz"); out["old"] = [does(), states()]
     out["opened"] = opened
+    // Allow again: they are switching it on just now, so nothing is taken away. And who allowed it in System Settings by themselves keeps it as well.
+    let more = Neighbours(board: view, tell: { told.append($0) }, open: { _, _ in { sent.append($0) } }, forget: { done in sent.append(["do": "forget"]); done() }); _ = does()
+    more.lay([entry("c", 10)]); more.hear(["id": "c", "state": "asks"]); _ = does(); more.act("allow", "c"); more.hear(["id": "c", "state": "there", "pid": 0, "x": 0, "y": 0, "w": 500, "h": 400]); more.hear(["id": "c", "state": "asks"]); out["kept"] = does()
+    more.act("allow", "c"); more.hear(["id": "c", "state": "asks"]); _ = does(); more.act("allow", "c"); more.hear(["id": "c", "state": "asks"]); out["twice"] = does(); told = []
     // Along with its card: every place is sent at once and none waits for an answer. Once it lies still the same place is sent again, and that one is answered.
     let web = "https://a.example/"
     near.hear(["id": "b", "state": "there", "pid": 0, "x": 0, "y": 0, "w": 500, "h": 400]); near.hear(["id": "b", "state": "placed", "x": 0, "y": 0, "w": 300, "h": 200]); sent = []; told = []
@@ -111,11 +115,12 @@ MainActor.assumeIsolated {
   assert.deepEqual(got.flip, [[10, 680, 300, 200], [-1500, -300, 300, 200]]); assert.deepEqual(got.small, [false, true]);
   assert.deepEqual(got.steps, ['below(3)', 'below(3)', 'nothing', 'raise', 'below(2)', 'nothing', 'front', 'nothing', 'raise']);
   assert.deepEqual(got.hidden, [[], []]); assert.deepEqual(got.first, [['take a'], ['a opening']]); assert.deepEqual(got.asks, [[], ['a asks icon']], 'the icon comes once');
-  assert.deepEqual(got.allowed, [['forget ', 'ask ', 'take a'], ['a opening']], 'the switch of an older build goes first');
+  assert.deepEqual(got.allowed, [['end ', 'take a', 'forget ', 'end ', 'ask ', 'take a'], ['a opening', 'a asks', 'a opening']], 'a fresh helper looks first, then the switch of an older build goes');
   assert.deepEqual(got.place, [120, 650], 'the page counts from its upper left corner');
   assert.deepEqual(got.waits, [[]], 'nothing is sent while an answer is still to come');
   assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself'); assert.deepEqual(got.reload, [['take a'], ['a opening']]);
-  assert.deepEqual(got.address, ['https://a.example/', 'Default']); assert.deepEqual(got.other, [['back a', 'take b']]); assert.deepEqual(got.old, [[], ['b opening']]); assert.equal(got.opened, 1);
+  assert.deepEqual(got.address, ['https://a.example/', 'Default']); assert.deepEqual(got.other, [['back a', 'take b']]); assert.deepEqual(got.old, [[], ['b opening']]); assert.equal(got.opened, 3);
+  assert.deepEqual(got.kept, ['end ', 'take c', 'place c'], 'what is allowed already is not taken away'); assert.deepEqual(got.twice, ['end ', 'take c', 'ask ']);
   assert.deepEqual(got.along, [5, 5]); assert.deepEqual(got.still, [1, 0]); assert.deepEqual(got.dragged, ['moved', 200, 100, 320, 0]); assert.deepEqual(got.outside, [0, 1]);
   assert.equal(got.behind, 0, 'a window behind the board takes no card along'); assert.deepEqual(got.here, [true, false, true, false]);
   assert.deepEqual(got.pictures, ['shot data:image/jpeg;base64,AAAA', 'pictures on', 'shot data:image/jpeg;base64,AAAA']);

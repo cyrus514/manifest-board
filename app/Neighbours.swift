@@ -69,6 +69,8 @@ final class Line: @unchecked Sendable {
         }
         return -1
     }
+    /// The helper ends when nobody is on the line any more.
+    func end() { out.async { if self.line >= 0 { shutdown(self.line, SHUT_RDWR) } } }
     func send(_ message: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
         data.append(10)
@@ -112,6 +114,9 @@ final class Neighbours {
     private var send: (([String: Any]) -> Void)?
     private let forget: (@escaping @Sendable () -> Void) -> Void
     private var forgetting = false
+    private var forgotten = false
+    private var allowing: String? // the card where they pressed Allow, until a helper that just started has looked
+    private var line = 0 // which helper is the one of now
     private var raising = false
     private var raised = false // since the board was last pressed
     private var watching = false
@@ -150,7 +155,7 @@ final class Neighbours {
             how.arguments = [path]
             NSWorkspace.shared.openApplication(at: app, configuration: how) { _, _ in }
         }, hear: hear, ended: ended)
-        return line.map { line in { line.send($0) } }
+        return line.map { line in { if $0["do"] as? String == "end" { line.end() } else { line.send($0) } } }
     }
 
     // MARK: What the page says
@@ -199,12 +204,11 @@ final class Neighbours {
         guard let card = cards[id] else { return }
         switch what {
         case "allow":
-            connect()
-            guard card.state == "asks" else { send?(["do": "ask"]); return }
-            if forgetting { return }
-            // A switch that belongs to the build before looks on in System Settings and does nothing. Without it macOS asks afresh.
-            forgetting = true
-            forget { [weak self] in MainActor.assumeIsolated { self?.forgetting = false; self?.send?(["do": "ask"]) } }
+            guard card.state == "asks", !forgetting else { return }
+            // Perhaps it is allowed by now: macOS tells that for sure only to a program that just started. Nothing may be taken away then.
+            allowing = id
+            if !cards.values.contains(where: { $0.held }) { restart() }
+            take(id)
         case "reload": away = false; take(id)
         case "use": if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { send?(["do": "raise", "id": id]); NSApp.yieldActivation(to: app); app.activate(from: .current) }
         case "window": leaveFullScreen()
@@ -214,14 +218,37 @@ final class Neighbours {
         }
     }
 
+    /// It is not allowed, also not for a helper that just started. A switch that belongs to the build before looks on in System Settings and does nothing;
+    /// without it macOS asks afresh. Once is enough: from then on it is the switch of this build, which the person may be about to turn on.
+    private func ask() {
+        if forgotten { send?(["do": "ask"]); return }
+        forgetting = true
+        forget { [weak self] in MainActor.assumeIsolated {
+            guard let self else { return }
+            self.forgetting = false
+            self.forgotten = true
+            self.restart()
+            self.connect()
+            self.send?(["do": "ask"])
+            for id in self.cards.keys where self.cards[id]?.state == "opening" { self.take(id) } // asked of the one that is gone
+        } }
+    }
+    private func restart() {
+        send?(["do": "end"])
+        send = nil
+        line += 1
+    }
     private func connect() {
         watch()
         guard send == nil else { return }
         started = Date()
-        send = open({ [weak self] news in MainActor.assumeIsolated { self?.hear(news) } }, { [weak self] in MainActor.assumeIsolated { self?.ended() } })
+        line += 1
+        let mine = line
+        send = open({ [weak self] news in MainActor.assumeIsolated { if self?.line == mine { self?.hear(news) } } }, { [weak self] in MainActor.assumeIsolated { if self?.line == mine { self?.ended() } } })
     }
     private func ended() {
         send = nil
+        allowing = nil
         pictures = ""
         // macOS ends it when the person allows pictures. It starts again by itself then, but not over and over.
         let again = -started.timeIntervalSinceNow > 10 && -restarted.timeIntervalSinceNow > 60
@@ -268,6 +295,8 @@ final class Neighbours {
             return
         }
         guard let id = news["id"] as? String, let state = news["state"] as? String, let card = cards[id] else { return }
+        let pressed = allowing == id
+        if pressed { allowing = nil } // this is the answer to it, whatever it is
         var icon: String?
         if !card.iconSent, let path = news["path"] as? String { cards[id]?.iconSent = true; icon = Neighbours.icon(path) }
         func number(_ key: String) -> CGFloat { return CGFloat((news[key] as? NSNumber)?.doubleValue ?? 0) }
@@ -312,6 +341,7 @@ final class Neighbours {
             cards[id]?.waits = false
             cards[id]?.number = 0
             say(id, state, news["why"] as? String, icon: icon)
+            if state == "asks", pressed { ask() }
             arrange()
         }
     }
