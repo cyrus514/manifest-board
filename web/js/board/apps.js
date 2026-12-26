@@ -140,8 +140,11 @@ export function createApps(ctx) {
   /** The window lies where it was told to, and is this large. */
   function landed(view, { w, h }) {
     if (!(w > 0) || !(h > 0)) return; if (view.lies) { view.real = { w, h, z: view.lies.z }; sizePicture(view); } if (pictures === null) send({ do: 'shot', id: view.id });
-    clearTimeout(view.landing); view.landing = setTimeout(() => { if (!view.shows || view.state !== 'there') return; live(view, true); if (view.wants) { view.wants = 0; send({ do: 'use', id: view.id }); } }, UP_MS);
+    land(view, UP_MS);
   }
+  function land(view, ms) { clearTimeout(view.landing); view.landing = setTimeout(() => { if (!view.shows || view.state !== 'there') return; live(view, true); if (view.wants) { view.wants = 0; send({ do: 'use', id: view.id }); } }, ms); }
+  // Whoever comes back to the board by pressing it has it in front for a moment, until the windows lie over it again.
+  if (mac) addEventListener('focus', () => { for (const view of views.values()) if (view.live) { live(view, false); land(view, 2 * UP_MS); } });
   function sizePicture(view) { const { style } = view.picture; if (!view.real) { style.width = ''; style.borderRadius = ''; return; } style.width = `${pictureWidth(view.real, view.box)}px`; style.borderRadius = `${Math.round(ROUND / view.real.z)}px`; }
 
   /* ---- Where the pages lie ---- */

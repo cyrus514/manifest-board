@@ -67,9 +67,9 @@ export function createOverlay(ctx) {
   function placeTools() {
     if (bar.dataset.pinned !== undefined) { bar.style.transform = `translate(${Math.max(8, Math.round((camera.size.w - barSize.w) / 2))}px, ${camera.pad.top - 4}px)`; bar.style.visibility = calm ? '' : 'hidden'; return; }
     // Another app's window fills its card, and nothing of the board can lie over it. There the toolbar goes into the head of the card.
-    const room = box && ctx.selection.size === 1 && ctx.apps?.headRoom([...ctx.selection][0]); const s = room && boxToScreen(camera.cam, box); const fits = Boolean(room && s.w >= 600 && s.y > camera.pad.top - 20 && s.x + s.w < camera.size.w && s.x + s.w > 500);
+    const room = box && ctx.selection.size === 1 && ctx.apps?.headRoom([...ctx.selection][0]); const s = room && boxToScreen(camera.cam, box); const wide = Boolean(room && s.w >= 600); const fits = wide && s.y > camera.pad.top - 20 && s.x + s.w < camera.size.w && s.x + s.w > 500;
     if (('head' in bar.dataset) !== fits) { if (fits) bar.dataset.head = ''; else delete bar.dataset.head; barSize = { w: bar.offsetWidth, h: bar.offsetHeight }; }
-    const at = box && calm && !camera.flying ? fits ? { x: Math.round(s.x + s.w - room.right - barSize.w), y: Math.round(s.y + (room.h - barSize.h) / 2) } : placeBar(boxToScreen(camera.cam, box), barSize, { w: camera.size.w, h: camera.size.h, top: camera.pad.top - 6, left: camera.pad.left - 6, right: camera.pad.right - 16, bottom: camera.pad.bottom - 14 }, joint ? { above: CLEARANCE, beside: CLEARANCE } : undefined) : null;
+    const at = box && calm && !camera.flying && (fits || !wide) ? fits ? { x: Math.round(s.x + s.w - room.right - barSize.w), y: Math.round(s.y + (room.h - barSize.h) / 2) } : placeBar(boxToScreen(camera.cam, box), barSize, { w: camera.size.w, h: camera.size.h, top: camera.pad.top - 6, left: camera.pad.left - 6, right: camera.pad.right - 16, bottom: camera.pad.bottom - 14 }, joint ? { above: CLEARANCE, beside: CLEARANCE } : undefined) : null;
     bar.style.visibility = at ? '' : 'hidden';
     if (at) bar.style.transform = `translate(${at.x}px, ${at.y}px)`;
   }
