@@ -243,8 +243,11 @@ test('Claude is told which apps are open, and that asking is fine while it is of
 });
 
 /* ---- The small app itself ---- */
-test('the small app moves no mouse, presses no keys and runs nothing', () => {
-  const code = readFileSync(new URL('../app/Reader.swift', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+test('to look something up the small app moves no mouse, presses no keys and runs nothing', () => {
+  // What does things in an app is one part of the file, and only "act" gets there: test/hands-mac.test.mjs.
+  const whole = readFileSync(new URL('../app/Reader.swift', import.meta.url), 'utf8'), from = whole.indexOf('// MARK: Acting'), to = whole.indexOf('// MARK: Starting'); assert.ok(from > 0 && to > from);
+  const code = (whole.slice(0, from) + whole.slice(to)).replace(/^\s*\/\/.*$/gm, '');
+  assert.equal(code.match(/\bwork\(/g).length, 1); assert.match(code, /if hands \{ work\(/); assert.ok(!/\bHands\b/.test(code)); assert.equal(code.match(/\bhands = /g).length, 2); assert.match(code, /hands = command == "act"/);
   assert.ok(!/CGEvent|AXUIElementPostKeyboardEvent|NSAppleScript|NSPasteboard|URLSession|Process\(/.test(code)); assert.match(code, /"AXSecureTextField"/);
   // The only ways to act are in press, type and reveal, and only on things that mayPress or mayType let through.
   assert.equal(code.match(/AXUIElementPerformAction\(/g).length, 3); assert.match(code, /if types \|\| shows \|\| mayPress\(role, subrole, name, link, page\) \{[^}]*things\.append/); assert.match(code, /!thing\.types && press\(thing\)/); assert.match(code, /guard thing\.types else \{ return false \}/);
