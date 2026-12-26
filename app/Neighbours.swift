@@ -218,6 +218,7 @@ final class Neighbours {
             cards[id]?.number = number
             if let icon { say(id, card.state, icon: icon) }
             if isFull { say(id, "full") }
+            if card.url != nil { home(from: cards[id]?.pid ?? 0) }
             place(id)
         case "placed":
             guard card.held, card.waits, let target = card.target else { return }
@@ -226,7 +227,7 @@ final class Neighbours {
             if cards[id]?.number == 0 {
                 // A window that just opened still grows for a moment, and one on another desktop is not on the screen at all.
                 cards[id]?.tries += 1
-                if card.tries < 10 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.cards[id]?.target = nil; self.place(id) } } else { say(id, "gone", "Its window is on another desktop") }
+                if card.tries < 20 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.cards[id]?.target = nil; self.place(id) } } else { say(id, "gone", card.url == nil ? "Its window is on another desktop" : "Its window opened on another desktop. Is \(card.name) in full screen there? Take it out of that, then press the button") }
                 return
             }
             if !isFull { say(id, Neighbours.isSmall(now, for: target) ? "small" : "there") }
@@ -239,6 +240,11 @@ final class Neighbours {
             say(id, state, news["why"] as? String, icon: icon)
             arrange()
         }
+    }
+    /// A browser comes to the front with every new window, sometimes on another desktop. The person asked at the board, so that comes back, unless they went on to a third app meanwhile.
+    private func home(from pid: pid_t) {
+        guard pid > 0, !NSApp.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        NSApp.activate(ignoringOtherApps: true)
     }
     /// Sends a window to where its card is now. While one answer is still to come nothing more is sent, so nothing piles up while the board moves.
     private func place(_ id: String) {

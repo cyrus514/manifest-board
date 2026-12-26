@@ -69,7 +69,7 @@ export function createApps(ctx) {
   const DOORS = {
     away: { say: (name, why, through) => (through ? `${name} opens here through ${through}, where you are signed in` : `${name} opens in its own window. The board can hold that window here`), door: 'Bring it here' }, opening: { say: (name) => `Opening ${name}` },
     asks: { say: () => 'Your Mac asks once whether Manifest may move windows. Press Allow, then switch on Manifest Windows in the list', door: 'Allow', send: 'allow' },
-    there: { say: (name) => `${name} is behind the board. It comes back when this card is in view and large enough` }, gone: { say: (name) => `${name} was closed`, door: 'Open it again', send: 'reload' },
+    there: { say: (name) => `${name} is behind the board. It comes back when this card is in view and large enough` }, gone: { say: (name, why) => why || `${name} was closed`, door: 'Open it again', send: 'reload' },
     small: { say: (name) => `${name} does not get as small as this card. Zoom in, or make the card larger` }, full: { say: () => 'While the board fills the whole screen, no other window can lie on it', door: 'Leave full screen', send: 'window' },
     failed: { say: (name, why) => why || `${name} did not open`, door: 'Try again', send: 'reload' },
   };

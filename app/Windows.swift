@@ -147,10 +147,24 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
         let young = started || apps.contains { $0.launchDate.map { -$0.timeIntervalSinceNow < 15 } ?? false }
         return !apps.isEmpty && (!young || (-since.timeIntervalSinceNow > 3 && (!now.isEmpty || -start.timeIntervalSinceNow > 10)))
     }
+    // A small window opens on the desktop where its browser is in full screen, and there it can lie on no card. Out of full screen, all its windows come to the board's desktop.
+    var left = Date.distantPast
+    func isWide(_ apps: [NSRunningApplication]) -> Bool {
+        let wide = apps.flatMap(windows).filter { isOn($0, "AXFullScreen") }
+        if !wide.isEmpty, -left.timeIntervalSinceNow > 3 { left = Date(); for one in wide { AXUIElementSetAttributeValue(one, "AXFullScreen" as CFString, kCFBooleanFalse) } }
+        return !wide.isEmpty
+    }
     func look() {
-        guard wanted[id] == turn else { if opening == turn { opening = 0 }; return }
+        // Its card was closed while the small window was still on its way: then that is closed too, once it is there.
+        let unwanted = wanted[id] != turn
+        guard !unwanted || (made && sent) else { if opening == turn { opening = 0 }; return }
         if made, !sent {
-            if ready() { sent = true; start = Date(); open(url, address, profile) } else if -start.timeIntervalSinceNow > 30 { opening = 0; tell(["id": id, "state": "failed", "path": path, "why": "\(name) did not start"]); return }
+            if ready() {
+                if isWide(running()), -start.timeIntervalSinceNow < 10 { again(0.4); return }
+                sent = true
+                start = Date()
+                open(url, address, profile)
+            } else if -start.timeIntervalSinceNow > 30 { opening = 0; tell(["id": id, "state": "failed", "path": path, "why": "\(name) did not start"]); return }
             again(0.2)
             return
         }
@@ -166,6 +180,8 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             let element = AXUIElementCreateApplication(app.processIdentifier)
             if isOn(element, kAXHiddenAttribute) { AXUIElementSetAttributeValue(element, kAXHiddenAttribute as CFString, kCFBooleanFalse) }
             guard let window = list.first(where: { !isOn($0, kAXMinimizedAttribute) }) ?? list.first else { continue }
+            if unwanted { if opening == turn { opening = 0 }; press(window); return }
+            if made, isWide([app]) { full = true; continue }
             if isOn(window, "AXFullScreen") { full = true; AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse); continue }
             if isOn(window, kAXMinimizedAttribute) { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse); continue } // it is taken once it is out
             guard let was = frame(window) else { continue }
@@ -177,7 +193,8 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
         }
         if waited > (taken && address == nil ? 5 : 15) {
             if opening == turn { opening = 0 }
-            tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen" : taken && address == nil ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
+            if unwanted { return }
+            tell(["id": id, "state": "failed", "path": path, "why": full ? "\(name) is in full screen. Take it out of that, then try again" : taken && address == nil ? "The window of \(name) already lies on another card" : "\(name) did not show a window"])
             return
         }
         if !sent, !full { sent = true; open(url, nil, nil) }
@@ -201,7 +218,12 @@ func raise(_ id: String) {
 /// An app's window goes back to where it was. One that was opened for its card is closed: a page with something unsaved still asks first, as with any press on that button.
 func giveBack(_ id: String) {
     guard let one = held.removeValue(forKey: id), AXIsProcessTrusted() else { return }
-    if one.made, let button = value(one.window, kAXCloseButtonAttribute).found, CFGetTypeID(button) == AXUIElementGetTypeID() { AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) } else { put(one.window, one.was) }
+    if !one.made || !press(one.window) { put(one.window, one.was) }
+}
+/// Presses the close button of a window that was opened here. Tells whether it has one.
+@discardableResult func press(_ window: AXUIElement) -> Bool {
+    guard let button = value(window, kAXCloseButtonAttribute).found, CFGetTypeID(button) == AXUIElementGetTypeID() else { return false }
+    return AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success
 }
 func drop(_ id: String) { held[id] = nil; tell(["id": id, "state": "gone"]) }
 
