@@ -33,10 +33,29 @@ if let cases = given2["again"] as? [[String: Any]] {
         guard let it = again(step, was, now) else { return -1 }; var pid: pid_t = 0; AXUIElementGetPid(it.element, &pid); return Int(pid) - 900_000
     }
 }
-if let texts = given2["steps"] as? [String] { out["steps"] = texts.map { t -> Any in stepsIn(t).map { $0.map { [$0.act, $0.role, $0.name, $0.nth, $0.text, $0.add, $0.key, $0.with, $0.way] as [Any] } } ?? "bad" } }
+if let texts = given2["steps"] as? [String] { out["steps"] = texts.map { t -> Any in stepsIn(t).map { $0.map { [$0.act, $0.role, $0.name, $0.nth, $0.text, $0.add, $0.key, $0.with, $0.way, $0.mouse, $0.twice, $0.to.map { [$0.role, $0.name, $0.nth] as [Any] }] as [Any] } } ?? "bad" } }
 if let keys = given2["keys"] as? [String] { out["keys"] = keys.map { keyCode($0) == nil ? 0 : 1 }; out["cmd"] = flags(["cmd", "shift"]) == [.maskCommand, .maskShift] && flags(["x"]) == [] }
 out["took"] = [Hands.took("Hello\\u{200B} you ", "", "Hello you", add: false), Hands.took("Hello", "Hello", "Hello you", add: false), Hands.took("a b", "a", "b", add: true), Hands.took("a b", "a b", "b", add: true)]
 out["person"] = [isPerson(idle: 0.2, sinceOwn: 100), isPerson(idle: 0.2, sinceOwn: 0.2), isPerson(idle: 0.1, sinceOwn: 0.5), isPerson(idle: 2, sinceOwn: 100)]
+// The mouse, with everything it would send written down instead.
+func at(_ p: CGPoint) -> String { return "\\(Int(p.x.rounded())),\\(Int(p.y.rounded()))" }
+func noted(_ work: (Mouse) -> [Bool]) -> [String: Any] {
+    let m = Mouse(); var all: [String] = []; let names: [CGEventType: String] = [.mouseMoved: "move", .leftMouseDown: "down", .leftMouseDragged: "drag", .leftMouseUp: "up", .rightMouseDown: "right down", .rightMouseUp: "right up"]
+    m.send = { kind, p, times in all.append("\\(names[kind]!) \\(at(p)) \\(times)") }; m.put = { all.append("put \\(at($0))") }; let good = work(m); return ["sent": all, "good": good]
+}
+let a = CGPoint(x: 10, y: 10), b = CGPoint(x: 130, y: 70), home = CGPoint(x: 1, y: 2)
+out["way"] = way(a, b).map(at)
+out["twice"] = noted { m in [1, 2].flatMap { [m.down(a, back: home, times: $0), m.up(a)] } }
+out["dropped"] = noted { m in [m.down(a, back: home), m.drag(to: b), m.up(b), m.up()] }
+out["stopped"] = noted { m in [m.down(a, back: home), m.drag(to: b), m.up(), m.drag(to: b)] }
+out["ended"] = noted { m in let first = [m.down(a, back: home), m.drag(to: b)]; m.end(); m.move(to: b); let after = [m.drag(to: b), m.up(b), m.down(a, back: home)]; m.end(); return first + after }
+out["right"] = noted { m in let first = [m.down(a, back: home, right: true)]; m.end(); return first }
+out["race"] = (0..<40).allSatisfy { _ in // the time limit comes from another thread, at any moment
+    let m = Mouse(); var downs = 0, ups = 0, late = false; m.send = { kind, _, _ in if kind == .leftMouseDown { downs += 1 }; if kind == .leftMouseUp { ups += 1 }; if ups == downs && kind == .leftMouseDragged { late = true } }; m.put = { _ in }
+    let done = DispatchSemaphore(value: 0); Thread.detachNewThread { for _ in 0..<200 { _ = m.down(a, back: home); _ = m.drag(to: b); m.up(b) }; done.signal() }
+    usleep(20); m.end(); done.wait(); return downs == ups && !late
+}
+out["elsewhere"] = [isElsewhere(b, [a, b]), isElsewhere(CGPoint(x: 12, y: 11), [a]), isElsewhere(CGPoint(x: 70, y: 40), [a, b])]
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 `);
     const built = spawnSync('xcrun', ['swiftc', '-swift-version', '5', '-target', 'arm64-apple-macosx14.0', '-o', path.join(dir, 'hands'), path.join(dir, 'main.swift')], { encoding: 'utf8' }); assert.equal(built.status, 0, built.stderr); made = path.join(dir, 'hands');
@@ -86,12 +105,29 @@ test('after a step the same thing is found again, and never another one of its n
 });
 test('steps, keys, and how it is seen whether something took', { skip }, () => {
   const got = run({ steps: ['[]', '{', '[{"do":"type","role":"AXTextField","name":"Title","nth":2,"text":"a","add":true}]', '[{"do":"key","key":"Return","with":["cmd"]}]', JSON.stringify(Array(41).fill({ do: 'wait' }))], keys: ['return', 'pageup', 'a', '7', '', 'f5', 'ab', 'é'] });
-  assert.deepEqual(got.steps, [[], 'bad', [['type', 'AXTextField', 'Title', 2, 'a', true, '', [], '']], [['key', '', '', 0, '', false, 'return', ['cmd'], '']], 'bad']);
+  assert.deepEqual(got.steps, [[], 'bad', [['type', 'AXTextField', 'Title', 2, 'a', true, '', [], '', false, false, []]], [['key', '', '', 0, '', false, 'return', ['cmd'], '', false, false, []]], 'bad']);
   assert.deepEqual(got.keys, [1, 1, 1, 1, 0, 0, 0, 0]); assert.equal(got.cmd, true);
   assert.deepEqual(got.took, [true, false, true, false]); assert.deepEqual(got.person, [true, false, true, false]);
+});
+test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
+  const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });
+  assert.deepEqual(steps.map(([s]) => s.slice(-3)), [[true, false, []], [false, true, []], [false, false, [['AXRow', 'B', 1]]], [false, false, []]]);
+});
+test('the mouse button never stays down, and what is stopped is let go where it began', { skip }, () => {
+  const got = run({});
+  assert.equal(got.way.length, 12); assert.deepEqual([got.way[0], got.way[5], got.way[11]], ['20,15', '70,40', '130,70']);
+  assert.deepEqual(got.twice, { sent: ['down 10,10 1', 'up 10,10 1', 'down 10,10 2', 'up 10,10 2'], good: [true, true, true, true] });
+  assert.deepEqual(got.dropped, { sent: ['down 10,10 1', 'drag 130,70 1', 'up 130,70 1'], good: [true, true, true, false] });
+  assert.deepEqual(got.stopped, { sent: ['down 10,10 1', 'drag 130,70 1', 'drag 10,10 1', 'up 10,10 1'], good: [true, true, true, false] });
+  assert.deepEqual(got.ended, { sent: ['down 10,10 1', 'drag 130,70 1', 'drag 10,10 1', 'up 10,10 1', 'put 1,2'], good: [true, true, false, false, false] }, 'and nothing after the end');
+  assert.deepEqual(got.right.sent, ['right down 10,10 1', 'right up 10,10 1', 'put 1,2']); assert.equal(got.race, true); assert.deepEqual(got.elsewhere, [false, false, true]);
 });
 test('keys go to the one app only, and a click only where the thing itself is', () => {
   const acting = code.slice(code.indexOf('// MARK: Acting'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(acting, /NSAppleScript|NSPasteboard|URLSession|Process\(/); assert.equal(acting.match(/keyboardEventSource/g).length, 2); assert.match(acting, /event\.postToPid\(pid\)/);
-  const click = acting.slice(acting.indexOf('func click('), acting.indexOf('private func state(')); assert.ok(click.indexOf('isIn(hit, thing.element)') < click.indexOf('.post(tap:')); assert.match(click, /if isBusy \{ return "person" \}/);
+  const part = (from, to) => acting.slice(acting.indexOf(from), acting.indexOf(to)); assert.match(part('private func middle(', 'private func click('), /isIn\(hit, thing\.element\) else \{ return nil \}/);
+  for (const body of [part('private func click(', 'func drag(_ thing'), part('func drag(_ thing', 'private func state(')]) { // each looks before it presses
+    const down = body.indexOf('mouse.down('); assert.ok(down > 0); for (const look of ['bring(window)', 'middle(thing)', 'if isBusy { return "person" }', 'has(window)']) assert.ok(body.indexOf(look) > 0 && body.indexOf(look) < down, look);
+  }
+  assert.match(acting, /leave = \{ mouse\.end\(\); before\(\) \}/); assert.match(acting, /\(mouse \|\| twice\) && !ticks/);
 });

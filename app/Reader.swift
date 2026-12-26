@@ -6,8 +6,9 @@
 //
 // To do something ("act") it can use an app as the person can: press any button, tick, write into any box, use keys and the right-click menu. That can
 // send, change and delete things. It happens only for a task the person gave the board, step by step, and the board (server/) asks them before it sends,
-// pays or deletes; this file does not know what a step means and cannot ask. It asks the app first, which moves nothing. Only when that does not work it
-// brings the window forward and uses the mouse or the keyboard for a moment, and it stops when the person uses them. A sign on the screen says so.
+// pays or deletes; this file does not know what a step means and cannot ask. It asks the app first, which moves nothing. When that does not work, and
+// for keys, a double click or a drag, it brings the window forward and uses the mouse or the keyboard for a moment. It stops when the person uses them,
+// and a drag is then let go where it began. A sign on the screen says that it is working.
 //
 // Password boxes, password managers, private browser windows, a browser's own pages and the apps in `neverPressed` are left out here in both ways, before
 // anything reaches the board. It works only after the person turns it on: System Settings, Privacy & Security, Accessibility.
@@ -740,10 +741,13 @@ final class Part {
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String }
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step] } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
-    return all.map { s in Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "") }
+    return all.map(stepOf)
+}
+func stepOf(_ s: [String: Any]) -> Step {
+    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [])
 }
 /// The thing a step means, looked up again. A step before it may have changed the list: a tick box goes away or gets another name, and the second one
 /// is the first now. So it goes by which one it was at the start (`was`, one of `many` with that name) and what stood beside it. When in doubt it is gone.
@@ -793,7 +797,46 @@ func element(_ from: AXUIElement, _ name: String) -> AXUIElement? { guard let v 
 func isIn(_ one: AXUIElement, _ other: AXUIElement) -> Bool { var now: AXUIElement? = one; for _ in 0..<40 { guard let it = now else { return false }; if CFEqual(it, other) { return true }; now = element(it, kAXParentAttribute) }; return false }
 func canSet(_ element: AXUIElement, _ name: String) -> Bool { var can = DarwinBoolean(false); return AXUIElementIsAttributeSettable(element, name as CFString, &can) == .success && can.boolValue }
 
-/// Does the steps of one task in one app. First by asking the app, which moves nothing. A real click or key only when that does not work, only in the window
+/// The one mouse button. Whoever ends this, also the time limit on another thread, lets it go first, and after that nothing presses it again.
+final class Mouse {
+    /// Sends one event. A test puts its own in here.
+    var send: (CGEventType, CGPoint, Int) -> Void = { kind, at, times in
+        let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: at, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left)
+        event?.flags = []; if kind != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(times)) }; event?.post(tap: .cghidEventTap)
+    }
+    var put: (CGPoint) -> Void = { CGWarpMouseCursorPosition($0) }
+    private let lock = NSLock(); private var start: CGPoint?, back = CGPoint.zero, right = false, times = 1, moved = false, over = false
+    func move(to: CGPoint) { lock.lock(); defer { lock.unlock() }; if !over && start == nil { send(.mouseMoved, to, 0) } }
+    func down(_ at: CGPoint, back: CGPoint, right: Bool = false, times: Int = 1) -> Bool {
+        lock.lock(); defer { lock.unlock() }; if over || start != nil { return false }
+        start = at; self.back = back; self.right = right; self.times = times; moved = false; send(right ? .rightMouseDown : .leftMouseDown, at, times); return true
+    }
+    func drag(to: CGPoint) -> Bool { lock.lock(); defer { lock.unlock() }; if start == nil { return false }; moved = true; send(.leftMouseDragged, to, times); return true }
+    /// Lets go at `at`, or where it went down: then nothing is dropped anywhere. False when it was let go already.
+    @discardableResult func up(_ at: CGPoint? = nil) -> Bool {
+        lock.lock(); defer { lock.unlock() }; guard let from = start else { return false }
+        if at == nil && moved { send(.leftMouseDragged, from, times); usleep(20_000) }
+        send(right ? .rightMouseUp : .leftMouseUp, at ?? from, times); start = nil; return true
+    }
+    func end() { let held = up(); lock.lock(); over = true; lock.unlock(); if held { usleep(30_000); put(back) } }
+}
+let mouse = Mouse()
+/// The small steps of a drag. An app takes a jump for no drag at all.
+func way(_ a: CGPoint, _ b: CGPoint) -> [CGPoint] { return (1...12).map { let part = CGFloat($0) / 12; return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
+/// Whether the pointer is where nothing from here has put it. The last event may still be on its way, so the place before it counts too.
+func isElsewhere(_ now: CGPoint, _ mine: [CGPoint]) -> Bool { return !mine.contains { hypot($0.x - now.x, $0.y - now.y) < 4 } }
+/// Which window of which app lies at a point. macOS says so itself, also while the app is busy with a drag and answers nothing.
+func windowAt(_ point: CGPoint) -> [Int] {
+    for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] {
+        guard w[kCGWindowLayer as String] as? Int == 0, let raw = w[kCGWindowBounds as String] as? [String: Any], let box = CGRect(dictionaryRepresentation: raw as CFDictionary), box.contains(point) else { continue }
+        return [w[kCGWindowNumber as String] as? Int ?? 0, w[kCGWindowOwnerPID as String] as? Int ?? 0]
+    }
+    return []
+}
+/// How often a key or the wheel was used. During a drag nothing from here does that, so more of it is the person.
+func otherUse() -> UInt32 { return [CGEventType.keyDown, .flagsChanged, .scrollWheel].reduce(0) { $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1) } }
+
+/// Does the steps of one task in one app. First by asking the app, which moves nothing. A real click or key only when that does not work or the step asks for it, only in the window
 /// that was read, and never while the person uses the mouse or the keyboard. What an app has taken is not done a second time: it may have sent something.
 final class Hands {
     let pid: pid_t, app: AXUIElement, web: Bool, forward: () -> Void
@@ -821,17 +864,55 @@ final class Hands {
         for down in [true, false] { let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down); event?.flags = with; good = send(event) && good; usleep(15_000) }
         return good
     }
-    /// Clicks on the middle of a thing, once it is sure that this very thing is there, and puts the pointer back.
-    private func click(_ thing: Thing, _ window: Window, right: Bool = false) -> Bad? {
+    /// The middle of a thing, once it is sure that this very thing is there and nothing lies over it.
+    private func middle(_ thing: Thing) -> CGPoint? {
+        guard let box = frame(thing.element) else { return nil }
+        let middle = CGPoint(x: box.midX, y: box.midY); var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(middle.x), Float(middle.y), &hit) == .success, let hit, isIn(hit, thing.element) else { return nil }
+        return middle
+    }
+    /// Clicks on the middle of a thing and puts the pointer back.
+    private func click(_ thing: Thing, _ window: Window, right: Bool = false, twice: Bool = false) -> Bad? {
         if let bad = bring(window) { return bad }
         AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); usleep(150_000)
-        guard let box = frame(thing.element) else { return "gone" }
-        let middle = CGPoint(x: box.midX, y: box.midY); var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(middle.x), Float(middle.y), &hit) == .success, let hit, isIn(hit, thing.element) else { return "did not work" }
+        if frame(thing.element) == nil { return "gone" }
+        guard let middle = middle(thing) else { return "did not work" }
         if isBusy { return "person" }; guard isFront, has(window), let back = CGEvent(source: nil)?.location else { return "did not work" }
-        let kinds: [CGEventType] = right ? [.mouseMoved, .rightMouseDown, .rightMouseUp] : [.mouseMoved, .leftMouseDown, .leftMouseUp]
-        for kind in kinds { let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: middle, mouseButton: right ? .right : .left); if kind != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }; event?.post(tap: .cghidEventTap); own = Date(); usleep(30_000) }
-        CGWarpMouseCursorPosition(back); own = Date(); return nil
+        mouse.move(to: middle); own = Date(); usleep(30_000)
+        for times in twice ? [1, 2] : [1] {
+            guard mouse.down(middle, back: back, right: right, times: times) else { return "did not work" }
+            own = Date(); usleep(30_000); mouse.up(middle); own = Date(); usleep(30_000)
+        }
+        mouse.put(back); own = Date(); return nil
+    }
+    /// Takes one thing to another. When anything is not as it was, it lets go where it began.
+    func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
+        if other.shut || CFEqual(thing.element, to.element) { return "did not work" }
+        if let bad = bring(window) { return bad }
+        if middle(thing) == nil || middle(to) == nil { for one in [thing, to] { AXUIElementPerformAction(one.element, "AXScrollToVisible" as CFString); usleep(200_000) } }
+        guard let a = middle(thing), let b = middle(to) else { return "gone" } // not both in view
+        let under = [windowAt(a), windowAt(b)]; guard under.allSatisfy({ $0.last == Int(pid) }) else { return "did not work" }
+        if isBusy { return "person" }; guard isFront, has(window), let back = CGEvent(source: nil)?.location else { return "did not work" }
+        mouse.move(to: a); own = Date(); usleep(60_000)
+        var mine = [a, back], used = otherUse()
+        let wrong = { () -> Bad? in
+            let now = CGEvent(source: nil)?.location ?? a
+            if isElsewhere(now, mine) || otherUse() != used || self.isBusy { return "person" }
+            return self.isFront && [windowAt(a), windowAt(b)] == under ? nil : "did not work"
+        }
+        if let bad = wrong() { return bad }
+        used = otherUse(); guard mouse.down(a, back: back) else { return "did not work" }
+        own = Date(); usleep(150_000)
+        /// Back to the start. The pointer goes where the person has it, when it was them.
+        let stop = { (bad: Bad) -> Bad in let now = CGEvent(source: nil)?.location ?? back; mouse.up(); self.own = Date(); usleep(30_000); mouse.put(bad == "person" && isElsewhere(now, mine) ? now : back); self.own = Date(); return bad }
+        for point in way(a, b) + [b, b, b, b] { // the last ones are the rest over it: many lists make room only then
+            if let bad = wrong() { return stop(bad) }
+            guard mouse.drag(to: point) else { return "did not work" }
+            own = Date(); mine = [point, mine[0]]; usleep(point == b ? 100_000 : 25_000)
+        }
+        if let bad = wrong() { return stop(bad) }
+        guard mouse.up(b) else { return "did not work" }
+        own = Date(); usleep(60_000); mouse.put(back); own = Date(); return nil
     }
 
     private func state(_ thing: Thing) -> Int? { return (value(thing.element, kAXValueAttribute) as? NSNumber)?.intValue }
@@ -841,7 +922,9 @@ final class Hands {
         return false
     }
     /// `isThere`: whether it is still in the list. A list may give the place of a thing that is done to the next one, and that one must not be clicked.
-    func press(_ thing: Thing, _ window: Window, _ isThere: () -> Bool) -> Bad? {
+    func press(_ thing: Thing, _ window: Window, mouse: Bool = false, twice: Bool = false, _ isThere: () -> Bool) -> Bad? {
+        let ticks = ["AXCheckBox", "AXSwitch"].contains(thing.role) // these are read back, and a second click would undo the first
+        if (mouse || twice) && !ticks { return (value(thing.element, kAXEnabledAttribute) as? Bool) == false ? "did not work" : click(thing, window, twice: twice) }
         if thing.types && !["AXComboBox", "AXTextField", "AXTextArea"].contains(thing.role) { return "did not work" }
         if (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "did not work" }
         if thing.types { AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); usleep(150_000); return hasFocus(thing) ? nil : click(thing, window) }
@@ -962,7 +1045,10 @@ func work(_ app: NSRunningApplication, _ element: AXUIElement, _ id: String, _ n
     if all.isEmpty { problem(sawBlocked ? "never" : sawPrivate ? "private" : sawSlow ? "slow" : "no window", ["app": name]) }
     if sawBlocked && all.allSatisfy({ $0.inner == 0 }) { problem("never", ["app": name]) }
     let start = mine(all).flatMap { $0.things }
-    let was = steps.map { step -> (thing: Thing, many: Int)? in let same = start.filter { $0.role == step.role && $0.name == step.name }; return same.first { $0.nth == step.nth }.map { ($0, same.count) } }
+    let first = { (step: Step) -> (thing: Thing, many: Int)? in let same = start.filter { $0.role == step.role && $0.name == step.name }; return same.first { $0.nth == step.nth }.map { ($0, same.count) } }
+    let was = steps.map(first), ends = steps.map { $0.to.first.flatMap(first) }
+    let before = leave; leave = { mouse.end(); before() } // whatever ends this, no button stays down
+    signal(SIGTERM, SIG_IGN); let asked = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main); asked.setEventHandler { once.lock(); leave(); exit(1) }; asked.resume() // also when the board ends it
     var fresh = true, last: AXUIElement? // the window of the step before
     for (i, step) in steps.enumerated() {
         if Date() > end { break } // what is not in the answer was not tried
@@ -970,11 +1056,16 @@ func work(_ app: NSRunningApplication, _ element: AXUIElement, _ id: String, _ n
         if i == 0, let left = option("--still"), !all.contains(where: { left == ($0.page == nil ? $0.title : spot($0)) }) { bad = "moved on" }
         else if step.act == "wait" { usleep(1_000_000) }
         else {
-            let from = Date(); var found: (Thing, Window)?; let named = !step.role.isEmpty || !step.name.isEmpty
+            let from = Date(); var found: (Thing, Window)?, target: (Thing, Window)?; let named = !step.role.isEmpty || !step.name.isEmpty
             while true {
                 if !fresh { all = look(3) }; fresh = false
                 if !named { break }
-                if let thing = again(step, was[i], mine(all).flatMap { $0.things }), let window = mine(all).first(where: { $0.things.contains { CFEqual($0.element, thing.element) } }) { found = (thing, window); break }
+                let find = { (step: Step, was: (thing: Thing, many: Int)?) -> (Thing, Window)? in
+                    guard let thing = again(step, was, mine(all).flatMap { $0.things }), let window = mine(all).first(where: { $0.things.contains { CFEqual($0.element, thing.element) } }) else { return nil }
+                    return (thing, window)
+                }
+                found = find(step, was[i]); target = step.to.first.flatMap { find($0, ends[i]) }
+                if found != nil && (step.act != "drag" || step.to.isEmpty || target != nil) { break }
                 if Date().timeIntervalSince(from) > 4 || Date() > end { break }; usleep(300_000)
             }
             let near = mine(all).filter { !$0.isMenu }, window = near.first { w in last.map { CFEqual($0, w.element) } ?? false } ?? near.first
@@ -984,8 +1075,9 @@ func work(_ app: NSRunningApplication, _ element: AXUIElement, _ id: String, _ n
                 switch step.act {
                 case "press":
                     let same = { (all: [Window]) -> Int in mine(all).flatMap { $0.things }.filter { $0.role == thing.role && $0.name == thing.name && $0.near == thing.near }.count }, before = same(all)
-                    bad = hand.press(thing, host) { let now = look(1); return now.isEmpty || same(now) >= before }
+                    bad = hand.press(thing, host, mouse: step.mouse, twice: step.twice) { let now = look(1); return now.isEmpty || same(now) >= before }
                 case "type": bad = hand.type(step.text, add: step.add, into: thing, host)
+                case "drag": if let (to, other) = target { bad = hand.drag(thing, host, to: to, other) } else { bad = step.to.isEmpty ? "did not work" : "gone" }
                 case "scroll": bad = reveal(thing) ? nil : "did not work"
                 case "menu": let before = all; bad = hand.menu(thing, host) { let now = look(1); return now.contains { $0.isMenu || $0.hasMenu } || changed(before, now) }
                 default: bad = "did not work"
