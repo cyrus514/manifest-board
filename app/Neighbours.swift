@@ -651,8 +651,8 @@ final class Neighbours {
     private func watch() {
         guard !watching, let window = board?.window else { return }
         watching = true
-        // An app stops drawing a window that is covered completely by one that says nothing can be seen through it.
-        window.isOpaque = false
+        // An app stops drawing a window that is covered completely. Beneath one that lets the least bit through it goes on, and nobody can see that. (isOpaque alone does not do it.)
+        window.alphaValue = 0.999
         func on(_ center: NotificationCenter, _ name: Notification.Name, _ object: AnyObject?, _ then: @escaping @MainActor () -> Void) { center.addObserver(forName: name, object: object, queue: .main) { _ in MainActor.assumeIsolated { then() } } }
         let own = NotificationCenter.default, all = NSWorkspace.shared.notificationCenter
         on(own, NSApplication.didBecomeActiveNotification, nil) { [weak self] in guard let self else { return }; self.tick(); self.again(); self.settle(); DispatchQueue.main.async { self.arrange() } }
