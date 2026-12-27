@@ -66,7 +66,7 @@ Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom t
 | Get something out of any app or signed-in site | go to Usage in T3 Code and show every plan; list my last orders from Amazon in Helium; chart who writes most in my Discord |
 | Open something | open Notion (the app when it is on your Mac, else the website); open the Notion website; no, the website; no, I meant the app |
 | Open a website | open Gmail (a small window of your own browser on the board, where you are signed in); open Gmail in Chrome; google red pandas; open Gmail outside the board; open websites outside the board |
-| Have an app of your Mac on the board | open Notes (its own window lies on a card and moves with it); open Spotify and connect it to Notes; go to Notes; open Notes in its own window; close Notes |
+| Have an app of your Mac on the board | open Notes (the card shows it live; press it to work in it, press the board when you are done); open Spotify and connect it to Notes; go to Notes; open Notes in its own window; close Notes |
 | Go on with what was said | no, the other one; the same for May; what did you say about the second one?; show our conversation; new conversation |
 | Have it remember something | remember that my sister is called Ada; what do you remember; forget about my sister |
 | Watch a video on the board | get me a video about fixing a bike chain; play the newest video from (a channel); play the video I have open in my browser; paste a link |

@@ -1,17 +1,20 @@
-// Manifest Windows: moves and sizes the window of another app, so that it lies over its card on the board, and puts it back afterwards.
+// Manifest Windows: holds the windows of other apps for their cards on the board, and puts them back afterwards.
 //
-// That is all it does, and opening the app, or an address in a small window of the browser, when the person opened that card. Such a small window it closes
-// again together with its card, with the window's own close button, and that is the only thing it ever presses. It reads no words in a window and types
-// nothing: it only looks at where a window is, how large, of which kind, and whether it is minimised or in full screen. It listens to the Manifest it lies in and to nobody else, and ends together with it.
+// A window lies hidden beneath the board and keeps one size. Its card shows a live picture of it, taken here when the person allowed that (Screen & System
+// Audio Recording): of a window that lies on a card, and of no other. The picture goes to the board only and is kept nowhere.
+// While the person uses a card, the board lets the pointer through to the window beneath. The card may look smaller or larger than the window, so the pointer's
+// place is worked out here for as long as it is over that card, and nowhere else. The first press on a card is passed on to its window in the same way.
 //
-// When the person allowed that as well (Screen & System Audio Recording), it takes a picture of a window that lies on a card, and of no other, for that card.
-// The picture goes to the board only, which shows it while the window itself cannot be there, and is kept nowhere.
+// Besides that it opens the app, or an address in a small window of the browser, when the person opened that card. Such a small window it closes
+// again together with its card, with the window's own close button. It reads no words in a window and types nothing: it only looks at where a window is,
+// how large, of which kind, and whether it is minimised or in full screen. It listens to the Manifest it lies in and to nobody else, and ends together with it.
 //
-// It is its own small app so that the permission (System Settings, Privacy & Security, Accessibility) belongs to this file alone and stays valid when
+// It is its own small app so that the permissions (System Settings, Privacy & Security) belong to this file alone and stay valid when
 // the board is updated. Change it only when you must: every new build has to be allowed again. What lies where is worked out in app/Neighbours.swift.
 import AppKit
 import ApplicationServices
 import ScreenCaptureKit
+import VideoToolbox
 
 // MARK: Which apps
 
@@ -70,12 +73,17 @@ var turns = 0
 var asked = false
 var line: Int32 = -1
 
-func tell(_ news: [String: Any]) {
+let saying = DispatchQueue(label: "line") // a picture and a message never get into each other
+/// One line of JSON. After one with a `picture` come that many bytes of it.
+func tell(_ news: [String: Any], _ picture: Data? = nil) {
     guard var data = try? JSONSerialization.data(withJSONObject: news) else { return }
     data.append(10)
-    data.withUnsafeBytes { bytes in
-        var sent = 0
-        while sent < bytes.count { let n = write(line, bytes.baseAddress! + sent, bytes.count - sent); if n <= 0 { return }; sent += n }
+    if let picture { data.append(picture) }
+    saying.async {
+        data.withUnsafeBytes { bytes in
+            var sent = 0
+            while sent < bytes.count { let n = write(line, bytes.baseAddress! + sent, bytes.count - sent); if n <= 0 { return }; sent += n }
+        }
     }
 }
 func numbers(_ rect: CGRect) -> [String: Any] { return ["x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height] }
@@ -204,7 +212,6 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             guard let was = frame(window) else { continue }
             let one = Held(window: window, app: app, was: was, made: made, size: nil)
             held[id] = one
-            follow(one)
             if opening == turn { opening = 0 }
             there(one)
             return
@@ -222,7 +229,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
 }
 var next: [String: (rect: CGRect, moving: Bool)] = [:]
 var due = false
-/// While a card is dragged, places come faster than an app can follow. Only the newest one of each window counts, so it never runs behind.
+/// Places can come faster than an app can follow. Only the newest one of each window counts, so it never runs behind.
 func later(_ id: String, _ rect: CGRect, _ moving: Bool) {
     next[id] = (rect, moving && (next[id]?.moving ?? true)) // one that waits for its answer still gets it, for the newest place
     guard !due else { return }
@@ -235,12 +242,11 @@ func later(_ id: String, _ rect: CGRect, _ moving: Bool) {
     }
 }
 var placed: [String: Date] = [:]
-/// Every place is answered with where the window really is now, because an app need not get as small as it is told to. Not while it moves: then only the
-/// place is set, which an app does at once, and never the size, for which it has to draw everything again.
+/// Every place is answered with where the window really is now, because an app need not get as small as it is told to. Not when it only goes along with the
+/// board's own window: then the place is set and nothing else.
 func place(_ id: String, _ rect: CGRect, _ moving: Bool) {
     guard moving || AXIsProcessTrusted() else { tell(["id": id, "state": "asks"]); return }
     guard let one = held[id] else { tell(["id": id, "state": "gone"]); return }
-    guard !dragged.contains(id) else { return } // the person has it in their hand
     placed[id] = Date()
     if moving { calm(one.app) }
     if moving || one.size == rect.size { move(one.window, rect.origin) } else { put(one.window, rect) }
@@ -270,40 +276,72 @@ func glideAgain(now: Bool = false) {
     glides = [:]
 }
 
-// MARK: A window the person moves by hand
+// MARK: The pointer over a card in use
 
-var observers: [pid_t: AXObserver] = [:]
-var dragged: Set<String> = []
-var isPressed: Bool { return CGEventSource.buttonState(.combinedSessionState, button: .left) }
-/// Its card goes where the person drags it, so a move that did not come from here is told once they let go.
-func follow(_ one: Held) {
-    let pid = one.app.processIdentifier
-    if observers[pid] == nil {
-        var made: AXObserver?
-        guard AXObserverCreate(pid, { _, window, _, _ in touched(window) }, &made) == .success, let new = made else { return }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(new), .commonModes)
-        observers[pid] = new
+/// The window whose card is in use: where its picture lies on the screen, how large that is compared with the window, and where the window really lies.
+struct Aim { let id: String, number: Int; var picture: CGRect; var scale: CGFloat; var at: CGPoint; var asked = Date() }
+var aim: Aim?
+var tap: CFMachPort?
+var pressed: (from: CGPoint, to: CGPoint)? // a press goes on where it began, whatever moves meanwhile
+/// The same place in the window as the pointer has in its picture.
+func through(_ point: CGPoint, _ aim: Aim) -> CGPoint { return CGPoint(x: aim.at.x + (point.x - aim.picture.minX) / aim.scale, y: aim.at.y + (point.y - aim.picture.minY) / aim.scale) }
+/// Where macOS shows a window right now. Some apps say they moved before they have.
+func place(of number: Int) -> CGPoint? {
+    guard let one = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(number)) as? [[String: Any]])?.first, let bounds = one[kCGWindowBounds as String] as? [String: Any] else { return nil }
+    return CGRect(dictionaryRepresentation: bounds as CFDictionary)?.origin
+}
+/// Puts the window so that the pointer is over the same thing in it as in the picture. macOS does not let every window go everywhere, so where it really came to is asked.
+func take(aim new: Aim) {
+    guard let one = held[new.id], AXIsProcessTrusted() else { return }
+    var now = new
+    calm(one.app)
+    placed[new.id] = Date()
+    if aim?.id != new.id || aim.map({ abs($0.at.x - new.at.x) >= 0.5 || abs($0.at.y - new.at.y) >= 0.5 }) ?? true { move(one.window, new.at); now.at = frame(one.window)?.origin ?? new.at } else { now.at = place(of: new.number) ?? aim!.at }
+    aim = now
+    // When picture and window are the same size and lie in the same place there is nothing to work out, and the pointer is left alone.
+    listen(abs(now.scale - 1) > 0.002 || abs(now.at.x - now.picture.minX) > 1 || abs(now.at.y - now.picture.minY) > 1)
+    tell(["id": new.id, "state": "aimed", "x": now.at.x, "y": now.at.y])
+}
+func loose() { aim = nil; pressed = nil; listen(false) }
+func listen(_ on: Bool) {
+    if on, tap == nil {
+        let kinds: [CGEventType] = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged, .scrollWheel]
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: kinds.reduce(0) { $0 | (1 << CGEventMask($1.rawValue)) }, callback: { _, kind, event, _ in
+            steer(kind, event)
+            return Unmanaged.passUnretained(event)
+        }, userInfo: nil)
+        if let tap { CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes) }
     }
-    guard let observer = observers[pid] else { return }
-    for name in [kAXMovedNotification, kAXResizedNotification] { AXObserverAddNotification(observer, one.window, name as CFString, nil) }
+    if let tap, CGEvent.tapIsEnabled(tap: tap) != on { CGEvent.tapEnable(tap: tap, enable: on) }
 }
-func touched(_ window: AXUIElement) {
-    guard isPressed, let (id, one) = held.first(where: { CFEqual($0.value.window, window) }), !dragged.contains(id), -(placed[id] ?? .distantPast).timeIntervalSinceNow > 0.4,
-          NSWorkspace.shared.frontmostApplication?.processIdentifier == one.app.processIdentifier else { return }
-    dragged.insert(id)
-    letGo(id)
+func remember(_ now: Aim) { aim = now }
+func steer(_ kind: CGEventType, _ event: CGEvent) {
+    // macOS switches it off when this app was slow once.
+    if kind == .tapDisabledByTimeout || kind == .tapDisabledByUserInput { if aim != nil, let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return }
+    guard var aim else { return }
+    let point = event.location, presses = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(kind)
+    if pressed == nil, presses || -aim.asked.timeIntervalSinceNow > 0.1 { aim.at = place(of: aim.number) ?? aim.at; aim.asked = Date(); remember(aim) }
+    switch kind {
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+        guard aim.picture.contains(point) else { return }
+        let to = through(point, aim)
+        pressed = (point, to)
+        event.location = to
+    case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp:
+        guard let press = pressed else { return }
+        event.location = CGPoint(x: press.to.x + (point.x - press.from.x) / aim.scale, y: press.to.y + (point.y - press.from.y) / aim.scale)
+        if [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(kind) { pressed = nil }
+    default:
+        if aim.picture.contains(point) { event.location = through(point, aim) }
+    }
 }
-func letGo(_ id: String) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-        if isPressed, held[id] != nil { letGo(id); return }
-        // At an edge of the screen macOS still makes it snap into place.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            dragged.remove(id)
-            held[id]?.size = nil
-            guard let one = held[id] else { return }
-            // Places were left out meanwhile, and Manifest may wait for the answer to one: so there is always one.
-            if let now = frame(one.window) { tell(numbers(now).merging(["id": id, "state": "moved"]) { a, _ in a }) } else { drop(id) }
-        }
+/// The press that began the use of a card. It goes the same way as every other one.
+func click() {
+    guard aim != nil, let at = CGEvent(source: nil)?.location, !CGEventSource.buttonState(.combinedSessionState, button: .left) else { return }
+    for kind in [CGEventType.leftMouseDown, .leftMouseUp] {
+        let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)
+        event?.setIntegerValueField(.mouseEventClickState, value: 1)
+        event?.post(tap: .cghidEventTap)
     }
 }
 var fetching: Set<String> = []
@@ -318,29 +356,110 @@ func fetch(_ id: String) {
     }
 }
 
-// MARK: A picture of a window
+// MARK: The live picture of a window
 
-var shooting: Set<String> = []
-var begged = false
-/// `number` is how macOS counts the window that lies on this card.
-func shoot(_ id: String, _ number: Int) {
-    guard held[id] != nil, number > 0, !shooting.contains(id) else { return }
-    guard CGPreflightScreenCaptureAccess() else { tell(["id": id, "pictures": "ask"]); return }
-    shooting.insert(id)
-    Task { @MainActor in
-        defer { shooting.remove(id) }
-        guard let all = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false), let window = all.windows.first(where: { Int($0.windowID) == number }),
-              window.owningApplication?.processID == held[id]?.app.processIdentifier, window.frame.width >= 40, window.frame.height >= 40 else { return }
-        let how = SCStreamConfiguration(), scale = min(2, 1400 / window.frame.width)
-        how.width = Int(window.frame.width * scale)
-        how.height = Int(window.frame.height * scale)
+/// One window, as it looks now, up to 30 times a second and only when something in it changed. The board asks for each next one, so none wait in a row.
+final class Live: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let id: String, number: Int
+    private let queue = DispatchQueue(label: "live", qos: .userInteractive)
+    private var stream: SCStream? // from here on everything belongs to the queue
+    private var wide = 0, high = 0, ended = false, starting = false
+    private var asked = 2 // pictures the board still wants
+    private var newest: CVPixelBuffer?
+    private var session: VTCompressionSession?, made = (0, 0)
+
+    init(id: String, number: Int) { self.id = id; self.number = number }
+    func want(_ wide: Int, _ high: Int) {
+        queue.async { [self] in
+            guard wide != self.wide || high != self.high else { return }
+            self.wide = wide
+            self.high = high
+            if let stream { stream.updateConfiguration(how()) { _ in } } else { start() }
+        }
+    }
+    func next() { queue.async { [self] in asked = min(2, asked + 1); draw() } }
+    func end() { queue.async { [self] in ended = true; newest = nil; let old = stream; stream = nil; old?.stopCapture { _ in }; if let session { VTCompressionSessionInvalidate(session) }; session = nil } }
+
+    private func how() -> SCStreamConfiguration {
+        let how = SCStreamConfiguration()
+        how.width = wide
+        how.height = high
+        how.pixelFormat = kCVPixelFormatType_32BGRA
+        how.colorSpaceName = CGColorSpace.sRGB
+        how.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        how.queueDepth = 5
         how.showsCursor = false
+        how.capturesAudio = false
         how.ignoreShadowsSingleWindow = true
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: how),
-              let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.6]), held[id] != nil else { return }
-        tell(["id": id, "pictures": "on", "shot": jpeg.base64EncodedString()])
+        how.captureResolution = .best
+        return how
+    }
+    private func start() {
+        guard !starting, !ended else { return }
+        starting = true
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] all, _ in
+            guard let self else { return }
+            let window = all?.windows.first { Int($0.windowID) == self.number }
+            self.queue.async {
+                self.starting = false
+                guard !self.ended else { return }
+                guard let window else { self.gone(); return }
+                let made = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: self.how(), delegate: self)
+                do { try made.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.queue) } catch { self.gone(); return }
+                self.stream = made
+                made.startCapture { error in if error != nil { self.queue.async { self.gone() } } }
+            }
+        }
+    }
+    /// It stopped by itself: the window is gone, or the person ended it in the menu bar. The board asks again when it still needs it.
+    private func gone(_ person: Bool = false) { guard !ended else { return }; ended = true; newest = nil; stream = nil; tell(["id": id, "state": "dark", "number": number, "person": person]) }
+    func stream(_ stream: SCStream, didStopWithError error: Error) { let person = (error as NSError).code == SCStreamError.Code.userStopped.rawValue; queue.async { self.gone(person) } }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, !ended, let buffer = sample.imageBuffer,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              info[.status] as? Int == SCFrameStatus.complete.rawValue else { return }
+        newest = buffer
+        draw()
+    }
+    private func draw() {
+        guard asked > 0, !ended, let buffer = newest else { return }
+        asked -= 1
+        newest = nil
+        // Its encoder keeps the colours only when it knows them.
+        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+        let size = (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer))
+        if session == nil || made != size {
+            if let session { VTCompressionSessionInvalidate(session) }
+            session = nil
+            made = size
+            VTCompressionSessionCreate(allocator: nil, width: Int32(size.0), height: Int32(size.1), codecType: kCMVideoCodecType_JPEG, encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+            if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: 0.85 as CFNumber); VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue) }
+        }
+        guard let session else { asked += 1; return }
+        let id = self.id
+        let good = VTCompressionSessionEncodeFrame(session, imageBuffer: buffer, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), duration: .invalid, frameProperties: nil, infoFlagsOut: nil) { [weak self] status, _, made in
+            guard status == noErr, let made, let data = CMSampleBufferGetDataBuffer(made).flatMap({ try? $0.dataBytes() }) else { self?.next(); return }
+            tell(["id": id, "picture": data.count], data)
+        }
+        if good != noErr { asked += 1 }
     }
 }
+var lives: [String: Live] = [:]
+/// `number` is how macOS counts the window that lies on this card. Without a size its picture ends.
+func watch(_ id: String, _ number: Int, _ wide: Int, _ high: Int) {
+    if let one = lives[id], one.number != number || wide < 2 || high < 2 { one.end(); lives[id] = nil }
+    guard held[id] != nil, number > 0, wide >= 2, high >= 2, wide <= 8000, high <= 8000 else { return }
+    guard CGPreflightScreenCaptureAccess() else { tell(["id": id, "pictures": "ask"]); return }
+    // Only a window of the app on this card, whatever number was said.
+    let owner = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(number)) as? [[String: Any]])?.first?[kCGWindowOwnerPID as String] as? Int
+    guard owner == held[id].map({ Int($0.app.processIdentifier) }) else { return }
+    if lives[id] == nil { lives[id] = Live(id: id, number: number); tell(["id": id, "pictures": "on"]) }
+    lives[id]?.want(wide, high)
+}
+var begged = false
 /// macOS asks the person once. After that only the list in System Settings helps, so the second press opens it.
 func beg(_ id: String) {
     if CGPreflightScreenCaptureAccess() { tell(["id": id, "pictures": "on"]); return }
@@ -349,15 +468,17 @@ func beg(_ id: String) {
 }
 
 // MARK: In front, and back
-/// In front of the other windows of its app, so that this one comes up when the app does.
-func raise(_ id: String) {
+/// In front of the other windows of its app, so that this one comes up when the app does. With `front` the app comes up as well, for when macOS did not let the board hand that on.
+func raise(_ id: String, front: Bool = false) {
     guard let one = held[id], AXIsProcessTrusted() else { return }
     AXUIElementSetAttributeValue(one.window, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(one.window, kAXRaiseAction as CFString)
+    if front { AXUIElementSetAttributeValue(application(one.app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
 }
 /// An app's window goes back to where it was. One that was opened for its card is closed: a page with something unsaved still asks first, as with any press on that button.
 func giveBack(_ id: String) {
     next[id] = nil
+    dark(id)
     guard let one = held.removeValue(forKey: id), AXIsProcessTrusted() else { return }
     if !one.made || !press(one.window) { put(one.window, one.was) }
 }
@@ -370,7 +491,9 @@ func leave() {
     for id in Array(held.keys) { giveBack(id) }
     glideAgain(now: true)
 }
-func drop(_ id: String) { held[id] = nil; tell(["id": id, "state": "gone"]) }
+/// Its window is not to be seen or used any more.
+func dark(_ id: String) { lives.removeValue(forKey: id)?.end(); if aim?.id == id { loose() } }
+func drop(_ id: String) { held[id] = nil; dark(id); tell(["id": id, "state": "gone"]) }
 
 /// Until when an app that did not answer is left alone: asked every second, it would hold up the windows of all the others.
 var busy: [String: Date] = [:]
@@ -379,7 +502,7 @@ func look() {
     if asked, trusted { asked = false; tell(["allowed": true]) }
     glideAgain()
     for (id, one) in held where !fetching.contains(id) && (!trusted || one.app.isTerminated || (busy[id] ?? .distantPast) < Date()) {
-        if !trusted { held[id] = nil; tell(["id": id, "state": "asks"]); continue }
+        if !trusted { held[id] = nil; dark(id); tell(["id": id, "state": "asks"]); continue }
         // An app that is busy does not answer for a while. That is no window that was closed.
         let (minimised, error) = value(one.window, kAXMinimizedAttribute)
         busy[id] = error == .cannotComplete ? Date().addingTimeInterval(8) : nil
@@ -401,9 +524,13 @@ func hear(_ data: Data) {
     switch what {
     case "take": take(id, said["name"] as? String ?? "", said["url"] as? String, said["profile"] as? String)
     case "place": if let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w >= 1, h >= 1 { later(id, CGRect(x: x, y: y, width: w, height: h), said["moving"] as? Bool ?? false) }
-    case "raise": raise(id)
+    case "raise": raise(id, front: said["front"] as? Bool ?? false)
+    case "aim": if let x = number("x"), let y = number("y"), let left = number("left"), let top = number("top"), let w = number("w"), let h = number("h"), let scale = number("scale"), w >= 1, h >= 1, scale > 0.01 { take(aim: Aim(id: id, number: (said["number"] as? NSNumber)?.intValue ?? 0, picture: CGRect(x: left, y: top, width: w, height: h), scale: scale, at: CGPoint(x: x, y: y))) }
+    case "loose": if aim?.id == id { loose() }
+    case "click": if aim?.id == id { click() }
     case "fetch": fetch(id)
-    case "shot": shoot(id, (said["number"] as? NSNumber)?.intValue ?? 0)
+    case "live": watch(id, (said["number"] as? NSNumber)?.intValue ?? 0, Int(number("w") ?? 0), Int(number("h") ?? 0))
+    case "next": lives[id]?.next()
     case "pictures": beg(id)
     case "back": wanted[id] = nil; giveBack(id)
     default: break

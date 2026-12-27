@@ -119,7 +119,7 @@ test('a player is on a page of its own that may show that one site and nothing e
   assert.match(playerAt({ from: 'twitch', id: 'ada' }, { origin: 'http://127.0.0.1:4848' }), /parent=127\.0\.0\.1/); assert.match(playerAt({ from: 'youtube', id: ID, start: 5 }, { origin: 'http://localhost:1', start: 40 }), /start=40/); assert.match(playerAt({ from: 'vimeo', id: '76979871/abc123def0' }, { origin: 'http://localhost:1' }), /video\/76979871\?h=abc123def0/);
 });
 test("the board's page still shows only its own pages, and a drawing none at all", (t) => {
-  assert.match(readFileSync(new URL('../server/main.mjs', import.meta.url), 'utf8'), /const PAGE_CSP = "[^"]*connect-src 'self'; frame-src 'self';[^"]*"/); const dataDir = mkdtempSync(join(tmpdir(), 'manifest-video-')); t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  assert.match(readFileSync(new URL('../server/main.mjs', import.meta.url), 'utf8'), /const PAGE_CSP = "[^"]*connect-src 'self' manifest-live:; frame-src 'self';[^"]*"/); const dataDir = mkdtempSync(join(tmpdir(), 'manifest-video-')); t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const visuals = createVisuals({ dataDir, port: 4852 }); const res = { writeHead(status, headers) { this.csp = Object.entries(headers).find(([k]) => /security-policy/i.test(k))[1]; }, end() {} }; visuals.serve(visuals.save(`<iframe src="https://www.youtube.com/embed/${ID}"></iframe>`), new URLSearchParams(), res);
   assert.match(res.csp, /default-src 'none'/); assert.match(res.csp, /connect-src 'none'/); assert.doesNotMatch(res.csp, /frame-src (?!'none')|child-src (?!'none')|allow-same-origin/);
 });

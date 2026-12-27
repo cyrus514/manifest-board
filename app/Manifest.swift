@@ -226,6 +226,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let setup = WKWebViewConfiguration()
         setup.mediaTypesRequiringUserActionForPlayback = [] // "play that video" is said or typed, so there is no click on the player itself
         setup.preferences.isElementFullscreenEnabled = true
+        let pictures = Pictures(page: "http://localhost:\(port)")
+        setup.setURLSchemeHandler(pictures, forURLScheme: Pictures.scheme) // the windows of other apps on the board
         web = WKWebView(frame: .zero, configuration: setup)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -237,7 +239,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         both.addSubview(web)
         window.contentView = both
         window.initialFirstResponder = web
-        apps = Apps(over: web, in: both, keep: dataFolder == nil)
+        apps = Apps(over: web, in: both, pictures: pictures, keep: dataFolder == nil)
         voice = Voice(web: web, port: port, tools: tools)
         voice.isHere = { [weak self] in self?.apps.isHere ?? NSApp.isActive }
         notice = Notice(over: window)
@@ -269,6 +271,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
          {"trigger":{"url-filter":"^http://localhost:\(port)/"},"action":{"type":"ignore-previous-rules"}},
          {"trigger":{"url-filter":"^http://127\\\\.0\\\\.0\\\\.1:\(port)/"},"action":{"type":"ignore-previous-rules"}},
+         {"trigger":{"url-filter":"^\(Pictures.scheme):"},"action":{"type":"ignore-previous-rules"}},
          {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
          {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}\(videos)]
         """

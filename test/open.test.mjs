@@ -57,7 +57,7 @@ test('where a page lies, and what is cut out of it', async () => {
   assert.deepEqual(pageBox({ x: 100, y: 50, w: 962, h: 680 }, { x: 10, y: 20, z: 1 }, size), { x: 111, y: 112, w: 960, h: 637 }); const half = pageBox({ x: 100, y: 50, w: 962, h: 680 }, { x: 0, y: 0, z: 0.5 }, size); assert.deepEqual([half.w, half.y], [480, 67], 'the head keeps its size when far away');
   assert.deepEqual(holesIn({ x: 100, y: 100, w: 400, h: 300 }, [{ x: 0, y: 0, w: 150, h: 150, r: 999 }, { x: 600, y: 0, w: 10, h: 10 }, { x: 200, y: 200, w: 0, h: 0 }]), [[-100, -100, 150, 150, 75]]);
   // The head is drawn by the styles, so both have to say the same.
-  const css = readFileSync(new URL('../web/apps.css', import.meta.url), 'utf8'); assert.match(css, /--grow: max\(1, min\(1 \/ var\(--scale\), var\(--h, 680\) \* 0\.33 \/ 42\)\)/); assert.match(css, /inset: calc\(42px \* var\(--grow\)\) 0 0/);
+  const css = readFileSync(new URL('../web/apps.css', import.meta.url), 'utf8'); assert.match(css, /\.is-window \{ --grow: 1; \}/, 'a window has the whole rest of its card'); assert.match(css, /--far: max\(1, min\(1 \/ var\(--scale\), var\(--h, 680\) \* 0\.33 \/ 42\)\)/); assert.match(css, /inset: calc\(42px \* var\(--grow\)\) 0 0/);
 });
 
 /* ---- Windows of apps on this Mac ---- */
@@ -107,19 +107,14 @@ test('a card names an app of the Mac, never a path', () => {
   const card = (app) => { const b = emptyBoard(); applyOps(b, [{ op: 'add', item: { id: 'a', type: 'app', title: 'x', app, x: 0, y: 0, w: 960, h: 680 } }]); return b; };
   for (const mac of ['../../bin/sh', '/bin/sh', '.hidden', 'a:b', '<b>', 7, 'x'.repeat(81)]) assert.throws(() => card({ mac }), /not the name of an app/, String(mac)); assert.throws(() => card({ mac: 'Safari', url: 'file:///etc' }), /plain https/); assert.throws(() => card({}), /plain https/); card({ mac: 'Notes' });
 });
-test('a window goes along with its card in the size it has', async () => {
-  globalThis.window ??= {}; const { carried } = await import('../web/js/board/apps.js'); const last = { dx: 0, dy: 40, w: 700, h: 500, z: 1 };
-  assert.deepEqual(carried({ x: 130.4, y: 20 }, last, 1), { x: 130, y: 60, w: 700, h: 500 }); assert.equal(carried({ x: 130, y: 20 }, last, 0.9), null, 'in another size the app has to draw itself again'); assert.equal(carried({ x: 0, y: 0 }, null, 1), null);
+test('a window has the size of its card at 100 %, and its picture lies on the card whatever the board looks like', async () => {
+  const { cardOf, insideOf, pictureBox } = await import('../web/js/board/live.js'); const it = { x: 40, y: 20, w: 960, h: 680 }; assert.deepEqual(insideOf(it), { w: 958, h: 636 });
+  assert.deepEqual(cardOf(it, { w: 958, h: 636 }), { w: 960, h: 680, scale: 1 }); assert.deepEqual(cardOf(it, { w: 1916, h: 900 }), { w: 960, h: 494, scale: 0.5 }, 'an app that does not get as small is shown smaller, all of it'); assert.deepEqual(cardOf(it, { w: 232, h: 408 }), { w: 234, h: 452, scale: 1 }, 'a small one is not blown up');
+  for (const z of [0.2, 0.5, 0.83, 1, 2.4]) { const box = pictureBox({ ...it, ...cardOf(it, { w: 1100, h: 700 }) }, { x: 13, y: -7, z }, { left: 0, top: 0 }); assert.ok(Math.abs(box.w / box.h - 1100 / 700) < 1e-3, 'no zoom changes its proportions'); assert.ok(Math.abs(box.x - (13 + 41 * z)) < 1e-9 && Math.abs(box.y - (-7 + 63 * z)) < 1e-9); }
 });
-test('with pictures a window fills its card or waits behind the board, and never changes its size on the way', async () => {
-  globalThis.window ??= {}; const { wholeOf, pictureWidth } = await import('../web/js/board/apps.js'); const page = { x: 100.4, y: 100, w: 900, h: 600 }; const view = { x: 0, y: 0, w: 1440, h: 900 }; const all = { x: 100, y: 100, w: 900, h: 600 };
-  assert.deepEqual(wholeOf(page, [], view), all); assert.deepEqual(wholeOf(page, [{ x: 0, y: 695, w: 1440, h: 200 }, { w: 0, h: 0 }], view), all, 'a hair is no cover');
-  assert.equal(wholeOf(page, [{ x: 0, y: 640, w: 1440, h: 200 }], view), null); assert.equal(wholeOf({ ...page, x: -20 }, [], view), null); assert.equal(wholeOf({ ...page, y: 320 }, [], view), null); assert.equal(wholeOf({ ...page, w: 300 }, [], view), null);
-  assert.equal(pictureWidth({ w: 480, h: 300, z: 0.5 }, { w: 962 }), 960, 'as wide as the window'); assert.equal(pictureWidth({ w: 700, h: 500, z: 1 }, { w: 962 }), 700, 'one that stayed small is not blown up'); assert.equal(pictureWidth({ w: 1200, h: 800, z: 1 }, { w: 962 }), 960);
-});
-test('without pictures a window gets the largest part of its card that nothing covers', async () => {
-  globalThis.window ??= {}; const { freeOf } = await import('../web/js/board/apps.js');
-  const page = { x: 100, y: 100, w: 900, h: 600 }; const view = { x: 0, y: 0, w: 1440, h: 900 }; assert.deepEqual(freeOf(page, [], view), page); assert.deepEqual(freeOf(page, [{ x: 0, y: 640, w: 1440, h: 200 }], view), { x: 100, y: 100, w: 900, h: 540 });
-  assert.deepEqual(freeOf(page, [{ x: 800, y: 0, w: 400, h: 900 }, { x: 0, y: 0, w: 1440, h: 130 }, { w: 0, h: 0 }], view), { x: 100, y: 130, w: 700, h: 570 }); assert.deepEqual(freeOf({ ...page, x: -200 }, [], view), { x: 0, y: 100, w: 700, h: 600 });
-  assert.equal(freeOf({ ...page, x: -700 }, [], view), null); assert.equal(freeOf(page, [{ x: 0, y: 0, w: 1440, h: 900 }], view), null); assert.equal(freeOf(page, [{ x: 400, y: 0, w: 200, h: 900 }], view), null); assert.equal(freeOf({ x: 0, y: 0, w: 300, h: 200 }, [], view), null);
+test('the live picture asks for one after the other, and stops when its card is gone', async () => {
+  const { createLive } = await import('../web/js/board/live.js'); globalThis.createImageBitmap ??= async (blob) => ({ width: blob.size, height: 1, close() {} }); const asked = []; const drawn = []; let n = 0; const wait = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
+  const get = async (url, { signal }) => { asked.push(url); await wait(2); if (signal.aborted) throw new Error('aborted'); if (n >= 3) return new Promise(() => {}); n += 1; return { status: 200, blob: async () => new Blob(['x'.repeat(n)]), headers: new Headers({ 'x-picture': String(n * 10) }) }; };
+  const canvas = { width: 0, height: 0, getContext: () => ({ transferFromImageBitmap: (b) => drawn.push(b.width) }) }; const live = createLive({ busy: () => false, get }); live.start('a', canvas); assert.equal(live.runs('a'), false, 'not before it is known where they come from');
+  live.from('manifest-live://board/k'); live.start('a', canvas); live.start('a', canvas); for (let i = 0; i < 100 && asked.length < 4; i += 1) await wait(20); assert.deepEqual(asked, [0, 10, 20, 30].map((after) => `manifest-live://board/k/a?after=${after}`)); assert.deepEqual(drawn, [1, 2, 3]); assert.equal(canvas.width, 3); live.stop('a'); assert.equal(live.runs('a'), false);
 });

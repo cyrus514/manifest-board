@@ -179,7 +179,8 @@ export function createItems(ctx) {
   function place(view, it = item(view.id)) {
     if (!it) return;
     if (view.type === 'arrow') { route(view, it); return; }
-    const box = view.type === 'ink' ? inkBox(it) : { x: it.x, y: it.y, w: it.w, h: view.type === 'text' ? view.needs || it.h : Math.max(it.h, view.needs) };
+    const fit = view.fit?.(it); // the card of another app's window has that window's size
+    const box = view.type === 'ink' ? inkBox(it) : { x: it.x, y: it.y, w: fit?.w || it.w, h: fit?.h || (view.type === 'text' ? view.needs || it.h : Math.max(it.h, view.needs)) };
     const old = view.box; view.box = box;
     if (old.x !== box.x || old.y !== box.y || !view.placed) view.el.style.transform = `translate(${box.x}px, ${box.y}px)`;
     if (old.w !== box.w || old.h !== box.h || !view.placed) { view.el.style.width = `${box.w}px`; view.el.style.height = `${box.h}px`; view.drawn = null; }

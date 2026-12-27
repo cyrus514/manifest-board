@@ -79,6 +79,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
     private weak var board: WKWebView?
     private let overlay = Overlay()
     private let keep: Bool
+    private let pictures: Pictures
     private var panes: [String: Pane] = [:]
     private var windows: [WKWebView: NSWindow] = [:] // what a page opened, such as a sign-in
     private var rules: WKContentRuleList?
@@ -90,14 +91,15 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
     private static let store = UUID(uuidString: "6D3B2C1E-5A0F-4E7B-9C64-8F1D2A7E4B90")!
 
     /// `keep` is off while trying things out: then everything is forgotten when the app ends.
-    init(over board: WKWebView, in root: NSView, keep: Bool) {
+    init(over board: WKWebView, in root: NSView, pictures: Pictures, keep: Bool) {
         self.board = board
         self.keep = keep
+        self.pictures = pictures
         super.init()
         overlay.frame = root.bounds
         overlay.autoresizingMask = [.width, .height]
         root.addSubview(overlay, positioned: .above, relativeTo: board)
-        neighbours = Neighbours(board: board, tell: { [weak self] in self?.tell($0) })
+        neighbours = Neighbours(board: board, pictures: pictures, tell: { [weak self] in self?.tell($0) })
         board.configuration.userContentController.add(self, name: "apps")
         seal()
     }
@@ -126,14 +128,16 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
             neighbours.lay(all.prefix(12).compactMap { app in
                 guard let id = app["id"] as? String, let name = app["mac"] as? String else { return nil }
                 func number(_ key: String) -> CGFloat { return CGFloat((app[key] as? NSNumber)?.doubleValue ?? 0) }
-                let rect = CGRect(x: number("x"), y: number("y"), width: number("w"), height: number("h"))
+                func rect(_ list: [NSNumber]) -> CGRect? { return list.count < 4 ? nil : CGRect(x: list[0].doubleValue, y: list[1].doubleValue, width: list[2].doubleValue, height: list[3].doubleValue) }
+                let use = app["use"] as? Bool ?? false ? rect(app["at"] as? [NSNumber] ?? []) : nil, holes = (app["holes"] as? [[NSNumber]] ?? []).compactMap { rect($0) }
                 // An address only of the kind a page here may have, and only as an address: the browser gets it as a word of its own.
                 let url = (app["url"] as? String).map { text in URL(string: text).flatMap { Apps.isOutside($0) ? $0.absoluteString : nil } ?? "refused" }
-                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, rect: rect, show: (app["show"] as? Bool ?? false) && rect.width >= 1 && rect.height >= 1, moving: app["moving"] as? Bool ?? false)
+                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, size: CGSize(width: max(1, number("w")), height: max(1, number("h"))), wide: Int(max(0, min(8000, number("px")))), show: app["show"] as? Bool ?? false, use: use, holes: holes.map { $0.offsetBy(dx: use?.minX ?? 0, dy: use?.minY ?? 0) })
             })
             lay(all.filter { $0["mac"] == nil })
             return
         }
+        if what == "live" { tell(["type": "live", "from": pictures.from]); return }
         if what == "quiet" {
             quiet = body["on"] as? Bool ?? false
             for pane in panes.values { pane.web.setAllMediaPlaybackSuspended(quiet) {} }
