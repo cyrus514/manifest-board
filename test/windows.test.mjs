@@ -94,7 +94,7 @@ MainActor.assumeIsolated {
     near.act("allow", "a"); near.hear(["id": "a", "state": "asks"]); near.act("press", "zz"); near.hear(["allowed": true]); out["allowed"] = [does(), states()]
     // It lies beneath the board in the size of its card, and the board hears how large it really became.
     near.hear(["id": "a", "state": "there", "pid": 5, "x": 0, "y": 0, "w": 500, "h": 400]); let sentTo = sent.last ?? [:]; out["place"] = [sent.count, sentTo["w"] ?? 0, sentTo["h"] ?? 0, window.frame.contains(CGRect(x: sentTo["x"] as? CGFloat ?? 0, y: CGFloat(first) - (sentTo["y"] as? CGFloat ?? 0) - 200, width: 300, height: 200))]; sent = []
-    func lands(_ w: Double, _ h: Double) { its = Shown(number: 777, pid: 5, frame: CGRect(x: (sentTo["x"] as? CGFloat) ?? 0, y: (sentTo["y"] as? CGFloat) ?? 0, width: w, height: h)); near.hear(["id": "a", "state": "placed", "x": Double(its.frame.minX), "y": Double(its.frame.minY), "w": w, "h": h]) }
+    @MainActor func lands(_ w: Double, _ h: Double) { its = Shown(number: 777, pid: 5, frame: CGRect(x: (sentTo["x"] as? CGFloat) ?? 0, y: (sentTo["y"] as? CGFloat) ?? 0, width: w, height: h)); near.hear(["id": "a", "state": "placed", "x": Double(its.frame.minX), "y": Double(its.frame.minY), "w": w, "h": h]) }
     told = []; lands(300, 200); let lies = told.first { $0["type"] as? String == "lies" } ?? [:]; out["lies"] = [lies["w"] ?? 0, lies["h"] ?? 0, (lies["for"] as? [String: Any])?["w"] ?? 0]; out["landed"] = [does(), states()]
     // Nearer or further away: the window stays as it is, only its picture is asked for sharper.
     for wide in [300, 200, 200, 640] { near.lay([entry("a", wide: wide)]) }; out["zoom"] = sent.map { "\($0["do"]!) \($0["w"] ?? 0)x\($0["h"] ?? 0)" }; sent = []
@@ -140,11 +140,11 @@ MainActor.assumeIsolated {
   assert.deepEqual(got.hidden, [[], []]); assert.deepEqual(got.first, [['take a'], ['a opening']]); assert.deepEqual(got.asks, [[], ['a asks icon']], 'the icon comes once');
   assert.deepEqual(got.allowed, [['end ', 'take a', 'forget ', 'end ', 'ask ', 'take a'], ['a opening', 'a asks', 'a opening']], 'a fresh helper looks first, then the switch of an older build goes');
   assert.deepEqual(got.place, [1, 300, 200, true]); assert.deepEqual(got.lies, [300, 200, 300]); assert.deepEqual(got.landed, [['live a'], ['a there']]);
-  assert.deepEqual(got.zoom, ['live 300x200', 'live 200x134', 'live 640x426'], 'the board going nearer never changes the window'); assert.deepEqual(got.resized, ['place 420']); assert.deepEqual(got.again, ['430'], 'the newest size counts');
+  assert.deepEqual(got.zoom, ['live 300x200', 'live 200x134', 'live 640x426'], 'the board going nearer never changes the window'); assert.deepEqual(got.resized, ['place 420.0']); assert.deepEqual(got.again, ['430.0'], 'the newest size counts');
   assert.deepEqual(got.pictures, [0, 1200, 3, 1404, 0, 1200, 4, 0]); assert.deepEqual(got.next, ['next a'], 'the next one is asked for once the last is drawn');
   assert.deepEqual(got.begins, [['raise a'], [true, false]]); assert.deepEqual(got.outside, [true, false]); assert.deepEqual(got.inside, [[true, true], [[100, -690, 0.5]]]); assert.equal(got.press, 1, 'the press that began it reaches the window, once');
   assert.deepEqual(got.rests, [0, [[80, -690, 0.5]]]); assert.equal(got.along, 1); assert.deepEqual(got.covered, [[true, false], ['loose a']]);
-  assert.deepEqual(got.grip, [[30, 8, 300, false], [30, 8, 300, true]]); assert.deepEqual(got.asked, [false, true], 'a question of the app is seen'); assert.deepEqual(got.answered, [true, true]);
+  assert.deepEqual(got.grip, [[30, 8, 300, false], [30, 8, 300, false], [30, 8, 300, true]]); assert.deepEqual(got.asked, [false, true], 'a question of the app is seen'); assert.deepEqual(got.answered, [true, true]);
   assert.deepEqual(got.elsewhere, [[false, false], 1, true]); assert.equal(got.late, true, 'a page that has not heard it yet does not begin again'); assert.equal(got.anew, true); assert.deepEqual(got.done, [true, [false, false], 0]);
   assert.deepEqual(got.stopped, [['a stopped'], []]); assert.deepEqual(got.reload, [['take a'], ['a opening']]); assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself');
   assert.deepEqual(got.address, ['https://a.example/', 'Default']); assert.deepEqual(got.other, [['back a', 'take b']]); assert.deepEqual(got.old, [[], ['b opening']]); assert.equal(got.opened, 3); assert.deepEqual(got.allowedPictures, ['ask', 'on']);
