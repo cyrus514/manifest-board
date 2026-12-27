@@ -190,6 +190,12 @@ final class Notice: NSObject {
     @objc private func press(_ sender: NSButton) { if choices.indices.contains(sender.tag) { choices[sender.tag].1() } }
 }
 
+/// The board's page. The first press on a window of an app that is not in front only brings it there, unless this says otherwise.
+final class Page: WKWebView {
+    var takesFirst: () -> Bool = { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { return takesFirst() || super.acceptsFirstMouse(for: event) }
+}
+
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     private var window: NSWindow!
     private var web: WKWebView!
@@ -228,7 +234,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         setup.preferences.isElementFullscreenEnabled = true
         let pictures = Pictures(page: "http://localhost:\(port)")
         setup.setURLSchemeHandler(pictures, forURLScheme: Pictures.scheme) // the windows of other apps on the board
-        web = WKWebView(frame: .zero, configuration: setup)
+        let page = Page(frame: .zero, configuration: setup)
+        page.takesFirst = { [weak self] in self?.apps?.isWorking ?? false }
+        web = page
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = false

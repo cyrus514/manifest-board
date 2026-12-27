@@ -170,6 +170,7 @@ final class Neighbours {
         let began = Date()
         var front = false // its app has come to the front
         var asked = false // once more, in another way
+        var lost = Date.distantFuture // since when the board has the front again
         var through = false // the pointer goes to the window now
         var pointer = CGPoint(x: -1, y: -1), since = Date.distantPast // where it is, and since when
         var aimed: CGRect?, at: CGPoint? // for which picture the window was put where
@@ -179,6 +180,12 @@ final class Neighbours {
         var moved = false // by their own hand since then
         var looked = Date.distantPast
         var below = false // the board lies beneath a question of that app
+        var strayed = false // its window left the place where it waits
+        var raised = false // its app was told to come to the front
+        var opened = Date.distantFuture
+        var came = Date.distantFuture
+        var open = false // presses really go through: its window lies right, and no other one over it there
+        var tried = false, bare = false // the question hangs on its window, so nothing gets between the two and the window itself is in front
     }
     private(set) var cards: [String: Card] = [:]
     private(set) var use: Use?
@@ -267,6 +274,8 @@ final class Neighbours {
             if use?.id == now.id { use?.picture = picture; use?.holes = now.holes } else { finish(left: false); begin(now.id, picture, now.holes) }
         } else if now == nil, use != nil { finish(left: false, home: true) } // "zoom out" or "delete it", said while they work in that window: the board is what they want now
     }
+    /// A press beside the card in use is meant for the board, although another app has the keys. macOS would only bring the board forward with it.
+    var isWorking: Bool { return use != nil }
     /// Whether the person is at the board: in it, or in a window through it.
     var isHere: Bool { return NSApp.isActive || (use.map { $0.front && $0.pid == front() } ?? false) }
     func has(_ id: String) -> Bool { return cards[id] != nil }
@@ -522,8 +531,6 @@ final class Neighbours {
         let known = all.enumerated().filter { $0.element.pid == card.pid && !($0.offset < its && all[its].frame.contains($0.element.frame)) }.map { $0.element.number }
         use = Use(id: id, pid: card.pid, known: Set(known + [card.number]), picture: picture, holes: holes)
         window.level = .floating
-        send?(["do": "raise", "id": id])
-        if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { NSApp.yieldActivation(to: app); app.activate(from: .current) }
         let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
         RunLoop.main.add(timer, forMode: .common)
         clock = timer
@@ -541,6 +548,7 @@ final class Neighbours {
             // In its new level it would lie over the app they went on to.
             if NSApp.isActive { window.orderFront(nil) } else if home { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) } else if let number = cards[one.id]?.number, number != 0 { window.order(.above, relativeTo: number) }
         }
+        if one.strayed || one.bare || one.moved { cards[one.id]?.sent?.origin = CGPoint(x: -99_999, y: 0) } // it followed the pointer, and goes back to where it waits
         if left { refused = one.id; tell(["type": "left", "id": one.id]) }
         settle()
     }
@@ -549,22 +557,40 @@ final class Neighbours {
         if abs(scale - 1) < 0.002 { return CGPoint(x: picture.minX.rounded(), y: picture.minY.rounded()) }
         return CGPoint(x: (pointer.x - (pointer.x - picture.minX) / scale).rounded(), y: (pointer.y - (pointer.y - picture.minY) / scale).rounded())
     }
+    /// A card can reach over the edge of the board, its window may not: there it would be seen. The helper works out the difference.
+    nonisolated static func within(_ at: CGPoint, _ size: CGSize, _ board: CGRect) -> CGPoint {
+        return CGPoint(x: size.width > board.width ? at.x : min(max(at.x, board.minX), board.maxX - size.width).rounded(), y: size.height > board.height ? at.y : min(max(at.y, board.minY), board.maxY - size.height).rounded())
+    }
     /// Where in the list another window of that app is that came over the one on the card since: mostly it asks something.
     nonisolated static func question(_ all: [Shown], window: Int, pid: pid_t, known: Set<Int>) -> Int? {
         guard let its = all.firstIndex(where: { $0.number == window }) else { return nil }
         return all[..<its].lastIndex { $0.pid == pid && !known.contains($0.number) && $0.frame.width >= 40 && $0.frame.height >= 40 }
     }
+    /// Whether a window of another app lies between the board and this one, right under the pointer.
+    nonisolated static func isCovered(_ all: [Shown], board: Int, window: Int, pid: pid_t, _ at: CGPoint) -> Bool {
+        guard let own = all.firstIndex(where: { $0.number == board }), let its = all.firstIndex(where: { $0.number == window }), own < its else { return false }
+        return all[own..<its].contains { $0.number != board && $0.pid != pid && $0.frame.contains(at) }
+    }
     func tick() {
         guard var one = use else { return }
         guard let card = cards[one.id], card.held, card.number != 0, let real = card.real, let window = board?.window, let picture = onScreen(one.picture), let room = onScreen(board?.bounds ?? .zero) else { finish(); return }
         let id = one.id, now = Date(), who = front(), age = now.timeIntervalSince(one.began)
-        if who == one.pid { one.front = true } else if one.front, age > 0.8 { finish(); return } else {
+        // Not before the board surely floats, or the window would be seen over it for a moment.
+        if !one.raised {
+            guard age > 0.03 else { return }
+            one.raised = true
+            use = one
+            send?(["do": "raise", "id": id])
+            if let app = NSRunningApplication(processIdentifier: card.pid), card.pid > 0 { NSApp.yieldActivation(to: app); app.activate(from: .current) }
+        }
+        if who == one.pid { if !one.front { one.came = now }; one.front = true } else if one.front, age > 0.8 { finish(); return } else {
             // The second press of a double one can come to the board, which takes the front again.
+            if one.front { one.lost = now }
             one.front = false
-            if age > (one.asked ? 2 : 0.4) { if one.asked { finish(); return }; one.asked = true; send?(["do": "raise", "id": id, "front": true]) }
+            if one.asked ? age > 2 : age > 0.4 || now.timeIntervalSince(one.lost) > 0.03 { if one.asked { finish(); return }; one.asked = true; send?(["do": "raise", "id": id, "front": true]) }
         }
         let at = pointer(), down = isPressed()
-        if down, one.through {
+        if down, one.open {
             // A press stays with the window it began in. Perhaps they take the window itself by its upper edge or a corner: then its card goes along.
             guard let there = frame(card.number) else { use = one; return }
             if let grip = one.grip { if one.moved || abs(there.minX - grip.minX) >= 1 || abs(there.minY - grip.minY) >= 1 || there.size != grip.size { one.moved = true; moved(id, grip, there, false) } } else { one.grip = there }
@@ -576,30 +602,40 @@ final class Neighbours {
             if one.moved { one.moved = false; one.aimed = nil; let there = frame(card.number) ?? real; cards[id]?.real = there; if there.size != real.size { cards[id]?.sent = nil }; moved(id, grip, there, true) }
         }
         if down { use = one; return } // one that began on the board stays there
-        let inside = one.front && picture.contains(at) && room.contains(at) && !one.holes.contains { onScreen($0)?.contains(at) ?? false }
+        let inside = one.front && !one.bare && picture.contains(at) && room.contains(at) && !one.holes.contains { onScreen($0)?.contains(at) ?? false }
         if inside != one.through {
             one.through = inside
-            window.ignoresMouseEvents = inside
             if !inside { one.aimed = nil; one.at = nil; one.ready = false; send?(["do": "loose", "id": id]) }
         }
         if at != one.pointer { one.pointer = at; one.since = now }
         if inside {
-            let scale = picture.width / real.width, goal = Neighbours.origin(at, picture, scale: scale), rests = now.timeIntervalSince(one.since) > 0.04
+            let scale = picture.width / real.width, goal = Neighbours.within(Neighbours.origin(at, picture, scale: scale), real.size, Neighbours.fromTop(window.frame, first: NSScreen.screens.first?.frame.height ?? 0)), rests = now.timeIntervalSince(one.since) > 0.04
             // While the pointer moves the window stays, and the helper works out the rest. Once it rests the window comes under it, so a menu opens right there.
             if picture != one.aimed || (rests && goal != one.at) {
                 let to = rests || one.at == nil || abs(scale - 1) < 0.002 ? goal : one.at!
                 one.aimed = picture
                 one.at = to
+                one.strayed = true
                 send?(["do": "aim", "id": id, "number": card.number, "x": to.x, "y": to.y, "left": picture.minX, "top": picture.minY, "w": picture.width, "h": picture.height, "scale": scale])
             }
-            if one.ready, let press = one.press { one.press = nil; if age < 1.5, abs(press.x - at.x) < 6, abs(press.y - at.y) < 6 { send?(["do": "click", "id": id]) } }
+            // The press goes on a moment later: until macOS really lets it through, the board would get it itself and come to the front.
+            // And the board can come to the front once more by the press that began this; its app would lose this one then.
+            // The window of the card before can still lie over it for a moment, and a press would go to that one.
+            if one.ready, !one.open || now.timeIntervalSince(one.looked) > 0.25 { one.open = !Neighbours.isCovered(look(), board: window.windowNumber, window: card.number, pid: one.pid, at) }
+            if one.open, now.timeIntervalSince(one.opened) > 0.06, now.timeIntervalSince(one.came) > 0.1, let press = one.press { one.press = nil; if age < 1.5, abs(press.x - at.x) < 6, abs(press.y - at.y) < 6 { send?(["do": "click", "id": id]) } }
         }
+        if !inside || !one.ready { one.open = false }
+        if window.ignoresMouseEvents != one.open { window.ignoresMouseEvents = one.open; one.opened = now }
         if now.timeIntervalSince(one.looked) > 0.25 {
             one.looked = now
             // Then the board lies between the two, so the question is seen and the window is not.
             let all = look(), question = Neighbours.question(all, window: card.number, pid: one.pid, known: one.known)
             if (question != nil) != one.below { one.below = question != nil; window.level = one.below ? .normal : .floating }
-            if let question, let its = all.firstIndex(where: { $0.number == card.number }), let own = all.firstIndex(where: { $0.number == window.windowNumber }), !(question < own && own < its) { window.order(.above, relativeTo: card.number) }
+            if question == nil { one.tried = false; one.bare = false }
+            if let question, let its = all.firstIndex(where: { $0.number == card.number }), let own = all.firstIndex(where: { $0.number == window.windowNumber }) {
+                if one.bare { if own < its { window.order(.below, relativeTo: card.number) } }
+                else if !(question < own && own < its) { if one.tried { one.bare = true; window.order(.below, relativeTo: card.number) } else { one.tried = true; window.order(.above, relativeTo: card.number) } }
+            }
         }
         use = one
     }

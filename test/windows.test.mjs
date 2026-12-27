@@ -44,11 +44,13 @@ func at(_ x: Double) -> CGRect { return CGRect(x: x, y: 10, width: 500, height: 
 // Window 1 was there, 2 is the small one, 3 came at the same moment.
 out["new"] = [opened([at(0), at(50)], before: [1], now: [1: at(0), 2: at(50)]), opened([at(0)], before: [1], now: [1: at(0)]), opened([at(0), at(50), at(90)], before: [1], now: [1: at(0), 2: at(50), 3: at(90)]), opened([at(0)], before: [1], now: [1: at(0), 2: at(0)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: CGRect(x: 0, y: 0, width: 1920, height: 38)])].map { $0 ?? -1 }
 aim = Aim(id: "a", number: 0, picture: CGRect(x: 100, y: 100, width: 500, height: 300), scale: 0.5, at: CGPoint(x: 40, y: 60))
-func steered(_ kind: CGEventType, _ x: Double, _ y: Double) -> [Double] { let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!; steer(kind, e); return [Double(e.location.x), Double(e.location.y)] }
-out["steer"] = [steered(.mouseMoved, 200, 150), steered(.leftMouseDown, 200, 150), steered(.leftMouseDragged, 210, 150), steered(.leftMouseUp, 700, 150), steered(.mouseMoved, 700, 150), steered(.leftMouseDown, 700, 150), steered(.leftMouseDragged, 690, 150)]
+var carried: [[Double]] = []; drag = { _, _, to, _ in carried.append([Double(to.x), Double(to.y)]) }
+func steered(_ kind: CGEventType, _ x: Double, _ y: Double) -> [Double] { let made = kind == .scrollWheel ? .mouseMoved : kind, e = CGEvent(mouseEventSource: nil, mouseType: made, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!; steer(kind, e); return [Double(e.location.x), Double(e.location.y)] + (e.type == made ? [] : [Double(e.type.rawValue)]) }
+out["steer"] = [steered(.mouseMoved, 200, 150), steered(.leftMouseDown, 200, 150), steered(.leftMouseDragged, 210, 150), steered(.leftMouseUp, 700, 150), steered(.mouseMoved, 700, 150), steered(.leftMouseDown, 700, 150), steered(.leftMouseDragged, 690, 150), steered(.scrollWheel, 200, 150)]
+out["carried"] = carried
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 ` });
-  assert.deepEqual(got.steer, [[240, 160], [240, 160], [260, 160], [1240, 160], [700, 150], [700, 150], [690, 150]], 'the pointer is over the same thing in the window as in its picture, and nowhere else is it touched');
+  assert.deepEqual(got.steer, [[200, 150], [240, 160], [210, 150, 5], [1240, 160], [700, 150], [700, 150], [690, 150], [240, 160]], 'a click and the wheel go where the thing under the pointer is in the window, the pointer itself stays, and nothing outside the picture is touched'); assert.deepEqual(got.carried, [[220, 100]], 'a drag goes to the window by itself');
   assert.deepEqual(got.later, [0, 2, 1], 'a place that is waited for is answered, also when the card moves on at once');
   assert.deepEqual(got.new, [1, -1, -1, -1, -1, -1, 0], 'only a window that surely was opened for the card is taken, because it is closed again with it');
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
@@ -78,6 +80,8 @@ MainActor.assumeIsolated {
     out["question"] = [[one(7, 9), one(1, 1), one(5, 9)], [one(1, 1), one(7, 9), one(5, 9)], [one(1, 1), one(6, 9), one(8, 3), one(5, 9), one(7, 9)]].map { Neighbours.question($0, window: 5, pid: 9, known: [5, 6]) ?? -1 }
     let p = CGPoint(x: 300, y: 200), pic = CGRect(x: 100, y: 100, width: 400, height: 300)
     out["origin"] = [Neighbours.origin(p, pic, scale: 1), Neighbours.origin(p, pic, scale: 0.5), Neighbours.origin(p, pic, scale: 2)].map { [Double($0.x), Double($0.y)] }
+    let edge = CGRect(x: 240, y: 98, width: 1440, height: 932)
+    out["within"] = [Neighbours.within(CGPoint(x: 492, y: -29), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 1600, y: 900), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 300, y: 200), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 0, y: 0), CGSize(width: 1500, height: 408), edge)].map { [Double($0.x), Double($0.y)] }
 
     let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)); window.contentView = view
@@ -111,16 +115,21 @@ MainActor.assumeIsolated {
     let at = CGRect(x: 50, y: 60, width: 150, height: 100), hole = CGRect(x: 180, y: 60, width: 20, height: 100); func inUse(_ x: Double = 50) -> [Neighbours.Entry] { return [entry("a", use: at.offsetBy(dx: x - 50, dy: 0), holes: [hole])] }
     func state() -> [Any] { return [window.level == .floating, window.ignoresMouseEvents] }
     func aims() -> [[Double]] { defer { sent = [] }; return sent.filter { $0["do"] as? String == "aim" }.map { [Double($0["x"] as! CGFloat), Double($0["y"] as! CGFloat) - first, Double($0["scale"] as! CGFloat)] } }
-    near.lay(inUse()); near.act("press", "a"); out["begins"] = [does(), state()]; front = 5; near.tick(); out["outside"] = state(); near.clock?.invalidate()
+    near.lay(inUse()); near.act("press", "a"); out["early"] = does(); usleep(40_000); near.tick(); out["begins"] = [does(), state()]; front = 5; near.tick(); out["outside"] = state(); near.clock?.invalidate()
     pointer = CGPoint(x: 200, y: first - 590); near.tick(); out["inside"] = [state(), aims()]
-    near.hear(["id": "a", "state": "aimed", "x": 100, "y": 0]); near.act("press", "a"); near.tick(); near.tick(); out["press"] = does().filter { $0.hasPrefix("click") }.count
-    pointer.x = 220; near.tick(); let moving = aims().count; usleep(60_000); near.tick(); out["rests"] = [moving, aims()]
+    @MainActor func aimed() { near.hear(["id": "a", "state": "aimed", "x": 100, "y": 0]); near.tick() }
+    // The window of another card still lies over it: the press waits, or that one would get it.
+    let over = Shown(number: 55, pid: 8, frame: CGRect(x: 0, y: 0, width: 3000, height: 3000)); all = [Shown(number: window.windowNumber, pid: 1, frame: .infinite), over, its]; near.act("press", "a"); aimed(); out["between"] = [state(), does().filter { $0.hasPrefix("click") }.count]; all = []
+    near.tick(); usleep(110_000); near.tick(); out["open"] = state(); out["press"] = does().filter { $0.hasPrefix("click") }.count
+    pointer.x = 190; near.tick(); let moving = aims().count; usleep(60_000); near.tick(); out["rests"] = [moving, aims()]
     near.lay(inUse(70)); near.tick(); out["along"] = aims().count; near.lay(inUse()); near.tick(); _ = does()
-    pointer.x = 285; near.tick(); out["covered"] = [state(), does()]; pointer.x = 220; near.tick(); told = []; sent = []
+    pointer.x = 285; near.tick(); out["covered"] = [state(), does()]; pointer.x = 220; near.tick(); aimed(); told = []; sent = []
     // They take the window by its upper edge.
     pressed = true; near.tick(); its = Shown(number: 777, pid: 5, frame: its.frame.offsetBy(dx: 30, dy: 8)); near.tick(); pointer.x = 900; near.tick(); pressed = false; near.tick()
-    out["grip"] = told.filter { $0["type"] as? String == "moved" }.map { [$0["dx"] ?? 0, $0["dy"] ?? 0, $0["w"] ?? 0, $0["done"] ?? 0] as [Any] }; pointer.x = 220; near.tick(); sent = []; told = []
+    out["grip"] = told.filter { $0["type"] as? String == "moved" }.map { [$0["dx"] ?? 0, $0["dy"] ?? 0, $0["w"] ?? 0, $0["done"] ?? 0] as [Any] }; pointer.x = 220; near.tick(); aimed(); sent = []; told = []
     all = [Shown(number: 31, pid: 5, frame: CGRect(x: 0, y: 0, width: 300, height: 90)), Shown(number: window.windowNumber, pid: 1, frame: .infinite), its]; usleep(260_000); near.tick(); out["asked"] = state(); all = []; usleep(260_000); near.tick(); out["answered"] = state()
+    // One that hangs on its window cannot have the board behind it: then the window itself is used, and nothing is worked out for the pointer.
+    for _ in 0..<3 { all = [Shown(number: window.windowNumber, pid: 1, frame: .infinite), Shown(number: 32, pid: 5, frame: CGRect(x: 0, y: 0, width: 300, height: 90)), its]; usleep(260_000); near.tick() }; near.tick(); out["hangs"] = [state(), does().contains("loose a")]; all = []; usleep(260_000); near.tick(); near.tick(); aimed(); out["after"] = state()
     front = 8; usleep(600_000); near.tick(); out["elsewhere"] = [state(), told.filter { $0["type"] as? String == "left" }.count, near.use == nil]; told = []; near.lay(inUse()); out["late"] = near.use == nil; near.lay([entry("a")]); front = 5; near.lay(inUse()); out["anew"] = near.use != nil; near.lay([entry("a")]); out["done"] = [near.use == nil, state(), told.filter { $0["type"] as? String == "left" }.count]; told = []; sent = []
 
     near.hear(["id": "a", "state": "dark", "number": 777, "person": true]); out["stopped"] = [states(), does()]; near.act("reload", "a"); out["reload"] = [does(), states()]
@@ -137,13 +146,14 @@ MainActor.assumeIsolated {
 ` });
   assert.deepEqual(got.flip, [[10, 680, 300, 200], [-1500, -300, 300, 200]]); assert.equal(got.free, true, 'no window covers another completely, so all go on drawing'); assert.deepEqual(got.large, [1914, 1237, 0, 0]); assert.equal(got.beside, true);
   assert.deepEqual(got.question, [0, 1, -1]); assert.deepEqual(got.origin, [[100, 100], [-100, 0], [200, 150]]);
+  assert.deepEqual(got.within, [[492, 98], [1450, 622], [300, 200], [0, 98]], 'a card may reach over the edge of the board, its window not');
   assert.deepEqual(got.hidden, [[], []]); assert.deepEqual(got.first, [['take a'], ['a opening']]); assert.deepEqual(got.asks, [[], ['a asks icon']], 'the icon comes once');
   assert.deepEqual(got.allowed, [['end ', 'take a', 'forget ', 'end ', 'ask ', 'take a'], ['a opening', 'a asks', 'a opening']], 'a fresh helper looks first, then the switch of an older build goes');
   assert.deepEqual(got.place, [1, 300, 200, true]); assert.deepEqual(got.lies, [300, 200, 300]); assert.deepEqual(got.landed, [['live a'], ['a there']]);
   assert.deepEqual(got.zoom, ['live 300x200', 'live 200x134', 'live 640x426'], 'the board going nearer never changes the window'); assert.deepEqual(got.resized, ['place 420.0']); assert.deepEqual(got.again, ['430.0'], 'the newest size counts');
   assert.deepEqual(got.pictures, [0, 1200, 3, 1404, 0, 1200, 4, 0]); assert.deepEqual(got.next, ['next a'], 'the next one is asked for once the last is drawn');
-  assert.deepEqual(got.begins, [['raise a'], [true, false]]); assert.deepEqual(got.outside, [true, false]); assert.deepEqual(got.inside, [[true, true], [[100, -690, 0.5]]]); assert.equal(got.press, 1, 'the press that began it reaches the window, once');
-  assert.deepEqual(got.rests, [0, [[80, -690, 0.5]]]); assert.equal(got.along, 1); assert.deepEqual(got.covered, [[true, false], ['loose a']]);
+  assert.deepEqual(got.early, [], 'its app waits until the board floats'); assert.deepEqual(got.begins, [['raise a'], [true, false]]); assert.deepEqual(got.outside, [true, false]); assert.deepEqual(got.between, [[true, false], 0], 'a press never reaches another window'); assert.deepEqual(got.open, [true, true]); assert.deepEqual(got.hangs, [[false, false], true]); assert.deepEqual(got.after, [true, true]); assert.deepEqual(got.inside, [[true, false], [[100, -690, 0.5]]]); assert.equal(got.press, 1, 'the press that began it reaches the window, once');
+  assert.deepEqual(got.rests, [0, [[110, -690, 0.5]]]); assert.equal(got.along, 1); assert.deepEqual(got.covered, [[true, false], ['loose a']]);
   assert.deepEqual(got.grip, [[30, 8, 300, false], [30, 8, 300, false], [30, 8, 300, true]]); assert.deepEqual(got.asked, [false, true], 'a question of the app is seen'); assert.deepEqual(got.answered, [true, true]);
   assert.deepEqual(got.elsewhere, [[false, false], 1, true]); assert.equal(got.late, true, 'a page that has not heard it yet does not begin again'); assert.equal(got.anew, true); assert.deepEqual(got.done, [true, [false, false], 0]);
   assert.deepEqual(got.stopped, [['a stopped'], []]); assert.deepEqual(got.reload, [['take a'], ['a opening']]); assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself');

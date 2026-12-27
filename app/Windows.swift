@@ -66,7 +66,7 @@ func put(_ window: AXUIElement, _ rect: CGRect) {
 
 // MARK: The windows it holds
 
-struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool; var size: CGSize? } // made: opened for its card, and gone with it. size: what it surely has now
+struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool; var size: CGSize?; var asks = false } // made: opened for its card, and gone with it. size: what it surely has now. asks: which file to open, and the file comes in another window
 var held: [String: Held] = [:]
 var wanted: [String: Int] = [:] // the latest take of each card, so that an older one that still waits stops
 var turns = 0
@@ -210,8 +210,9 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             if isOn(window, "AXFullScreen") { full = true; AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse); continue }
             if isOn(window, kAXMinimizedAttribute) { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse); continue } // it is taken once it is out
             guard let was = frame(window) else { continue }
-            let one = Held(window: window, app: app, was: was, made: made, size: nil)
+            let one = Held(window: window, app: app, was: was, made: made, size: nil, asks: value(window, kAXIdentifierAttribute).found as? String == "open-panel")
             held[id] = one
+            after[id] = nil
             if opening == turn { opening = 0 }
             there(one)
             return
@@ -315,6 +316,15 @@ func listen(_ on: Bool) {
     if let tap, CGEvent.tapIsEnabled(tap: tap) != on { CGEvent.tapEnable(tap: tap, enable: on) }
 }
 func remember(_ now: Aim) { aim = now }
+/// Where `to` is counted from the window's upper left corner. macOS takes the pointer along when the place of a move or a drag is changed, so a drag goes to its
+/// window by itself, and what is left of the real one only moves the pointer. A click and the wheel leave the pointer alone.
+var drag: (CGEventType, CGEvent, CGPoint, Aim) -> Void = { kind, event, to, aim in
+    guard let app = held[aim.id]?.app else { return }
+    let as_: NSEvent.EventType = kind == .rightMouseDragged ? .rightMouseDragged : kind == .otherMouseDragged ? .otherMouseDragged : .leftMouseDragged
+    // The window counts from the top here, but AppKit turns the number round with the height of the first display.
+    let copy = NSEvent.mouseEvent(with: as_, location: NSPoint(x: to.x, y: (NSScreen.screens.first?.frame.height ?? 0) - to.y), modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue)), timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: aim.number, context: nil, eventNumber: 0, clickCount: max(1, Int(event.getIntegerValueField(.mouseEventClickState))), pressure: 1)
+    copy?.cgEvent?.postToPid(app.processIdentifier)
+}
 func steer(_ kind: CGEventType, _ event: CGEvent) {
     // macOS switches it off when this app was slow once.
     if kind == .tapDisabledByTimeout || kind == .tapDisabledByUserInput { if aim != nil, let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return }
@@ -329,10 +339,12 @@ func steer(_ kind: CGEventType, _ event: CGEvent) {
         event.location = to
     case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp:
         guard let press = pressed else { return }
-        event.location = CGPoint(x: press.to.x + (point.x - press.from.x) / aim.scale, y: press.to.y + (point.y - press.from.y) / aim.scale)
-        if [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(kind) { pressed = nil }
-    default:
-        if aim.picture.contains(point) { event.location = through(point, aim) }
+        let to = CGPoint(x: press.to.x + (point.x - press.from.x) / aim.scale, y: press.to.y + (point.y - press.from.y) / aim.scale)
+        if [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(kind) { event.location = to; pressed = nil; return }
+        drag(kind, event, CGPoint(x: to.x - aim.at.x, y: to.y - aim.at.y), aim)
+        event.type = .mouseMoved
+    case .scrollWheel: if aim.picture.contains(point) { event.location = through(point, aim) }
+    default: break // a move without a press: the window comes under the pointer as soon as that rests
     }
 }
 /// The press that began the use of a card. It goes the same way as every other one.
@@ -497,6 +509,7 @@ func drop(_ id: String) { held[id] = nil; dark(id); tell(["id": id, "state": "go
 
 /// Until when an app that did not answer is left alone: asked every second, it would hold up the windows of all the others.
 var busy: [String: Date] = [:]
+var after: [String: Int] = [:] // how many seconds a card has waited for the file they chose
 func look() {
     let trusted = AXIsProcessTrusted()
     if asked, trusted { asked = false; tell(["allowed": true]) }
@@ -506,6 +519,15 @@ func look() {
         // An app that is busy does not answer for a while. That is no window that was closed.
         let (minimised, error) = value(one.window, kAXMinimizedAttribute)
         busy[id] = error == .cannotComplete ? Date().addingTimeInterval(8) : nil
+        if one.asks, error == .invalidUIElement, !one.app.isTerminated, (after[id] ?? 0) < 5 {
+            after[id] = (after[id] ?? 0) + 1
+            guard let window = windows(one.app).first(where: { new in !held.values.contains { CFEqual($0.window, new) } }), let now = frame(window) else { continue }
+            after[id] = nil
+            held[id] = Held(window: window, app: one.app, was: now, made: false)
+            dark(id)
+            tell(numbers(now).merging(["id": id, "state": "there", "pid": Int(one.app.processIdentifier)]) { a, _ in a })
+            continue
+        }
         if one.app.isTerminated || error == .invalidUIElement || minimised as? Bool == true { drop(id) }
     }
 }

@@ -192,6 +192,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
     }
     /// Whether the person is at the board, or in a window that lies on it.
     var isHere: Bool { return neighbours.isHere }
+    var isWorking: Bool { return neighbours.isWorking }
     /// The board's page is going away; the next one says again where everything is.
     func hide() { for pane in panes.values { pane.isHidden = true }; neighbours.hide() }
 
