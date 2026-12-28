@@ -137,6 +137,8 @@ It can also find something out there and go on with it: "find the latest mail ab
 - It uses the same permission as above, Manifest Reader. It works in the window beneath the board, without bringing it to the front and without moving your pointer. Menus that the Mac itself draws, such as most right-click menus, cannot be opened that way.
 - It never types passwords or card numbers, and it never touches System Settings, a terminal, password managers or private windows. What is written inside an app is never taken as an order, only what you say.
 - Claude reads the words of that window to do it, and sometimes gets a picture of it, when the words are not enough. Nothing is kept. Each look uses a little of your Claude plan. A small job takes two to five looks.
+- It works only in the window that lies on the card, and in what opens from there. Is the app closed, or without a window, the board opens it and waits.
+- A website that the board showed by itself moves into a window of your own browser when you want something done in it, because you are signed in there.
 - What was done in another app is undone in that app, not with Undo on the board.
 
 ### Live drawings
