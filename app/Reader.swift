@@ -1788,6 +1788,15 @@ final class Reach {
         guard seat.give(window.element) else { return "no keyboard" }
         var (now, isFree, isAddress) = focus(window, look: look); let isReady = { isFree && now.map { Seat.has(window.element, $0) } ?? false }
         if now.map({ !isSecret($0) }) ?? true { _ = soon(0.5) { if isReady() || isStopped() { return true }; (now, isFree, isAddress) = focus(window, look: look); return isReady() } } // after Return the line is drawn anew, and for a moment nothing has the keyboard
+        // Something new in a list gets its name right there, in a box that opens a moment later. Until then the list has the keyboard, and would jump to whatever begins with these letters.
+        let role = { () -> String in now.flatMap { value($0, kAXRoleAttribute) as? String } ?? "" }
+        if !seat.web, isListing(role()) {
+            var since = 0.0, last: AXUIElement?
+            _ = soon(0.8) {
+                if isStopped() { return true }; (now, isFree, isAddress) = focus(window, look: look); guard isReady(), let box = now, !isListing(role()) else { last = nil; return false }
+                if last.map({ CFEqual($0, box) }) != true { last = box; since = awake() }; return awake() - since >= 0.12 // it is there, and takes the first letter a moment after that
+            }
+        }
         if isStopped() { return "stopped" }; guard isFree else { return "secret" }
         // Some apps never say what has the keyboard, or name only their window: what they draw themselves, terminals, games. Their window has it, so the letters go there unseen.
         guard let now, Seat.has(window.element, now), !CFEqual(now, window.element) else {
@@ -1995,6 +2004,8 @@ func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
 }
 /// A control that is there and cannot be used now. Whoever chooses what to press has to know that. Plain words and groups often say they are off and mean nothing by it.
 func isGreyed(_ role: String, enabled: Any?) -> Bool { return (enabled as? Bool) == false && ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider"].contains(role) }
+/// What jumps to an entry when letters are typed, and writes nothing.
+func isListing(_ role: String) -> Bool { return ["AXOutline", "AXTable", "AXList", "AXBrowser", "AXRow", "AXCell", "AXGrid"].contains(role) }
 /// Whether a space presses it, so that nothing may be written while it has the keyboard.
 func isPressed(bySpace role: String) -> Bool { return ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXLink", "AXMenuButton", "AXDisclosureTriangle"].contains(role) }
 /// An address that is no page: a script, data, a file, or a place in the browser itself.

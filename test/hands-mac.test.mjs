@@ -62,6 +62,7 @@ if let trees = given2["signs"] as? [[String: Any]] { out["signs"] = trees.map { 
 if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(page: URL(string: $0)!) } }
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
+out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
 out["greyed"] = [isGreyed("AXButton", enabled: false), isGreyed("AXButton", enabled: true), isGreyed("AXButton", enabled: nil), isGreyed("AXStaticText", enabled: false)]
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
@@ -195,6 +196,10 @@ test('with the number of a window, only that one, what a step opened and the dia
 test('nothing is written while a button or a tick box has the keyboard, because a space would press it', { skip }, () => {
   assert.deepEqual(run({ roles: ['AXButton', 'AXCheckBox', 'AXLink', 'AXTextField', 'AXTextArea', 'AXGroup', 'AXWebArea', 'AXOutline'] }).roles, [true, true, true, false, false, false, false, false]);
   const write = code.slice(code.lastIndexOf('func write('), code.lastIndexOf('private func unseen(')); assert.ok(write.indexOf('isPressed(bySpace') > 0 && write.indexOf('isPressed(bySpace') < write.indexOf('keys(text'));
+});
+test('letters wait for the box in which something new gets its name, and never go to the list around it', { skip }, () => {
+  assert.deepEqual(run({}).listing, [true, true, true, false, false, false]);
+  const write = code.slice(code.lastIndexOf('func write('), code.lastIndexOf('private func unseen(')); const wait = write.indexOf('isListing(role())'); assert.ok(wait > 0 && wait < write.indexOf('keys(text')); assert.match(write.slice(wait, write.indexOf('keys(text')), /awake\(\) - since >= 0\.\d+/, 'the box has to be there for a moment');
 });
 test('a control that cannot be used now is told apart, and plain words are not', { skip }, () => { assert.deepEqual(run({}).greyed, [true, false, false, false]); });
 test('an app is found among what runs now, not only in the list that macOS keeps', { skip }, () => { assert.deepEqual(run({}).running, [true, true, false]); assert.doesNotMatch(code.slice(code.indexOf('final class Desk')), /runningApplications\(withBundleIdentifier/); });
