@@ -32,7 +32,7 @@ func said() -> [String: Any] { var b = [UInt8](repeating: 0, count: 4096); let n
 var out: [String: Any] = [:]
 out["calculator"] = appNamed("Calculator")?.path ?? ""
 out["bad"] = ["", ".", "..", "../Applications/Calculator", "/System/Applications/Calculator", ".hidden", "No Such App At All", "Calculator.app"].filter { appNamed($0) != nil }
-out["usual"] = ["/Applications/A.app", "/Applications/Maker/A.app", "/System/Applications/Utilities/A.app", NSHomeDirectory() + "/Applications/A.app"].allSatisfy { isUsual(URL(fileURLWithPath: $0)) }
+out["usual"] = ["/Applications/A.app", "/Applications/Maker/A.app", "/System/Applications/Utilities/A.app", "/System/Cryptexes/App/System/Applications/Safari.app", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app", NSHomeDirectory() + "/Applications/A.app"].allSatisfy { isUsual(URL(fileURLWithPath: $0)) }
 out["unusual"] = ["/tmp/A.app", "/Applications/a/b/A.app", "/Applications/../tmp/A.app", NSHomeDirectory() + "/Downloads/A.app"].filter { isUsual(URL(fileURLWithPath: $0)) }
 out["ours"] = [isOurs("local.manifest.reader"), isOurs("local.manifest.windows"), isOurs("Local.Manifest.board"), isOurs("com.apple.calculator")]
 hear(Data(#"{"do":"take","id":"a","name":"../x"}"#.utf8)); out["none"] = said()["state"]

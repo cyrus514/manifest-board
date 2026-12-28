@@ -31,7 +31,7 @@ func appNamed(_ name: String) -> URL? {
 func isUsual(_ url: URL?) -> Bool {
     guard let url else { return false }
     let above = url.standardizedFileURL.deletingLastPathComponent()
-    return (folders + ["/System/Cryptexes/App/System/Applications"]).contains { above.path == $0 || above.deletingLastPathComponent().path == $0 }
+    return (folders + ["/System/Cryptexes/App/System/Applications", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"]).contains { above.path == $0 || above.deletingLastPathComponent().path == $0 }
 }
 func isOurs(_ id: String) -> Bool { return id.lowercased().hasPrefix("local.manifest") }
 
