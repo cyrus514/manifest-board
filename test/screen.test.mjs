@@ -33,6 +33,14 @@ test('for the hands a thing without words of its own has the name that the reade
   assert.deepEqual(lines([{ r: 'TextField', p: 'What do you want to hear?', n: 0, a: 'type' }, { r: 'TextField', n: 0, a: 'type' }]), ['(text box #1: What do you want to hear?)', '(text box : empty)']);
   assert.deepEqual(lines([{ r: 'Row', k: [{ r: 'CheckBox', v: '1', p: 'Call Ada', n: 0 }, { r: 'StaticText', v: 'Call Ada' }] }]), ['(tick box #1: Call Ada, on) | Call Ada']);
 });
+test('an editor made of lines is shown line by line, a box with one text stays one box', () => {
+  const lines = (n) => linesOf(n, Object.assign([], { hands: true })); const box = (v, more = {}) => ({ r: 'TextArea', a: 'type', p: v, n: 0, v, ...more }); const echo = (p) => ({ r: 'Group', a: 'type', p, n: 0 });
+  const todo = (name, v) => ({ r: 'Group', a: 'type', p: `${name} ${name}`, n: 0, v: name, k: [{ r: 'CheckBox', v, p: name, n: 0 }, box(name), echo(name)] });
+  const page = box('Today Buy paint Call Ada', { p: 'Page', k: [{ r: 'Group', v: 'Today', k: [box('Today'), echo('Today')] }, todo('Buy paint', '0'), todo('Call Ada', '1')] });
+  assert.deepEqual(lines({ r: 'Group', k: [page] }), ['(text box #1: Today)', '(tick box #2: Buy paint, off)', '(text box #3: Buy paint)', '(tick box #4: Call Ada, on)', '(text box #5: Call Ada)']);
+  assert.equal(lines({ r: 'Group', k: [{ ...page, t: 'Notes' }] })[0], '(text box #1: Notes)', 'one with a name can still be meant as a whole');
+  assert.deepEqual(lines({ r: 'Group', k: [box('Hi Ada', { t: 'Message', p: 'Message', k: [{ r: 'Group', a: 'type', p: 'Hi Ada', n: 0, v: 'Hi Ada' }] })] }), ['(text box #1: Message, Hi Ada)']);
+});
 
 test('a window becomes lines: headings, links with their address, parts of the page, rows', () => {
   const lines = linesOf(TWITCH);

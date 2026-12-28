@@ -32,7 +32,9 @@ export function said(n) {
 }
 /** A window's tree as lines: headings, links with their address, buttons, rows, and the names of the parts of the page. */
 export function linesOf(tree, things = []) {
-  const mark = (n) => (n.p === undefined ? '' : `#${things.push({ role: `AX${n.r}`, name: n.p, nth: n.n || 0, types: n.a === 'type', ...(n.a === 'type' && { value: tidy(n.v) }), ...(n.g === 'view' && { view: true, on: n.v === '1' }) })}`);
+  const mark = (n) => (n.p === undefined ? '' : `#${things.push({ role: `AX${n.r}`, name: n.p, nth: n.n || 0, types: n.a === 'type', ...saysOf(n), ...(n.a === 'type' && { value: tidy(n.v) }), ...(n.g === 'view' && { view: true, on: n.v === '1' }) })}`);
+  /** For hands: the words that stand on a thing, when the reader knows it by others, as a choice in a menu by the title above it. */
+  const saysOf = (n) => { const text = things.hands && n.a !== 'type' ? said(n) : ''; return text && text !== tidy(n.p) && text.length <= 120 ? { says: text } : {}; };
   const note = (n) => { if (n.c && things.now) things.now.push({ role: `AX${n.r}`, name: n.c }); };
   const out = []; let line = [];
   const end = () => { const text = line.join(' ').trim(); line = []; if (text && out.at(-1) !== text) out.push(text); };
@@ -46,6 +48,10 @@ export function linesOf(tree, things = []) {
   /** The same words, with a number at whatever in them can be pressed. */
   const marked = (text, inner) => (inner.length === 1 && inner[0].text === text ? inner[0].line : [text, ...inner.map((i) => i.line)].filter(Boolean).join(' '));
   const holds = (n, role) => (n.k || []).some((kid) => kid.r === role || holds(kid, role));
+  // Editors made of lines are one big box that holds a box for every line, and tick boxes and tables. There the lines count, not the box around them.
+  // An empty box beside a line, which only has its name from that line, is left out.
+  const kidsOf = (n) => (things.hands ? (n.k || []).filter((kid, i) => { const by = n.k[i - 1]; return !(by && kid.a === 'type' && !kid.v && !kid.k?.length && !label(kid) && by.a === 'type' && by.p === kid.p); }) : n.k || []);
+  const boxesIn = (n) => kidsOf(n).reduce((sum, kid) => sum + (kid.r === 'CheckBox' ? 2 : boxesIn(kid) || (kid.a === 'type' ? 1 : 0)), 0); const isEditor = (n) => boxesIn(n) > 1;
   const walk = (n) => {
     const own = label(n); note(n);
     // For hands also a picture, a group or plain words can be something to press.
@@ -58,6 +64,7 @@ export function linesOf(tree, things = []) {
     if (n.r === 'Heading') { put(`# ${marked(said(n), within(n))}`); return; }
     if (n.r === 'Image') { if (own) line.push(`(picture: ${own})`); return; }
     if (PRESSED[n.r]) { put(pressed(n)); within(n).forEach((i) => put(i.line)); return; }
+    if (n.a === 'type' && things.hands && isEditor(n)) { if (own) put(`(text box ${mark(n)}: ${own})`); kidsOf(n).forEach((kid) => { walk(kid); end(); }); return; }
     if (n.a === 'type') { put(searched(n)); return; }
     if (TYPED.has(n.r)) { const typed = String(n.v ?? '').split('\n').map(tidy).filter(Boolean); if (!typed.length && n.k?.length) { if (own) put(`${own}:`); n.k.forEach((kid) => { walk(kid); end(); }); } else if (typed.length < 2) put([own, typed[0]].filter(Boolean).join(': ')); else { put(own && `${own}:`); typed.forEach(put); } return; }
     if (n.r === 'Row') {
@@ -71,7 +78,7 @@ export function linesOf(tree, things = []) {
     }
     if (n.r === 'Window') { (n.k || []).forEach((kid) => { walk(kid); end(); }); return; }
     const named = own && n.r !== 'WebArea' && own.length < 200; end(); if (named) put(`== ${own} ==`); const from = out.length;
-    (n.k || []).forEach(walk);
+    kidsOf(n).forEach(walk);
     if (!(n.k || []).length && !own && n.v) line.push(tidy(n.v));
     end(); if (named && out.length > from) put(`== end of ${own} ==`); // or what follows would seem to belong to it
   };

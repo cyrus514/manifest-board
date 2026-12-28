@@ -55,6 +55,10 @@ test('what only comes with the step before is found by its name, and never when 
   const r = await doing([(i) => `type ${no(i, 'Write a message')} "I am in"\npress "Send"`, 'done "Sent it"'], { said: 'send a message that I am in' }); assert.deepEqual([r.sent, r.asked], [['I am in'], []]);
   const things = [{ no: 1, role: 'AXButton', name: 'Delete' }, { no: 2, role: 'AXMenuItem', name: 'Delete' }, { no: 3, role: 'AXButton', name: 'Save as copy' }, { no: 4, role: 'AXGroup', name: 'Send' }, { no: 5, role: 'AXButton', name: 'Send' }];
   assert.equal(calledSo('delete', things, new Set([1])).no, 2, 'the menu that just opened, not the button behind it'); assert.equal(calledSo('Delete', things), null); assert.equal(calledSo('Save', things).no, 3); assert.equal(calledSo('Send', things).no, 5); assert.equal(calledSo('Print', things), undefined);
+  // A choice that the reader knows by the title above it is found by its own words, and what is only somewhere in a long list is no match.
+  const menu = [{ no: 1, role: 'AXGroup', name: 'To-do Not started In progress Complete Done Edit property' }, { no: 2, role: 'AXGroup', name: 'Complete', says: 'Done' }]; assert.equal(calledSo('Done', menu).no, 2); assert.equal(calledSo('Complete', menu).no, 2); assert.equal(calledSo('Done', menu.slice(0, 1)), undefined);
+  assert.equal(deedOf({ do: 'press', thing: { role: 'AXGroup', name: 'Actions', says: 'Delete' } }), 'delete', 'what stands on it counts too');
+  assert.equal(deedOf({ do: 'key', key: 'delete', final: true }), 'delete'); const line = { role: 'AXTextArea', name: 'Buy milk', types: true }; assert.match(lineStep('drag 1 2', (n) => (n === 1 ? line : things[0])).why, /only marks its words/); assert.equal(lineStep('drag 2 1', (n) => (n === 1 ? line : things[0])).do, 'drag');
   // By its name it is asked for like by its number.
   assert.deepEqual((await doing(['press "Buy now"'], { said: 'get it', reply: false })).asked, ['Press “Buy now” in Notion? That can cost money']);
 });
