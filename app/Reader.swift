@@ -398,7 +398,8 @@ func windows(of app: AXUIElement, until: Date, pick: (([AXUIElement]) -> [AXUIEl
         if privateWindow.contains(where: { title.lowercased().contains($0) }) { sawPrivate = true; return nil }
         let walk = Walk(until: until, count: count, setup: wordsIn(title).contains(where: { ["settings", "preferences"].contains($0) }))
         let found = walk.take(w); if walk.blocked { sawBlocked = true }; if webMade { nudge(app, w) }
-        guard var tree = found else { return nil }; if hands { tree = walk.marked(tree) }
+        // A window without a word is there all the same: its page may come, or it draws everything itself.
+        guard var tree = found ?? (stays && !walk.cut && value(w, kAXRoleAttribute) != nil ? ["r": "Window"] : nil) else { return nil }; if hands { tree = walk.marked(tree) }
         return Window(title: String(title.prefix(300)), page: walk.address, tree: tree, letters: walk.letters, inner: walk.inner, cut: walk.cut, loading: walk.loading, things: walk.things, places: walk.places, element: w, shut: !stays && (walk.blocked || walk.own), secret: stays && walk.own, hasMenu: walk.hasMenu, hidden: walk.hidden, all: walk.all, pageElement: walk.pageElement)
     }
     if !hands || sawPrivate { return out } // the menu could be that of a private window
@@ -1328,15 +1329,22 @@ final class Seat {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
     /// Asks an app that is made like a browser to describe its page. Asking again too soon starts its own wait again.
-    func listen() { if !web || awake() - asked < 5 { return }; asked = awake(); for a in asks { AXUIElementSetAttributeValue(top, a as CFString, kCFBooleanTrue) } }
+    /// Some of them, such as Spotify, only listen while they are in use, and later take it for an old story. Then the app is told that it is in use and asked afresh; on the screen nothing changes.
+    func listen() {
+        if !web || awake() - asked < (isAsleep ? 2.5 : 5) { return }
+        if mine, isAsleep, let window = shown.first(where: { !$0.isMenu }) { _ = give(window.element); for a in asks { AXUIElementSetAttributeValue(top, a as CFString, kCFBooleanFalse) }; usleep(30_000) }
+        asked = awake(); for a in asks { AXUIElementSetAttributeValue(top, a as CFString, kCFBooleanTrue) }
+    }
+    private var isAsleep: Bool { return !browser && asked > 0 && looked && !shown.contains { $0.pageElement != nil } }
     /// Its page describes itself. One with nothing on it, such as a new tab, does that too: then its place in the window is there and stays empty for a moment.
-    var isWarm: Bool { return looked && (!web || knew || shown.contains { $0.inner > 0 || $0.secret }) }
+    var isWarm: Bool { return looked && (!web || knew || isSilent || shown.contains { $0.inner > 0 || $0.secret }) }
     /// A new tab of a browser: nothing stands in its address bar, so there is no page to wait for. A browser takes two seconds until it describes the first one.
     var isEmptyTab: Bool {
         guard browser, let window = shown.first(where: { !$0.isMenu }), window.pageElement == nil else { return false }
         let bars = window.things.filter { !$0.web && ["AXTextField", "AXComboBox"].contains($0.role) }; guard let bar = bars.max(by: { frame($0.element)?.width ?? 0 < frame($1.element)?.width ?? 0 }) else { return false }
         return (value(bar.element, kAXValueAttribute) as? String ?? "").isEmpty
     }
+    var isSilent = false // it was waited for long enough, and it describes no page
     private var knew = false, blank = -1.0
     /// After a look: whether there is a page, and since when it has had nothing to say.
     private func learn() {
@@ -2014,7 +2022,7 @@ final class Desk {
     /// The first look at an app. One that is made like a browser needs a moment before it describes its page.
     private func meet(_ seat: Seat, _ card: Bool, _ host: String?, _ isStopped: () -> Bool) {
         let from = awake()
-        while !isStopped() { seat.look(card: card, host: host); if !seat.web || (seat.isWarm && !seat.shown.contains { $0.loading }) || awake() - from > max(1, 9 - (from - seat.born)) || seat.isEmptyTab { break }; seat.listen(); usleep(60_000) }
+        while !isStopped() { seat.look(card: card, host: host); if !seat.web || (seat.isWarm && !seat.shown.contains { $0.loading }) || awake() - from > max(1, 9 - (from - seat.born)) || seat.isEmptyTab { if awake() - from > 1.5, !isStopped() { seat.isSilent = !seat.isWarm && !seat.isEmptyTab }; break }; seat.listen(); usleep(60_000) }
     }
     private func see(_ said: [String: Any], _ round: Int) -> [String: Any] {
         let (found, bad) = seat(said); guard let seat = found else { return no(bad) }; if said["do"] as? String == "warm" { return [:] }
