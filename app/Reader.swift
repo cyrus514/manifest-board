@@ -192,7 +192,7 @@ struct Ref: Hashable { let element: AXUIElement; init(_ element: AXUIElement) { 
 var kinds: [Ref: (kind: String?, at: Double)] = [:], keepsKinds = false
 
 let most = (nodes: 24_000, letters: 160_000, depth: 250)
-let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXURLAttribute, kAXChildrenAttribute, "AXARIACurrent", kAXSelectedAttribute] as [String]
+let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXURLAttribute, kAXChildrenAttribute, "AXARIACurrent", kAXSelectedAttribute, kAXEnabledAttribute] as [String]
 let skipped: Set<String> = ["AXMenuBar", "AXScrollBar", "AXColumn", "AXSecureTextField", "AXGrowArea", "AXSplitter", "AXRuler"]
 let nowhere = URL(string: "about:blank")!
 var quiet = false, inBrowser = false, webMade = false // an app where nothing is pressed; one that opens web pages; one that is made like that
@@ -257,6 +257,7 @@ final class Walk {
         let page = area
         var node: [String: Any] = ["r": role.hasPrefix("AX") ? String(role.dropFirst(2)) : role]
         if subrole.hasPrefix("AXLandmark") { node["s"] = String(subrole.dropFirst(2)) }
+        if stays, isGreyed(role, enabled: all[9]) { node["off"] = true }
         for (key, at, limit) in [("t", 2, 600), ("d", 3, 600), ("v", 4, 20_000)] { if let text = words(all[at], limit) { node[key] = text; letters += text.count; if page != nil { inner += text.count } } }
         // Where a link goes, without the part that may hold a key to somebody's account.
         if role == "AXLink", let link, var parts = URLComponents(url: link, resolvingAgainstBaseURL: true), ["http", "https"].contains(parts.scheme ?? "") { parts.query = nil; parts.fragment = nil; parts.user = nil; parts.password = nil; if let text = parts.string { node["u"] = String(text.prefix(200)) } }
@@ -786,13 +787,13 @@ final class Part {
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = [] } // `to`: where a drag ends, one or none
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = [] } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
     return all.map(stepOf)
 }
 func stepOf(_ s: [String: Any]) -> Step {
-    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) })
+    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, asked: s["asked"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) })
 }
 /// The thing a step means, looked up again. A step before it may have changed the list: a tick box goes away or gets another name, and the second one
 /// is the first now. So it goes by which one it was at the start (`was`, one of `many` with that name) and what stood beside it. When in doubt it is gone.
@@ -1046,7 +1047,7 @@ final class Hands {
     func key(_ step: Step, _ window: Window) -> Bad? {
         guard let code = keyCode(step.key) else { return "did not work" }
         if let bad = bring(window) { return bad }
-        if let now = element(app, kAXFocusedUIElementAttribute), isSecret(now) { return "did not work" }
+        if let now = element(app, kAXFocusedUIElementAttribute) { if isSecret(now) { return "did not work" }; if !step.asked, runs(step, isTerminal: isTerminal(now)) { return "runs" } }
         return key(code, flags(step.with)) ? nil : "did not work"
     }
     /// About one page further. By the bar at the side when there is one, else with the wheel of the mouse over the middle of the window.
@@ -1741,7 +1742,7 @@ final class Reach {
     }
     func type(_ given: String, add: Bool, into thing: Thing, _ window: Window, look: () -> Void) -> Bad? {
         guard thing.types else { return "did not work" }; if isSecret(thing.element) || seat.hidden.contains(Ref(thing.element)) { return "secret" }
-        at(thing, window); if isStopped() { return "stopped" }
+        at(thing, window); if isStopped() { return "stopped" }; if given.contains(where: { $0.isNewline }), isTerminal(thing.element) { return "one line" }
         if ["AXSlider", "AXIncrementor"].contains(thing.role) { return hand.slide(given, thing) }
         let text = thing.role == "AXTextArea" || thing.role == "AXGroup" ? given : given.components(separatedBy: .newlines).joined(separator: " "), was = said(thing); if add && text.isEmpty { return nil }
         seat.wrote.insert(Ref(thing.element))
@@ -1787,13 +1788,22 @@ final class Reach {
         guard seat.give(window.element) else { return "no keyboard" }
         var (now, isFree, isAddress) = focus(window, look: look); let isReady = { isFree && now.map { Seat.has(window.element, $0) } ?? false }
         if now.map({ !isSecret($0) }) ?? true { _ = soon(0.5) { if isReady() || isStopped() { return true }; (now, isFree, isAddress) = focus(window, look: look); return isReady() } } // after Return the line is drawn anew, and for a moment nothing has the keyboard
+        // Something new in a list gets its name right there, in a box that opens a moment later. Until then the list has the keyboard, and would jump to whatever begins with these letters.
+        let role = { () -> String in now.flatMap { value($0, kAXRoleAttribute) as? String } ?? "" }
+        if !seat.web, isListing(role()) {
+            var since = 0.0, last: AXUIElement?
+            _ = soon(0.8) {
+                if isStopped() { return true }; (now, isFree, isAddress) = focus(window, look: look); guard isReady(), let box = now, !isListing(role()) else { last = nil; return false }
+                if last.map({ CFEqual($0, box) }) != true { last = box; since = awake() }; return awake() - since >= 0.12 // it is there, and takes the first letter a moment after that
+            }
+        }
         if isStopped() { return "stopped" }; guard isFree else { return "secret" }
         // Some apps never say what has the keyboard, or name only their window: what they draw themselves, terminals, games. Their window has it, so the letters go there unseen.
         guard let now, Seat.has(window.element, now), !CFEqual(now, window.element) else {
             if IsSecureEventInputEnabled() { return "secret" }; if now != nil && !Seat.has(window.element, now!) { return "no keyboard" }
             isBlind = true; how = "event"; at(frame(window.element), window); return keys(given, atOnce: 1) { !IsSecureEventInputEnabled() && (self.seat.isFront || self.seat.keyed == self.seat.number(window.element)) }
         }
-        if asksForSecret(now) { return "secret" }
+        if asksForSecret(now) { return "secret" }; if given.contains(where: { $0.isNewline }), isTerminal(now) { return "one line" }
         // A button or a tick box has the keyboard: nothing can be written there, and every space would press it.
         if isPressed(bySpace: value(now, kAXRoleAttribute) as? String ?? "") && !canSet(now, kAXValueAttribute) && choice(around: now) == nil { return "no keyboard" }
         let text = isAddress ? given.components(separatedBy: .newlines).joined(separator: " ") : given // there a new line would go somewhere
@@ -1823,6 +1833,7 @@ final class Reach {
         guard let code = keyCode(step.key) else { return "did not work" }
         guard seat.give(window.element) else { if card { return "no keyboard" }; how = "front"; return hand.key(step, window) }
         let (now, isFree, isAddress) = focus(window, look: look); if !isFree && !Reach.leads(step) { return "secret" }; if ["up", "down", "space"].contains(step.key) && choice(around: now) != nil { return "front" }
+        if !step.asked, runs(step, isTerminal: now.map(isTerminal) ?? false) { return "runs" }
         if isAddress, step.key == "return", let now, isBadAddress(now) { return "no address" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
         // A command goes by its menu: that works also while another app has the keys.
         if step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
@@ -1992,6 +2003,15 @@ func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
     for pid in pids.prefix(max(0, count)).sorted(by: >) where pid > 0 { if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier?.lowercased() == id.lowercased(), app.activationPolicy != .prohibited { return (app, pid) } }
     return nil
 }
+/// A control that is there and cannot be used now. Whoever chooses what to press has to know that. Plain words and groups often say they are off and mean nothing by it.
+func isGreyed(_ role: String, enabled: Any?) -> Bool { return (enabled as? Bool) == false && ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider"].contains(role) }
+/// The box of a terminal inside another app, such as an editor: what is written there runs with Return. Apps made of web pages all draw it with the same part, and that gives its box this class.
+func isTerminal(_ box: AXUIElement) -> Bool { return isTerminal(classes: value(box, "AXDOMClassList") as? [String] ?? []) }
+func isTerminal(classes: [String]) -> Bool { return classes.contains { $0.hasPrefix("xterm") } }
+/// Whether a key runs something there. The person is asked before that, and then the step comes again with `asked`.
+func runs(_ step: Step, isTerminal: Bool) -> Bool { return isTerminal && step.act == "key" && (step.key == "return" || (step.with.contains("ctrl") && ["j", "m"].contains(step.key))) }
+/// What jumps to an entry when letters are typed, and writes nothing.
+func isListing(_ role: String) -> Bool { return ["AXOutline", "AXTable", "AXList", "AXBrowser", "AXRow", "AXCell", "AXGrid"].contains(role) }
 /// Whether a space presses it, so that nothing may be written while it has the keyboard.
 func isPressed(bySpace role: String) -> Bool { return ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXLink", "AXMenuButton", "AXDisclosureTriangle"].contains(role) }
 /// An address that is no page: a script, data, a file, or a place in the browser itself.
@@ -2157,7 +2177,7 @@ app.setActivationPolicy(.accessory)
 switch command {
 case "list":
     let web = browsers(); let usual = NSWorkspace.shared.urlForApplication(toOpen: anyPage).flatMap { Bundle(url: $0)?.bundleIdentifier }
-    answer(["ok": true, "others": otherApps(than: Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })), "apps": openApps().map { a -> [String: Any] in ["name": a.localizedName ?? "", "id": a.bundleIdentifier ?? "", "browser": web.contains(a.bundleIdentifier ?? ""), "usual": a.bundleIdentifier == usual] }])
+    answer(["ok": true, "others": otherApps(than: Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })), "apps": openApps().map { a -> [String: Any] in ["name": a.localizedName ?? "", "file": a.bundleURL?.deletingPathExtension().lastPathComponent ?? "", "id": a.bundleIdentifier ?? "", "browser": web.contains(a.bundleIdentifier ?? ""), "usual": a.bundleIdentifier == usual] }])
 case "check":
     answer(["ok": true, "allowed": AXIsProcessTrusted()])
 case "ask":

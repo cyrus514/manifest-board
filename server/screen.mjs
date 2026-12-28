@@ -40,8 +40,8 @@ export function linesOf(tree, things = []) {
   const end = () => { const text = line.join(' ').trim(); line = []; if (text && out.at(-1) !== text) out.push(text); };
   const put = (text) => { end(); if (text) { line = [text]; end(); } };
   const linked = (n) => { const text = said(n); const no = mark(n); return text || n.u ? `${n.u ? `[${text || 'link'}](${n.u})` : no ? `[${text}]` : text}${no && ` ${no}`}` : ''; };
-  const pressed = (n) => { const text = said(n); const on = /^[01]$/.test(n.v ?? '') && !['Button', 'MenuButton'].includes(n.r) ? (n.v === '1' ? ', on' : ', off') : n.r === 'PopUpButton' && n.v && !text.includes(tidy(n.v)) ? `, ${tidy(n.v)}` : ''; const no = mark(n); return text || on ? `(${n.g || PRESSED[n.r] || 'thing'}${no && ` ${no}`}: ${text}${on})` : ''; };
-  const searched = (n) => `(${things.hands ? 'text box' : 'search box'} ${mark(n)}: ${[label(n) || (things.hands && n.p !== tidy(n.v) ? tidy(n.p) : ''), tidy(n.v).slice(0, 2000)].filter(Boolean).join(', ') || 'empty'})`;
+  const pressed = (n) => { const text = said(n); const on = /^[01]$/.test(n.v ?? '') && !['Button', 'MenuButton'].includes(n.r) ? (n.v === '1' ? ', on' : ', off') : n.r === 'PopUpButton' && n.v && !text.includes(tidy(n.v)) ? `, ${tidy(n.v)}` : ''; const no = mark(n); return text || on ? `(${n.g || PRESSED[n.r] || 'thing'}${no && ` ${no}`}: ${text}${on}${n.off ? ', greyed out' : ''})` : ''; };
+  const searched = (n) => `(${things.hands ? 'text box' : 'search box'} ${mark(n)}: ${[label(n) || (things.hands && n.p !== tidy(n.v) ? tidy(n.p) : ''), tidy(n.v).slice(0, 2000)].filter(Boolean).join(', ') || 'empty'}${n.off ? ', greyed out' : ''})`;
   /** What leads somewhere inside a thing that is said on one line: the link in a cell, the button in a heading. */
   const found = (kid) => { const leads = kid.p !== undefined || (kid.r === 'Link' && kid.u); note(kid); const own = !leads ? null : { text: said(kid), line: kid.r === 'Link' ? linked(kid) : kid.a === 'type' ? searched(kid) : kid.r === 'Row' ? `(row ${mark(kid)}: ${said(kid)})` : pressed(kid) }; return [...(own?.line ? [own] : []), ...within(kid)]; };
   const within = (n) => (n.k || []).flatMap(found);
@@ -151,15 +151,17 @@ export function pageOf(text) {
   return url.href;
 }
 const plain = (name) => tidy(name).toLowerCase().replace(/\((?:beta|alpha|preview)\)/g, '').replace(/\.app$/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+/** Some apps call themselves something else while they run: Visual Studio Code is only "Code" then. A card, and most people, use the name of its file. */
+const namesOf = (a) => [a.name, a.file].filter((n, i, all) => n && all.indexOf(n) === i);
 /** The open app somebody means by "Helium", "my browser" or "vs code". Null when it is not open. With `exact` only when it is called just that. */
 export function appNamed(name, apps, exact = false) {
   const who = plain(String(name || '').replace(/^(?:the|my|in|on)\s+/i, '').replace(/\s+(?:app|window|browser)$/i, '')); const browsers = apps.filter((a) => a.browser);
   if (!who || ['browser', 'web', 'webbrowser', 'internet', 'screen'].includes(who)) return browsers.find((a) => a.usual) || browsers[0] || null;
-  const called = apps.map((a) => [a, plain(a.name)]).filter(([, p]) => p);
+  const called = apps.flatMap((a) => namesOf(a).map((n) => [a, plain(n)])).filter(([, p]) => p);
   return (called.find(([, p]) => p === who) || (!exact && called.find(([, p]) => p.startsWith(who) || who.startsWith(p))) || (!exact && who.length > 3 && called.find(([, p]) => p.includes(who))) || [null])[0];
 }
 /** The open app that a whole sentence names. */
-export const appIn = (sentence, apps) => { const text = ` ${tidy(sentence).toLowerCase()} `; return apps.filter((a) => a.name && new RegExp(`[^\\p{L}\\p{N}]${a.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(text)).sort((a, b) => b.name.length - a.name.length)[0] || null; };
+export const appIn = (sentence, apps) => { const text = ` ${tidy(sentence).toLowerCase()} `; const long = (a) => Math.max(0, ...namesOf(a).filter((n) => new RegExp(`[^\\p{L}\\p{N}]${n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'u').test(text)).map((n) => n.length)); return apps.filter((a) => long(a)).sort((a, b) => long(b) - long(a))[0] || null; };
 
 export const HOW = 'Say "show my apps" and press Turn on';
 const SLOW = (app) => `${app} took too long to answer. Check that it is not stuck`; const NOT_YET = `Manifest may not look at your apps yet. ${HOW}`;
@@ -285,7 +287,7 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     const numbers = () => ({ hands: true, now: [], numbers: [], push(t) { const key = `${t.role}\n${t.name}\n${t.nth}`; let no = ids.get(key); if (!no) { no = known.push(t); ids.set(key, no); } else known[no - 1] = t; this.numbers.push(no); return no; } });
     return {
       /** By this macOS knows the app. */
-      id: at.id,
+      id: at.id, app: at.app, window: at.window || null,
       thing: (no) => known[no - 1] || null,
       /** What the window shows, once it has stopped changing or after `settle` ms. */
       async see(settle = 0) {

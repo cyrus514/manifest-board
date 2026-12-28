@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addressIn, calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, questionFor, QUICK, STRONG, whyStuck, wire } from '../server/hands.mjs';
 import { keepsOut, machineDeed, saidIt } from '../server/careful.mjs';
-import { createScreen } from '../server/screen.mjs';
+import { createScreen, linesOf } from '../server/screen.mjs';
 import { parseAll } from '../web/js/command/parse.js';
 import { yesOrNo } from '../web/js/command/hands.js';
 import { emptyBoard } from '../web/js/shared/ops.js';
@@ -138,6 +138,13 @@ test('what stood in the way is said, not only that it did not work', async () =>
   assert.equal(whyStuck([], 'Notion'), 'The board found no way to do that in Notion'); assert.match((await doing(['done "x"'], { said: 'x', secret: true })).seen[0], /holds passwords or the like/);
 });
 
+test('a terminal inside an editor asks before anything runs as well', async () => {
+  // The reader sees where the keyboard is, and presses nothing there that was not asked for.
+  const refuses = (s) => (s.do === 'key' && s.key === 'return' && !s.asked ? 'runs' : null); const run = ['pick "Terminal > New Terminal"\nwrite "ls"\nkey return', 'done "Listed it"']; const keys = (r) => r.steps.filter((s) => s.do === 'key');
+  for (const mode of ['ask', 'free']) { const yes = await doing(run, { said: 'open the terminal and list my files', mode, reply: true, refuses }); assert.deepEqual(yes.asked, ['Run “ls” in Notion?']); assert.equal(yes.end.state, 'done'); assert.deepEqual(keys(yes), [{ do: 'key', key: 'return', asked: true }]); }
+  const left = await doing(run, { said: 'list my files', reply: false, refuses }); assert.deepEqual(keys(left), []); assert.match(left.end.say, /Left it there/);
+  const again = await doing(['key up\nkey return', 'done "Ran it"'], { said: 'do that again', reply: true, refuses }); assert.deepEqual(again.asked, ['Press Return in the terminal of Notion? That runs what stands there']);
+});
 test('in a terminal it asks before anything runs, also when it may work freely, and settings that guard the Mac stay as they are', async () => {
   const run = [(i) => `type ${no(i, 'Write a message')} "ls"\nkey return`, 'done "Listed it"']; for (const mode of ['ask', 'free']) assert.deepEqual((await doing(run, { said: 'list my files', mode, reply: true, id: 'com.apple.Terminal' })).asked, ['Run “ls” in Notion?']);
   assert.match(keepsOut({ do: 'write', text: 'ls\nrm x' }, 'com.apple.Terminal', ''), /several commands/); assert.equal(keepsOut({ do: 'write', text: 'a\nb' }, 'x.notion', ''), null);
@@ -186,6 +193,18 @@ test('while the page sleeps, the window it told last still counts, until that is
   const ticks = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const kept = async () => ({ state: 'there', number: 9, why: '', kept: true });
   const r = await doing(ticks, { said: 'tick buy milk', card, place: kept }); assert.ok(r.calls.filter((c) => ['see', 'act'].includes(c.do)).every((c) => c.window === 9));
   const gone = await doing(ticks, { said: 'tick buy milk', card, shut: 'no window', place: kept, onOpen: (app) => { app.shut = null; } }); assert.deepEqual([gone.end.state, gone.opened, gone.calls.filter((c) => c.do === 'see').at(-1).window], ['done', 1, undefined], 'an old number is not waited for');
+});
+test('an app that puts another window in place of the one on its card is worked in further', async () => {
+  // As when a new document takes the place of the question which file to open. The card has the new window a moment later.
+  let number = 9; const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const replaced = { said: 'make a new one and tick buy milk', card, place: async () => ({ state: 'there', number }), wait: { look: 10, next: 200 }, refuses: (s, app) => { if (s.do === 'pick') { app.shut = 'no window'; setTimeout(() => { number = 10; app.shut = null; }, 40); } return null; } };
+  const r = await doing(['pick "File > New"', (i) => `press ${no(i, 'Buy milk')}`, 'done "Made one and ticked it"'], replaced); assert.deepEqual([r.end.state, r.opened, r.steps.at(-1).name, r.calls.filter((c) => c.do === 'act').at(-1).window], ['done', 0, 'Buy milk', 10]); assert.match(r.seen[1], /The window now:/);
+  const closed = await doing(['pick "File > Close"'], { ...replaced, place: async (app) => ({ state: app.shut ? 'gone' : 'there', number: 9 }), refuses: (s, app) => { app.shut = 'no window'; return null; } }); assert.deepEqual([closed.end.state, closed.opened], ['failed', 0], 'one that was closed stays closed');
+});
+test('what is greyed out is shown as that, before anybody presses it', () => {
+  const things = { hands: true, now: [], numbers: [], push() { return 1; } }; const lines = linesOf({ r: 'Window', k: [{ r: 'Button', t: 'Order', p: 'Order', n: 0, off: true }, { r: 'Button', t: 'Keep', p: 'Keep', n: 0 }] }, things).join('\n'); assert.match(lines, /Order, greyed out\)/); assert.doesNotMatch(lines, /Keep, greyed/);
+});
+test('an address bar is typed in without going anywhere when that is all they want', async () => {
+  const r = await doing(['done "ok"'], { said: 'type weather in the address bar' }); assert.match(r.minds[0].system, /unless they only want something typed there[^\n]*key cmd\+l[^\n]*leave out key return/);
 });
 test('an app that shows it a moment later is not pressed again', async () => {
   // The press counts at once, but the window goes on showing the old tick for a while.

@@ -76,6 +76,10 @@ test('apps are found by the names people use', () => {
   const name = (text) => appNamed(text, APPS)?.name; assert.equal(name('Helium'), 'Helium'); assert.equal(name('my browser'), 'Helium'); assert.equal(name(''), 'Helium'); assert.equal(name('t3 code'), 'T3 Code (Beta)'); assert.equal(name('the Notes app'), 'Notes'); assert.equal(name('Discord'), undefined);
   assert.equal(appIn('take the ones pinned on my browser called Helium. Go on Twitch', APPS).name, 'Helium'); assert.equal(appIn('show my notion calendar', APPS).name, 'Notion Calendar'); assert.equal(appIn('something else', APPS), null);
 });
+test('an app that calls itself something else while it runs is found by the name of its file too', () => {
+  const all = [{ name: 'T3 Code (Beta)', file: 'T3 Code (Beta)', id: 'a' }, { name: 'Code', file: 'Visual Studio Code', id: 'b' }]; assert.equal(appNamed('Visual Studio Code', all, true)?.id, 'b'); assert.equal(appNamed('Code', all, true)?.id, 'b'); assert.equal(appIn('write that in Visual Studio Code', all)?.id, 'b');
+  assert.match(readFileSync(new URL('../app/Reader.swift', import.meta.url), 'utf8'), /"file": a\.bundleURL\?/, 'the reader says that name');
+});
 test('a screen feed has no gaps and no clock, and a page it may not open is refused', () => {
   const feed = cleanFeed({ name: 'orders', from: 'screen', app: 'Helium', open: 'https://www.amazon.com/your-orders', ask: 'orders of {who}', shape: '{"orders":[]}', every: '15' });
   assert.deepEqual([feed.every, feed.ask, feed.app, feed.open], [0, 'orders of  who', 'Helium', 'https://www.amazon.com/your-orders']); assert.equal(asksOut([feed]), false);

@@ -25,13 +25,16 @@ func appNamed(_ name: String) -> URL? {
     let files = FileManager.default
     let deeper = folders.flatMap { folder in ((try? files.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") && !$0.hasSuffix(".app") }.sorted().map { folder + "/" + $0 } }
     for folder in folders + deeper where files.fileExists(atPath: "\(folder)/\(name).app/Contents/Info.plist") { return URL(fileURLWithPath: "\(folder)/\(name).app") }
-    return nil
+    return name.lowercased() == "finder" ? finder : nil
 }
-/// Where a running app may come from. Safari is shown in Applications and lies in a place of its own.
+/// The Finder lies among parts of macOS that nobody opens by name, so it is the only one from there.
+let finder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+/// Where a running app may come from. Safari is shown in Applications and lies in a place of its own, which macOS names in two ways.
 func isUsual(_ url: URL?) -> Bool {
     guard let url else { return false }
+    if url.standardizedFileURL.path == finder.path { return true }
     let above = url.standardizedFileURL.deletingLastPathComponent()
-    return (folders + ["/System/Cryptexes/App/System/Applications"]).contains { above.path == $0 || above.deletingLastPathComponent().path == $0 }
+    return (folders + ["/System/Cryptexes/App/System/Applications", "/System/Volumes/Preboot/Cryptexes/App/System/Applications"]).contains { above.path == $0 || above.deletingLastPathComponent().path == $0 }
 }
 func isOurs(_ id: String) -> Bool { return id.lowercased().hasPrefix("local.manifest") }
 
