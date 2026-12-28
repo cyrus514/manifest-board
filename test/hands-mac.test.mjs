@@ -57,7 +57,7 @@ out["race"] = (0..<40).allSatisfy { _ in // the time limit comes from another th
 }
 // What stays for as long as the board is there.
 if let pieces = given2["pieces"] as? [String] { var lines = Lines(); out["lines"] = pieces.map { lines.add(Data($0.utf8)) } }
-if let times = given2["settled"] as? [[Double]] { out["settled"] = times.map { isSettled(now: $0[0], acted: $0[1], changed: $0[2]) } }
+if let times = given2["settled"] as? [[Double]] { out["settled"] = times.map { isSettled(now: $0[0], acted: $0[1], changed: $0[2], drawn: $0[3]) } }
 if let trees = given2["signs"] as? [[String: Any]] { out["signs"] = trees.map { tree -> [[String]] in let part = Part(tree); part.call(); var all: [[String]] = []; func look(_ p: Part) { if p.at != nil { all.append(p.signs.map { $0.sign(byValue: p.isByValue) }) }; p.kids.forEach(look) }; look(part); return all } }
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
@@ -149,7 +149,7 @@ test('lines that come in pieces are put together, and what is no JSON is left ou
   assert.deepEqual(run({ pieces: ['{"n":1,"do":"st', 'op"}\n{"n":2}\n{"n"', ':3}\nnonsense\n[1]\n{"text":"ä\\n"}\n'] }).lines, [[], [{ n: 1, do: 'stop' }, { n: 2 }], [{ n: 3 }, { text: 'ä\n' }]]);
 });
 test('an app stands still a moment after its last change, and gets longer to begin after a step', { skip }, () => {
-  assert.deepEqual(run({ settled: [[10, 9.9, 9.95], [10, 9.8, 9.89], [10, 9.8, 5], [10, 9.6, 5], [10, -1, 3]] }).settled, [false, true, false, true, true]);
+  assert.deepEqual(run({ settled: [[10, 9.9, 9.95, 9.95], [10, 9.8, 9.89, 9.89], [10, 9.8, 9.89, 5], [10, 9.6, 9.65, 5], [10, 9.6, 9.95, 5], [10, 9.8, 5, 5], [10, 9.6, 5, 5], [10, -1, 3, -1]] }).settled, [false, true, false, true, false, false, true, true]);
 });
 test('a thing is known again by its words and those beside it, whatever was typed or ticked meanwhile', { skip }, () => {
   const line = (words, v, more = {}) => box('Table', {}, box('Row', {}, use('CheckBox', { id: 1, v }), text(words), use('Button', { id: 2, d: 'Delete', ...more })), box('Row', {}, use('CheckBox', { id: 3, v: '0' }), text('Tea')));
@@ -178,6 +178,9 @@ test('a window beneath the board is never brought forward, and the real pointer 
   for (const by of staying.matchAll(/how = "front"/g)) assert.match(staying.slice(Math.max(0, by.index - 330), by.index), /if card/, 'only when it is no card');
   const click = staying.slice(staying.indexOf('func click(_ step: Step'), staying.indexOf('func drag(_ thing')); assert.ok(click.indexOf('isFree(place, window)') > 0 && click.indexOf('isFree(place, window)') < click.indexOf('click(place'));
   const write = staying.slice(staying.indexOf('func write('), staying.indexOf('func key(_ step')); assert.ok(write.indexOf('guard isFree') > 0 && write.indexOf('guard isFree') < write.indexOf('keys(text')); assert.match(write, /!isSecret\(\$0\)/);
+  // A choice in a page would open a menu of the Mac above the board: it only gets the keyboard, whichever way it is reached.
+  const part = (from, to) => staying.slice(staying.indexOf(from), staying.indexOf(to)); const press = part('func press(', 'private func takeFocus('); assert.ok(press.indexOf('choice(around:') > 0 && press.indexOf('choice(around:') < press.indexOf('kAXPressAction'));
+  assert.ok(click.indexOf('choice(around:') > 0 && click.indexOf('choice(around:') < click.indexOf('click(place')); assert.match(part('func key(_ step', 'func click(_ step: Step'), /\["up", "down", "space"\]\.contains\(step\.key\) && choice\(around: now\) != nil/);
 });
 test('it says hello, answers in order, and is gone when the line is closed', { skip }, async () => {
   const at = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-')), program = path.join(at, 'reader'), place = path.join(at, 's');

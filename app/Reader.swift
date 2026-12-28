@@ -310,7 +310,7 @@ extension Walk {
         // Pages often make buttons out of plain boxes and pictures. Each one has to be asked, so there is an end to it: a page must still read in about two seconds.
         guard isInGrip == false, loose.contains(role), inPage || role != "AXStaticText", count.asked < 4000, count.spent < 1.2 else { return nil }
         let start = Date(); defer { count.asked += 1; count.spent += Date().timeIntervalSince(start) }
-        let kind = role == "AXGroup" && canSet(element, kAXValueAttribute) ? "type" : actions(element).contains("AXPress") ? "press" : nil // the first is a part of a page that can be written in
+        let kind = role == "AXGroup" && inPage && canSet(element, kAXValueAttribute) ? "type" : actions(element).contains("AXPress") ? "press" : nil // the first is a part of a page that can be written in. The frames of Chrome around the page say the same of themselves
         if keepsKinds { kinds[Ref(element)] = (kind, awake()) }
         return kind
     }
@@ -321,6 +321,7 @@ extension Walk {
             if kind == "type" {
                 let hint = value(element, kAXPlaceholderValueAttribute) as? String ?? "", said = wordsIn(hint); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { hidden.append(element); return nil }
                 if !hint.isEmpty { node["h"] = hint }
+                if all[4] is NSNumber && ["AXTextArea", "AXGroup"].contains(role) { node["v"] = nil } // a heading that can be written in says which level it is
                 if node["v"] == nil { let text = kids.map { Part($0).text() }.joined(separator: "\n"); if !text.isEmpty { node["v"] = text } }
             } else if quiet, let help = value(element, kAXHelpAttribute) as? String, !help.isEmpty { node["h"] = help }
             node["#"] = drafts.count; node["x"] = kind; drafts.append((role, element, kind == "type", inPage))
@@ -1179,8 +1180,9 @@ struct Lines {
     }
 }
 
-/// Whether an app stands still, by when the last step in it began and when something last moved. After a step it gets a moment to begin.
-func isSettled(now: Double, acted: Double, changed: Double) -> Bool { return changed >= acted ? now - changed >= 0.1 : now - acted >= 0.3 }
+/// Whether an app stands still, by when the last step in it began, when something last changed, and when it last drew something new. After a step it gets a moment to begin.
+/// Another title, another focus or a letter that was just typed is not yet what the step was for: many apps show that at once, and the page a moment later.
+func isSettled(now: Double, acted: Double, changed: Double, drawn: Double) -> Bool { return now - changed >= 0.1 && (drawn >= acted || now - acted >= 0.3) }
 /// Asks again and again in small steps, at most for so many seconds.
 func soon(_ most: Double, _ isDone: () -> Bool) -> Bool { let end = awake() + most; while true { if isDone() { return true }; if awake() >= end { return false }; usleep(15_000) } }
 /// A place in a window as parts of it, from 0 to 1.
@@ -1213,9 +1215,9 @@ final class Seat {
     let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, web: Bool, browser: Bool
     var shown: [Window] = [], base: [Window] = [] // the last look, and the last one that the board knows
     var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
-    var acted = -1.0, used = awake(), born = awake(), print = [Int](), looked = false
+    var acted = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
     var keyed: UInt32? // the window that was given the keyboard, though the app is not in front
-    private let lock = NSLock(); private var moved = -1.0, menus = 0, observer: AXObserver?
+    private let lock = NSLock(); private var moved = -1.0, drew = -1.0, menus = 0, observer: AXObserver?
     private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
     init(_ app: NSRunningApplication, _ id: String) {
         self.app = app; self.id = id; pid = app.processIdentifier; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
@@ -1224,12 +1226,14 @@ final class Seat {
     }
     var changed: Double { lock.lock(); defer { lock.unlock() }; return moved }
     var opened: Int { lock.lock(); defer { lock.unlock() }; return menus } // how many menus have opened
-    func stir(menu: Bool = false) { lock.lock(); moved = awake(); if menu { menus += 1 }; lock.unlock() }
+    var drawn: Double { lock.lock(); defer { lock.unlock() }; return drew }
+    func stir(drawn: Bool, menu: Bool = false) { lock.lock(); moved = awake(); if drawn { drew = moved }; if menu { menus += 1 }; lock.unlock() }
+    private static let small = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification, kAXMenuClosedNotification, kAXValueChangedNotification, kAXTitleChangedNotification, kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification, kAXApplicationDeactivatedNotification, "AXExpandedChanged"]
     /// Lets the app tell by itself when something in it changes. Not every app does, so `glance` looks as well.
     private func watch() {
         let told: AXObserverCallback = { _, _, what, me in
             let seat = Unmanaged<Seat>.fromOpaque(me!).takeUnretainedValue(), what = what as String
-            if what == kAXApplicationDeactivatedNotification { seat.keyed = nil }; seat.stir(menu: what == kAXMenuOpenedNotification)
+            if what == kAXApplicationDeactivatedNotification { seat.keyed = nil }; seat.stir(drawn: !Seat.small.contains(what), menu: what == kAXMenuOpenedNotification)
         }
         guard AXObserverCreate(pid, told, &observer) == .success, let observer else { return }
         for what in [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXSheetCreatedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification, kAXValueChangedNotification, kAXTitleChangedNotification, kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification, kAXRowCountChangedNotification, kAXUIElementDestroyedNotification, kAXCreatedNotification, kAXLayoutChangedNotification, kAXApplicationDeactivatedNotification, "AXLoadComplete", "AXLiveRegionChanged", "AXExpandedChanged"] { AXObserverAddNotification(observer, top, what as CFString, Unmanaged.passUnretained(self).toOpaque()) }
@@ -1275,30 +1279,31 @@ final class Seat {
         shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card ? { self.pick($0, host) } : nil)
         all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; print = glance()
     }
-    /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still.
-    func glance() -> [Int] {
-        var out: [Int] = []; let plain = shown.filter { !$0.isMenu }
+    /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still. First what is there and where, then what it says.
+    func glance() -> [[Int]] {
+        var out: [Int] = [], says: [Int] = []; let plain = shown.filter { !$0.isMenu }
         if web { for w in plain { nudge(top, w.element) } }
-        let one = { (element: AXUIElement, from: CGPoint) in
+        let one = { (element: AXUIElement, from: CGPoint, isFocus: Bool) in
             var found: CFArray?; let got = AXUIElementCopyMultipleAttributeValues(element, [kAXTitleAttribute, kAXValueAttribute, kAXURLAttribute, kAXPositionAttribute, "AXLoaded"] as CFArray, AXCopyMultipleAttributeOptions(), &found)
-            guard got == .success, let all = found as? [AnyObject] else { out.append(Int(got.rawValue)); return }
+            guard got == .success, let all = found as? [AnyObject] else { if isFocus { says.append(Int(got.rawValue)) } else { out.append(Int(got.rawValue)) }; return }
             for it in all { // where it lies counts from the corner of its window: the board may move that
-                var at = CGPoint.zero; if CFGetTypeID(it) == AXValueGetTypeID() { out.append(AXValueGetValue(it as! AXValue, .cgPoint, &at) ? Int(at.x - from.x) &* 100_000 &+ Int(at.y - from.y) : 0) } else { out.append("\(it)".hashValue) }
+                var at = CGPoint.zero; if CFGetTypeID(it) != AXValueGetTypeID() { says.append("\(it)".hashValue); continue }
+                let place = AXValueGetValue(it as! AXValue, .cgPoint, &at) ? Int(at.x - from.x) &* 100_000 &+ Int(at.y - from.y) : 0; if isFocus { says.append(place) } else { out.append(place) }
             }
         }
         out.append((value(top, kAXWindowsAttribute) as? [AXUIElement])?.count ?? -1); out.append((value(top, kAXChildrenAttribute) as? [AXUIElement])?.count ?? -1)
         for (i, w) in plain.enumerated() {
-            let corner = frame(w.element)?.origin ?? .zero, step = max(1, w.things.count / 24); if i == 0, let now = element(top, kAXFocusedUIElementAttribute) { out.append(Int(bitPattern: CFHash(now))); one(now, corner) }
-            for it in [w.pageElement].compactMap({ $0 }) + stride(from: 0, to: w.things.count, by: step).map({ w.things[$0].element }) { one(it, corner) }
+            let corner = frame(w.element)?.origin ?? .zero, step = max(1, w.things.count / 24); if i == 0, let now = element(top, kAXFocusedUIElementAttribute) { says.append(Int(bitPattern: CFHash(now))); one(now, corner, true) }
+            for it in [w.pageElement].compactMap({ $0 }) + stride(from: 0, to: w.things.count, by: step).map({ w.things[$0].element }) { one(it, corner, false) }
         }
-        return out
+        return [out, says]
     }
     /// Waits until the app stands still. False when it did not in that time.
     func settle(_ most: Double, _ isStopped: () -> Bool) -> Bool {
         let from = awake()
         while !isStopped() {
-            let now = glance(); if now != print { print = now; stir() }
-            if isSettled(now: awake(), acted: acted, changed: changed) { return true }
+            let now = glance(); if now != print { let isDrawn = now.first != print.first; print = now; stir(drawn: isDrawn) }
+            if isSettled(now: awake(), acted: acted, changed: changed, drawn: drawn) { return true }
             if awake() - from >= most { return false }; usleep(15_000)
         }
         return false
@@ -1422,10 +1427,10 @@ final class Reach {
         }
     }
     /// Types letters, as long as `isMine` says that they still go where they should.
-    private func keys(_ text: String, _ isMine: () -> Bool) -> Bad? {
+    private func keys(_ text: String, atOnce: Int = 12, _ isMine: () -> Bool) -> Bad? {
         for (i, line) in text.components(separatedBy: "\n").enumerated() {
             if i > 0 { if isStopped() { return "stopped" }; if !isMine() { return "did not work" }; key(36, .maskShift, "\r") } // alone, this key sends the message in a chat
-            var rest = Substring(line); while !rest.isEmpty { if isStopped() { return "stopped" }; if !isMine() { return "did not work" }; key(0, [], String(rest.prefix(12))); rest = rest.dropFirst(12) }
+            var rest = Substring(line); while !rest.isEmpty { if isStopped() { return "stopped" }; if !isMine() { return "did not work" }; key(0, [], String(rest.prefix(atOnce))); rest = rest.dropFirst(atOnce) }
         }
         return nil
     }
@@ -1433,7 +1438,9 @@ final class Reach {
     // MARK: The steps
 
     func press(_ thing: Thing, _ window: Window, mouse: Bool, twice: Bool, _ isThere: () -> Bool) -> Bad? {
-        if window.shut || (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "did not work" }; if lifts(thing) { return "did not work" }; at(thing, window); if isStopped() { return "stopped" }
+        if window.shut || (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "did not work" }
+        if let box = choice(around: thing.element) { at(thing, window); return isStopped() ? "stopped" : take(box, thing.role == "AXMenuItem" ? thing.name : nil, window) }
+        if lifts(thing) { return "did not work" }; at(thing, window); if isStopped() { return "stopped" }
         let ticks = ["AXCheckBox", "AXSwitch"].contains(thing.role) // these are read back, and a second click would undo the first
         if (mouse || twice) && !ticks { return click(thing, window, twice: twice) }
         if thing.types {
@@ -1484,6 +1491,24 @@ final class Reach {
     private func lifts(_ thing: Thing, isMenu: Bool = false) -> Bool {
         if !card { return false }; if isMenu { return !thing.web || seat.lifted.contains(Ref(thing.element)) }; if thing.role == "AXMenuButton" { return !thing.web }
         return thing.role == "AXPopUpButton" && (!thing.web || !((value(thing.element, kAXValueAttribute) as? String) ?? "").isEmpty)
+    }
+    /// The choice box of a page that this is, or lies in, when it may not open its menu. Such a box holds its choices, a page's own menu button does not.
+    private func choice(around element: AXUIElement?) -> AXUIElement? {
+        guard card, let element else { return nil }; let line = above(element); guard let i = line.prefix(4).firstIndex(where: { value($0, kAXRoleAttribute) as? String == "AXPopUpButton" }) else { return nil }
+        let box = line[i], kids = value(box, kAXChildrenAttribute) as? [AXUIElement] ?? []; guard line[i...].contains(where: { value($0, kAXRoleAttribute) as? String == "AXWebArea" }) else { return nil }
+        return kids.contains { ["AXMenuItem", "AXMenu"].contains(value($0, kAXRoleAttribute) as? String ?? "") } || !((value(box, kAXValueAttribute) as? String) ?? "").isEmpty ? box : nil
+    }
+    /// Gives a choice box the keyboard and leaves its menu shut. Letters then choose, as they do for somebody who does not use the mouse.
+    private func take(_ box: AXUIElement, _ name: String?, _ window: Window) -> Bad? {
+        guard seat.give(window.element) else { return "did not work" }; let has = { () -> Bool in element(self.seat.top, kAXFocusedUIElementAttribute).map { CFEqual($0, box) } ?? false }
+        if !has() { AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue); if !soon(0.4, has) { return "did not work" } }
+        return name.flatMap { $0 == chosen(box) ? nil : choose($0, box) }
+    }
+    private func chosen(_ box: AXUIElement) -> String { return tidy(value(box, kAXValueAttribute) as? String ?? "") }
+    private func choose(_ text: String, _ box: AXUIElement) -> Bad? {
+        let want = tidy(text).lowercased(); if want.isEmpty { return "did not work" }; how = "event"
+        for letter in want { if isStopped() { return "stopped" }; guard element(seat.top, kAXFocusedUIElementAttribute).map({ CFEqual($0, box) }) ?? false else { return "did not work" }; key(0, [], String(letter)) }
+        return soon(1) { nudge(seat.top, box); return chosen(box).lowercased().hasPrefix(want) } ? nil : "did not work"
     }
     /// Whether such a menu came all the same, as on a page that has none of its own at that place. It is closed, and the window that was in front comes back.
     private func liftedBy(_ thing: Thing?) -> Bool {
@@ -1538,21 +1563,26 @@ final class Reach {
     /// Types into whatever has the keyboard now.
     func write(_ text: String, _ window: Window, look: () -> Void) -> Bad? {
         guard !window.shut, seat.give(window.element) else { return "did not work" }
-        let (now, isFree) = focus(window, look: look); guard isFree, let now, isIn(now, window.element) else { return "did not work" }
+        var (now, isFree) = focus(window, look: look); let isReady = { isFree && now.map { isIn($0, window.element) } ?? false }
+        if now.map({ !isSecret($0) }) ?? true { _ = soon(0.5) { if isReady() || isStopped() { return true }; (now, isFree) = focus(window, look: look); return isReady() } } // after Return the line is drawn anew, and for a moment nothing has the keyboard
+        if isStopped() { return "stopped" }; guard isFree, let now, isIn(now, window.element) else { return "did not work" }
+        if let box = choice(around: now) { at(frame(now), window); return choose(text, box) }
         at(frame(now), window); how = "event"; let was = value(now, kAXValueAttribute) as? String; seat.wrote.insert(Ref(now))
-        if let bad = keys(text, { element(self.seat.top, kAXFocusedUIElementAttribute).map { !isSecret($0) && isIn($0, window.element) } ?? false }) { return bad }
+        // What is no box, such as the cells of a drawn table, listens to one key at a time.
+        if let bad = keys(text, atOnce: canSet(now, kAXValueAttribute) ? 12 : 1, { element(self.seat.top, kAXFocusedUIElementAttribute).map { !isSecret($0) && isIn($0, window.element) } ?? false }) { return bad }
         guard let was, canSet(now, kAXValueAttribute) else { return nil } // nothing that could be read back
         return text.isEmpty || soon(1) { nudge(seat.top, window.element); return (value(now, kAXValueAttribute) as? String) != was } ? nil : "did not work"
     }
     func key(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
         guard let code = keyCode(step.key), !window.shut else { return "did not work" }
         guard seat.give(window.element) else { if card { return "did not work" }; how = "front"; return hand.key(step, window) }
-        let (now, isFree) = focus(window, look: look); if !isFree { return "did not work" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
+        let (now, isFree) = focus(window, look: look); if !isFree || (["up", "down", "space"].contains(step.key) && choice(around: now) != nil) { return "did not work" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
         how = "event"; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : ""); return nil
     }
     /// A place without a name, such as in a picture.
     func click(_ step: Step, _ window: Window) -> Bad? {
         guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole), isFree(place, window) else { return "did not work" }
+        if !step.right, let box = choice(around: hit(place)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
         if card && step.right && window.pageElement == nil { return "did not work" }
         at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice)
         return bad ?? (step.right && liftedBy(nil) ? "did not work" : nil)

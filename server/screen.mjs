@@ -24,7 +24,7 @@ const letters = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 /** Everything one thing says, on one line, nothing twice. */
 export function said(n) {
   if (n.r === 'StaticText') return tidy(n.v) || label(n);
-  const own = label(n); const parts = [];
+  const own = label(n) || (/^[0-2]$/.test(n.v ?? '') && ['CheckBox', 'Switch', 'RadioButton'].includes(n.r) ? tidy(n.p) : ''); const parts = []; // a tick box without words has the name that the reader found beside it
   for (const kid of n.k || []) { const text = said(kid); if (text && parts.at(-1) !== text) parts.push(text); }
   const inner = parts.join(' '); if (!inner) return own || (typeof n.v === 'string' ? tidy(n.v) : '');
   if (!own || inner.includes(own)) return inner;
@@ -39,7 +39,7 @@ export function linesOf(tree, things = []) {
   const put = (text) => { end(); if (text) { line = [text]; end(); } };
   const linked = (n) => { const text = said(n); const no = mark(n); return text || n.u ? `${n.u ? `[${text || 'link'}](${n.u})` : no ? `[${text}]` : text}${no && ` ${no}`}` : ''; };
   const pressed = (n) => { const text = said(n); const on = /^[01]$/.test(n.v ?? '') && !['Button', 'MenuButton'].includes(n.r) ? (n.v === '1' ? ', on' : ', off') : n.r === 'PopUpButton' && n.v && !text.includes(tidy(n.v)) ? `, ${tidy(n.v)}` : ''; const no = mark(n); return text || on ? `(${n.g || PRESSED[n.r] || 'thing'}${no && ` ${no}`}: ${text}${on})` : ''; };
-  const searched = (n) => `(${things.hands ? 'text box' : 'search box'} ${mark(n)}: ${[label(n), tidy(n.v).slice(0, 2000)].filter(Boolean).join(', ') || 'empty'})`;
+  const searched = (n) => `(${things.hands ? 'text box' : 'search box'} ${mark(n)}: ${[label(n) || (things.hands && n.p !== tidy(n.v) ? tidy(n.p) : ''), tidy(n.v).slice(0, 2000)].filter(Boolean).join(', ') || 'empty'})`;
   /** What leads somewhere inside a thing that is said on one line: the link in a cell, the button in a heading. */
   const found = (kid) => { const leads = kid.p !== undefined || (kid.r === 'Link' && kid.u); note(kid); const own = !leads ? null : { text: said(kid), line: kid.r === 'Link' ? linked(kid) : kid.a === 'type' ? searched(kid) : kid.r === 'Row' ? `(row ${mark(kid)}: ${said(kid)})` : pressed(kid) }; return [...(own?.line ? [own] : []), ...within(kid)]; };
   const within = (n) => (n.k || []).flatMap(found);

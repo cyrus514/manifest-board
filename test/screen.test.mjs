@@ -27,6 +27,13 @@ const TWITCH = { r: 'Window', t: 'Following - Twitch', k: [
   ] }] };
 
 /* ---- A window as text ---- */
+test('for the hands a thing without words of its own has the name that the reader found for it', () => {
+  const lines = (k) => { const things = Object.assign([], { hands: true }); return linesOf({ r: 'Group', k }, things); };
+  assert.deepEqual(lines([{ r: 'CheckBox', v: '0', p: 'Buy milk', n: 0 }, { r: 'TextArea', v: 'Buy milk', p: 'Buy milk', n: 0, a: 'type' }]), ['(tick box #1: Buy milk, off)', '(text box #2: Buy milk)']);
+  assert.deepEqual(lines([{ r: 'TextField', p: 'What do you want to hear?', n: 0, a: 'type' }, { r: 'TextField', n: 0, a: 'type' }]), ['(text box #1: What do you want to hear?)', '(text box : empty)']);
+  assert.deepEqual(lines([{ r: 'Row', k: [{ r: 'CheckBox', v: '1', p: 'Call Ada', n: 0 }, { r: 'StaticText', v: 'Call Ada' }] }]), ['(tick box #1: Call Ada, on) | Call Ada']);
+});
+
 test('a window becomes lines: headings, links with their address, parts of the page, rows', () => {
   const lines = linesOf(TWITCH);
   assert.ok(lines.includes('# Followed Channels')); assert.ok(lines.includes('== Pinned ==')); assert.ok(lines.includes('[ada_plays avatar Ada Chess 1.2K viewers](https://www.twitch.tv/ada_plays)'), lines.join('\n'));
