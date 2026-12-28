@@ -85,8 +85,8 @@ const SUMS = /^(?:all clear|clear entry|ac|ce)$/i;
 /** Buttons that only keep or close what the person asked for. */
 const HARMLESS = /^(?:save|add|create|done|ok(?:ay)?|close|back|next|new|open|edit|rename|move|set|update|apply|insert)\b/i;
 /** What a step would do that cannot be taken back: 'pay', 'send', 'delete', 'account' or null. A task called "Pay the rent" in a list is no such thing, its button "Pay" is. */
-export function deedOf(step, last = null, { app = '', typed = '' } = {}) {
-  const machine = machineDeed(step, app, { typed }); if (machine === 'run') return 'run';
+export function deedOf(step, last = null, { app = '', typed = '', work = '' } = {}) {
+  const machine = machineDeed(step, app, { typed, work }); if (machine === 'run') return 'run';
   if (step.do === 'go') return DOES.test(partAfterHost(step.text)) ? 'account' : null;
   if (step.do === 'pick') return deedOf({ do: 'press', final: step.final, thing: { role: 'AXMenuItem', name: step.path.at(-1) } });
   if (step.do === 'key') {
@@ -279,8 +279,8 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
           const before = new Set(seen.things.numbers); let hit; for (let i = 0; i < 3; i += 1) { seen = await body.see(waits.settle); check(job); hit = calledSo(s.called, seen.things.numbers.map((no) => ({ ...body.thing(no), no })), before); if (hit !== undefined) break; await pause(waits.look / 2); }
           if (!hit) { mine.push(none(hit === null ? `several things are called ${JSON.stringify(s.called)}` : `nothing is called ${JSON.stringify(s.called)}`)); broken = true; return; } s.thing = body.thing(hit.no); delete s.called;
         }
-        const off = keepsOut(s, body.id, seen.windows[0]?.title); if (off) { mine.push(none(off)); broken = true; return; }
-        const kind = deedOf(s, last, { app: body.id, typed }); if (mustAsk(kind, s, { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) {
+        const work = `${job.said} ${job.task} ${steps.map(did).join(' ')}`; const off = keepsOut(s, body.id, seen.windows[0]?.title, work); if (off) { mine.push(none(off)); broken = true; return; }
+        const kind = deedOf(s, last, { app: body.id, typed, work }); if (mustAsk(kind, s, { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) {
           const yes = await askPerson(job, questionFor(kind, s, job.app, typed)); if (!yes && job.more.length) { mine.push(none('they said something new instead of yes')); broken = true; return; }
           if (!yes) throw say(`Left it there, so that was not done in ${job.app}. ${what(steps)}`, { declined: true }); if (!['pay', 'run'].includes(kind)) { granted.add(kind); if (kind === 'delete') granted.add('account'); }
         }

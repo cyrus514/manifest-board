@@ -4,6 +4,10 @@
 const setOf = (ids) => new RegExp(`^(?:${ids.replace(/\./g, '\\.')})(?:[.-]|$)`, 'i');
 /** What is typed there runs. */
 const COMMANDS = setOf('com.apple.terminal|com.googlecode.iterm2|dev.warp|com.mitchellh.ghostty|net.kovidgoyal.kitty|org.alacritty|io.alacritty|com.github.wez.wezterm|co.zeit.hyper|org.tabby');
+/** Editors that draw their terminal themselves: nothing tells whether the keyboard is in it. So there it counts whether the work has to do with one. Others are
+    known by the box of their terminal, see `isTerminal` in app/Reader.swift. */
+const EDITORS = setOf('com.jetbrains|com.google.android.studio|dev.zed|com.panic.nova|org.gnu.emacs|org.vim.macvim');
+const TERMINAL = /\b(?:terminal|console|shell|zsh|bash|command line|prompt|commands?)\b|ctrl\+`/i;
 /** A switch or a button there changes the Mac, runs something or calls somebody. */
 const MACHINE = setOf('com.apple.systempreferences|com.apple.activitymonitor|com.apple.diskutility|com.apple.scripteditor2|com.apple.automator|com.apple.shortcuts|com.apple.appstore|com.apple.mobilephone|com.apple.facetime|com.apple.home|com.parallels|com.vmware|com.utmapp');
 /** Pages of System Settings that decide who gets into this Mac, and what an app may do on it. */
@@ -21,18 +25,19 @@ export function saidIt(name, said) {
   return whole.length > 2 && (all.includes(whole) || (words.length > 0 && words.every((w) => all.includes(w))));
 }
 
-export const runsWhatIsTyped = (app) => COMMANDS.test(app || '');
+/** `work` is what was asked for and done so far, in words. */
+export const runsWhatIsTyped = (app, work = '') => COMMANDS.test(app || '') || (EDITORS.test(app || '') && TERMINAL.test(work));
 /** What a step does in such an app: 'run', 'setting' or null. `typed` is what was written there since the last Return. */
-export function machineDeed(step, app, { typed = '' } = {}) {
+export function machineDeed(step, app, { typed = '', work = '' } = {}) {
   if (!app) return null;
-  if (COMMANDS.test(app)) return step.do === 'key' && step.key === 'return' && typed.trim() ? 'run' : null;
+  if (runsWhatIsTyped(app, work)) return step.do === 'key' && step.key === 'return' && typed.trim() ? 'run' : null;
   if (!MACHINE.test(app)) return null; const thing = step.thing;
   if (step.do === 'type' && thing) return /search/i.test(thing.name) ? null : 'setting';
   return step.do === 'press' && thing && PRESSES.has(thing.role) && !LEADS.test(thing.says || thing.name) ? 'setting' : null;
 }
 /** Why a step is not the board's to do at all, or null. `title` is the page that is open. */
-export function keepsOut(step, app, title) {
-  if (runsWhatIsTyped(app) && ['write', 'type'].includes(step.do) && /[\r\n]/.test(step.text || '')) return 'several commands at once. Write one command without a new line, then key return';
+export function keepsOut(step, app, title, work = '') {
+  if (runsWhatIsTyped(app, work) && ['write', 'type'].includes(step.do) && /[\r\n]/.test(step.text || '')) return 'several commands at once. Write one command without a new line, then key return';
   if (!SETTINGS.test(app || '') || !OWN_PAGES.test(String(title || '').trim())) return null;
   const free = ['scroll', 'wait', 'picture', 'pick'].includes(step.do) || (step.do === 'press' && !SWITCHES.has(step.thing?.role)) || (step.do === 'key' && !['space', 'return', 'delete'].includes(step.key));
   return free ? null : `changing something on the page ${JSON.stringify(title)}. It decides who gets into this Mac, so only the person changes it. Say so with error`;
