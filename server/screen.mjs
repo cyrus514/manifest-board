@@ -311,17 +311,6 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     /** One step in the window that was read: presses a thing, searches, or scrolls to it. Then reads it again. "wait" only reads it again.
         With the address that was read last, a reader that knows how leaves a page alone that the person has opened since. */
     step: (at, { thing, act = 'press', text = '' }) => turn(async () => { await stillOpen(at); return windowsOf(at, [...(at.site ? ['--site', at.site] : []), ...(act === 'wait' ? [] : ['--do', act, ...(isAddress(at.spot || '') ? ['--still', at.spot] : []), '--role', thing.role, '--name', thing.name, '--nth', String(thing.nth), ...(act === 'type' ? ['--text', typedAs(text)] : [])])]); }),
-    /** Does these steps in the window, for a task the person gave (server/hands.mjs), and reads it again with a number at everything that can be used. Without
-        steps it only reads. `did` says of each step whether it worked; after one that did not, the rest is left. */
-    hands: (at, steps = []) => turn(async () => {
-      const go = async (all) => { try { return await ask(reader, room, ['act', '--app', at.id, ...(at.site ? ['--site', at.site] : []), ...(all.length && isAddress(at.spot || '') ? ['--still', at.spot] : []), '--steps', JSON.stringify(all)], 80_000); } catch (error) { console.error('Could not work in a window:', error.message); throw say(whyNot(error.killed ? 'slow' : '', at.app)); } };
-      let got = await go(steps);
-      // It ran out of time after some of the steps. What they did has to be seen, or they would be done twice.
-      if (!got.ok && got.problem === 'slow' && got.did?.length) { const { did } = got; got = { ...await go([]), did }; }
-      if (!got.ok) { if (got.problem === 'not allowed') change({ allowed: false }); throw Object.assign(say(whyNot(got.problem, got.app || at.app)), { problem: got.problem }); }
-      const look = lookOf(at, got, true); last = { app: look.app, at: Date.now() }; change({ allowed: true }); if (!look.windows.length) throw Object.assign(say(whyNot('empty', at.app)), { problem: 'empty' });
-      return Object.assign(look, { did: Array.isArray(got.did) ? got.did : steps.map(() => ({ ok: true })) });
-    }),
     /** Leaves the app as it was found. `deep` is how many pages the board went into it, `typed` what it typed in which search box,
         and `lost` that nobody knows what the last press led to. When the person went elsewhere in the app meanwhile, it stays there. */
     async back(first, at, { deep = 0, typed = [], lost = false } = {}) {

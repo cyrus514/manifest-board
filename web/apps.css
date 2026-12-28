@@ -10,6 +10,14 @@
 .app-picture { object-fit: cover; object-position: 0 0; }
 /* The window of another app, live. It is a part of the card, so it has its place and size at every moment. `cover` counts only while the card is being resized. */
 .app-live { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 0 0; }
+/* The board's own pointer in an app it works in. Its size does not depend on how near the board is. */
+.app-hand { position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; transition: left 200ms cubic-bezier(.2, .8, .2, 1), top 200ms cubic-bezier(.2, .8, .2, 1), opacity 160ms; }
+.app-hand.is-there { opacity: 1; }
+.app-hand svg { position: absolute; left: 0; top: 0; transform: scale(calc(1 / var(--scale))) translate(-4px, -2px); transform-origin: 0 0; filter: drop-shadow(0 1px 3px rgb(0 0 0 / .35)); }
+.app-hand::after { content: ''; position: absolute; width: 36px; height: 36px; margin: -18px; border: 3px solid var(--color-accent); border-radius: 50%; opacity: 0; }
+.app-hand.is-pressing::after { animation: app-hand-press 420ms 160ms ease-out; }
+@keyframes app-hand-press { from { opacity: .9; transform: scale(calc(.2 / var(--scale))); } to { opacity: 0; transform: scale(calc(1.2 / var(--scale))); } }
+@media (prefers-reduced-motion: reduce) { .app-hand { transition: opacity 160ms; } .app-hand.is-pressing::after { animation: none; } }
 .item--app.is-window.is-using > .item-body { outline: 3px solid var(--color-focus); outline-offset: 1px; }
 .app-picture[hidden], .app-live[hidden], .app-cover[hidden], .app-doors > [hidden] { display: none; }
 .app-cover { display: grid; place-content: center; justify-items: center; gap: var(--space-sm); padding: var(--space-lg); text-align: center; color: var(--color-ink); background: var(--color-paper); pointer-events: none; }

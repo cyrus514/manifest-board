@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHands, deedOf, handStep, mustAsk, planIn, wire } from '../server/hands.mjs';
+import { calledSo, changesIn, createHands, deedOf, lineStep, mustAsk, QUICK, STRONG, wire } from '../server/hands.mjs';
 import { createScreen } from '../server/screen.mjs';
 import { parseAll } from '../web/js/command/parse.js';
 import { yesOrNo } from '../web/js/command/hands.js';
@@ -13,7 +13,7 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
 function madeUp({ allowed = true, refuses = () => null } = {}) {
-  const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], allowed };
+  const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
   const tree = () => ({ r: 'Window', t: 'Home', k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
   const carry = (s) => {
@@ -21,74 +21,105 @@ function madeUp({ allowed = true, refuses = () => null } = {}) {
     if (s.do === 'press') { const task = app.tasks.find(([name]) => name === s.name); if (task) task[1] = !task[1]; else if (s.name === 'Send') { app.sent.push(app.typed); app.typed = ''; } else if (s.name === 'Delete list') { app.gone.push('list'); app.tasks = []; } else if (s.name !== 'Buy now' && s.name !== 'Open the calendar') return { ok: false, problem: 'gone' }; }
     if (s.do === 'type') app.typed = s.add ? app.typed + s.text : s.text; if (s.do === 'key' && s.key === 'return') { app.sent.push(app.typed); app.typed = ''; } return { ok: true };
   };
-  const room = mkdtempSync(join(tmpdir(), 'manifest-hands-'));
-  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS, ask: async (_, __, args) => {
-    app.calls.push(args); if (args[0] === 'ask') return { allowed: app.allowed }; if (!app.allowed) return { ok: false, problem: 'not allowed' };
-    const steps = args[0] === 'act' ? JSON.parse(args[args.indexOf('--steps') + 1]) : []; const did = []; for (const s of steps) { did.push(carry(s)); if (!did.at(-1).ok) break; } return { ok: true, app: 'Notion', id: 'x.notion', did, windows: [{ title: 'Home', tree: tree() }] };
-  } });
+  const room = mkdtempSync(join(tmpdir(), 'manifest-hands-')); let open = true;
+  // The reader that stays: it is asked over a line, one thing after the other.
+  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree() }] }; } };
+  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
   return { app, screen, room };
 }
-/** `answers`: what Claude says each time, or a function of what it was shown. */
-async function doing(answers, { said = '', task = said, mode = 'ask', card = null, reply = null, ...more } = {}) {
-  const made = madeUp(more); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; let n = 0;
-  const hands = createHands({ screen: made.screen, mode: () => mode, cardOf: () => card, waits: { ask: 60, look: 1 }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => hands.answer(list.at(-1).id, reply)); }, ask: async (_, input) => { seen.push(input); const a = answers[Math.min(n, answers.length - 1)]; n += 1; return typeof a === 'function' ? a(input, hands) : a; } });
+/** `answers`: the lines Claude writes each time, or a function of what it was told. They come in small pieces, as they do from the real one. */
+async function doing(answers, { said = '', task = said, mode = 'ask', card = null, reply = null, picture = async () => null, about = () => '', ...more } = {}) {
+  const made = madeUp(more); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const at = []; let n = 0;
+  const mind = { ready() {}, open(spec) { const one = { ...spec, closed: false }; minds.push(one); return { close() { one.closed = true; }, async say(text, { on, picture: shown }) { seen.push(text); one.shown = shown; const next = answers[Math.min(n, answers.length - 1)]; n += 1; const words = typeof next === 'function' ? await next(text, hands, made.app) : next; for (let i = 0; i < words.length; i += 7) { on(words.slice(i, i + 7)); await null; } return { text: words, first: 1, took: 1 }; } }; } };
+  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), mode: () => mode, cardOf: () => card, waits: { ask: 60, look: 1, settle: 1 }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
   const first = hands.start({ app: 'Notion', task, said }); for (let i = 0; i < 400 && hands.busy(); i += 1) await new Promise((ok) => setTimeout(ok, 5)); await new Promise((ok) => setImmediate(ok));
-  rmSync(made.room, { recursive: true, force: true }); return { ...made.app, seen, states, first, end: hands.list().at(-1), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
+  rmSync(made.room, { recursive: true, force: true }); return { ...made.app, seen, states, minds, at, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
 }
-const no = (input, words) => Number(input.match(new RegExp(`#(\\d+): ${words}`))?.[1]);
+const no = (input, words) => Number([...input.matchAll(new RegExp(`#(\\d+): ${words}`, 'g'))].at(-1)?.[1]);
 
 test('it ticks what was meant, sees that it worked and says what it did', async () => {
-  const r = await doing([(i) => ({ steps: [{ press: no(i, 'Buy milk') }, { press: no(i, 'Call Ada') }], say: 'Ticking two tasks' }), { done: 'Marked Buy milk and Call Ada as done' }], { said: 'mark these tasks as done' });
+  const r = await doing([(i) => `say Ticking two tasks\npress ${no(i, 'Buy milk')}\npress ${no(i, 'Call Ada')}`, 'done "Marked Buy milk and Call Ada as done"'], { said: 'mark these tasks as done', card: { id: 'c', title: 'Notion', mac: 'Notion' } });
   assert.deepEqual(r.tasks, [['Buy milk', true], ['Call Ada', true], ['Pay rent', true]]); assert.deepEqual([r.end.state, r.end.say], ['done', 'Marked Buy milk and Call Ada as done']); assert.deepEqual(r.asked, []); assert.ok(r.states.some((s) => s.say === 'Ticking two tasks'));
-  assert.match(r.seen[0], /tick box #\d+: Pay rent, on/, 'what is done already is shown as done'); assert.match(r.seen[0], /thing #\d+: Open the calendar/, 'also what is no button can be pressed'); assert.match(r.seen[0], /text box #\d+: Write a message/); assert.match(r.seen[1], /What you did so far:\n1\. pressed "Buy milk", then pressed "Call Ada"/);
-  assert.deepEqual(r.steps[0], { do: 'press', role: 'AXCheckBox', name: 'Buy milk', nth: 0 }); assert.deepEqual(r.calls.filter((c) => c[0] === 'act').map((c) => c.slice(0, 3)), [['act', '--app', 'x.notion'], ['act', '--app', 'x.notion']]);
+  assert.match(r.seen[0], /tick box #\d+: Pay rent, on/, 'what is done already is shown as done'); assert.match(r.seen[0], /thing #\d+: Open the calendar/, 'also what is no button can be pressed'); assert.match(r.seen[0], /text box #\d+: Write a message/);
+  assert.match(r.seen[1], /Done: pressed "Buy milk"\nDone: pressed "Call Ada"/); assert.match(r.seen[1], /- \(tick box #(\d+): Buy milk, off\)\n(?:.*\n)?\+ \(tick box #\1: Buy milk, on\)/, 'only what changed, under the same number'); assert.ok(!/Write a message/.test(r.seen[1]), 'and nothing of the rest'); assert.equal(r.minds.length, 1, 'one Claude for the whole task'); assert.ok(r.minds[0].closed);
+  assert.deepEqual(r.steps[0], { do: 'press', role: 'AXCheckBox', name: 'Buy milk', nth: 0 }); assert.ok(r.calls.every((c) => c.app === 'x.notion' && c.card === true)); assert.deepEqual(r.at.map((h) => h.at), [[0.1, 0.2, 0.3, 0.1], [0.1, 0.2, 0.3, 0.1], null], 'the pointer on the card goes there, and away at the end');
+});
+
+test('a step is done while the next one is still being written', async () => {
+  const order = []; const r = await doing([async (i, hands, app) => { order.push(app.steps.length); return `press ${no(i, 'Buy milk')}\npress ${no(i, 'Call Ada')}\n`; }, 'done "Both are done"'], { said: 'tick them' }); assert.equal(r.steps.length, 2); assert.deepEqual(order, [0]);
+  // A line that is not finished is not done.
+  assert.equal(lineStep('press', () => null).do, 'none'); assert.equal(lineStep('  ', () => null), null); assert.equal(lineStep('I will press the button now', () => null), null);
+});
+
+test('what only comes with the step before is found by its name, and never when two things have it', async () => {
+  const r = await doing([(i) => `type ${no(i, 'Write a message')} "I am in"\npress "Send"`, 'done "Sent it"'], { said: 'send a message that I am in' }); assert.deepEqual([r.sent, r.asked], [['I am in'], []]);
+  const things = [{ no: 1, role: 'AXButton', name: 'Delete' }, { no: 2, role: 'AXMenuItem', name: 'Delete' }, { no: 3, role: 'AXButton', name: 'Save as copy' }, { no: 4, role: 'AXGroup', name: 'Send' }, { no: 5, role: 'AXButton', name: 'Send' }];
+  assert.equal(calledSo('delete', things, new Set([1])).no, 2, 'the menu that just opened, not the button behind it'); assert.equal(calledSo('Delete', things), null); assert.equal(calledSo('Save', things).no, 3); assert.equal(calledSo('Send', things).no, 5); assert.equal(calledSo('Print', things), undefined);
+  // By its name it is asked for like by its number.
+  assert.deepEqual((await doing(['press "Buy now"'], { said: 'get it', reply: false })).asked, ['Press “Buy now” in Notion? That can cost money']);
 });
 
 test('before it sends or deletes it asks, unless they said just that; before it pays it always asks', async () => {
-  const send = [(i) => ({ steps: [{ type: no(i, 'Write a message'), text: 'I am coming' }, { press: no(i, 'Send'), final: true }], say: 'Writing' }), (i) => ((i.match(/pressed "Send"/)) ? { done: 'Sent it' } : { steps: [{ press: no(i, 'Send'), final: true }] })];
+  const send = [(i) => `type ${no(i, 'Write a message')} "I am coming"\nfinal press ${no(i, 'Send')}`, 'done "Sent it"'];
   const yes = await doing(send, { said: 'say that I am coming', reply: true }); assert.deepEqual([yes.sent, yes.asked], [['I am coming'], ['Press “Send” in Notion?']]); assert.equal(yes.end.state, 'done');
   const nope = await doing(send, { said: 'say that I am coming', reply: false }); assert.deepEqual([nope.sent, nope.end.state, nope.typed], [[], 'stopped', 'I am coming']); assert.match(nope.end.say, /not done in Notion/);
   const nobody = await doing(send, { said: 'say that I am coming' }); assert.deepEqual([nobody.sent, nobody.end.state], [[], 'stopped'], 'nobody there is a no');
   const told = await doing(send, { said: 'send a message that I am coming' }); assert.deepEqual([told.sent, told.asked], [['I am coming'], []]); const free = await doing(send, { said: 'say that I am coming', mode: 'free' }); assert.deepEqual([free.sent.length, free.asked], [1, []]);
-  const buy = [(i) => (/pressed "Buy now"/.test(i) ? { done: 'Bought it' } : { steps: [{ press: no(i, 'Buy now') }] })]; for (const mode of ['ask', 'free']) assert.deepEqual((await doing(buy, { said: 'buy it now, pay for it', mode, reply: true })).asked, ['Press “Buy now” in Notion? That can cost money']);
+  for (const mode of ['ask', 'free']) assert.deepEqual((await doing([(i) => `press ${no(i, 'Buy now')}`, 'done "Bought it"'], { said: 'buy it now, pay for it', mode, reply: true })).asked, ['Press “Buy now” in Notion? That can cost money']);
   // What was asked by Claude's words only, and not by the person's, is no permission.
-  assert.equal((await doing([(i) => ({ steps: [{ press: no(i, 'Delete list') }] })], { said: 'tidy up my tasks', task: 'delete the list', reply: false })).gone.length, 0);
+  assert.equal((await doing([(i) => `press ${no(i, 'Delete list')}`], { said: 'tidy up my tasks', task: 'delete the list', reply: false })).gone.length, 0);
+});
+
+test('what they say while it works goes to whoever works there', async () => {
+  const r = await doing([(i, hands) => { hands.start({ app: 'Notion', task: 'no, only the milk', said: 'no, only the milk' }); return `press ${no(i, 'Call Ada')}\npress ${no(i, 'Buy milk')}`; }, (i) => { assert.match(i, /They just said, while you worked: "no, only the milk"/); return 'press "Buy milk"'; }, 'done "Ticked Buy milk"'], { said: 'tick these' });
+  assert.deepEqual(r.tasks.map(([, on]) => on), [true, false, true], 'what was written before they spoke is not done'); assert.equal(r.jobs.length, 1); assert.equal(r.end.say, 'Ticked Buy milk');
 });
 
 test('Return after writing a message counts as sending, a task called "Pay rent" does not count as paying', () => {
   const box = { name: 'Message Ada', role: 'AXTextArea', types: true }; const typed = { do: 'type', thing: box }; const enter = { do: 'key', key: 'return' };
   assert.equal(deedOf(enter, typed), 'send'); assert.equal(deedOf(enter, { do: 'type', thing: { name: 'Add a task' } }), null); assert.equal(deedOf({ ...enter, with: ['cmd'] }), 'send'); assert.equal(deedOf({ do: 'key', key: 'q', with: ['cmd'] }), 'delete');
   const press = (role, name, more) => deedOf({ do: 'press', thing: { role, name }, ...more });
-  assert.deepEqual([press('AXCheckBox', 'Pay rent'), press('AXRow', 'Delete old mails'), press('AXButton', 'Pay'), press('AXButton', 'Delete'), press('AXMenuItem', 'Move to Trash'), press('AXButton', 'Sign out'), press('AXButton', 'Next'), press('AXLink', 'How to send large files to somebody by mail'), press('AXButton', 'Go', { final: true })], [null, null, 'pay', 'delete', 'delete', 'account', null, null, 'account']);
+  assert.deepEqual([press('AXCheckBox', 'Pay rent'), press('AXRow', 'Delete old mails'), press('AXButton', 'Pay'), press('AXButton', 'Delete'), press('AXMenuItem', 'Move to Trash'), press('AXButton', 'Sign out'), press('AXButton', 'Next'), press('AXLink', 'How to send large files to somebody by mail'), press('AXButton', 'Go', { final: true }), press('AXButton', 'Save', { final: true })], [null, null, 'pay', 'delete', 'delete', 'account', null, null, 'account', null]);
   const ask = (kind, said, more = {}) => mustAsk(kind, { do: 'press', thing: { name: kind === 'account' ? 'Accept' : 'x' } }, { said, ...more });
   assert.deepEqual([ask('delete', 'get rid of the first one'), ask('delete', 'archive it'), ask('send', 'reply that I am in'), ask('account', 'accept the invitation'), ask('account', 'open it'), ask('pay', 'pay it'), ask('delete', 'x', { granted: new Set(['delete']) }), ask(null, 'x')], [false, true, false, false, true, true, false, false]);
 });
 
 test('what cannot be done is not done and said', async () => {
-  const things = [{ role: 'AXButton', name: 'Go', nth: 0, types: false }, { role: 'AXTextField', name: 'Search', nth: 2, types: true }];
-  assert.deepEqual(wire(handStep({ type: '#2', text: 'milk', add: true }, things)), { do: 'type', role: 'AXTextField', name: 'Search', nth: 2, text: 'milk', add: true }); assert.deepEqual(wire(handStep({ key: 'cmd+Enter' }, things)), { do: 'key', key: 'return', with: ['cmd'] }); assert.deepEqual(wire(handStep({ scroll: 'down' }, things)), { do: 'scroll', way: 'down' }); assert.deepEqual(wire(handStep({ wait: true })), { do: 'wait' });
-  assert.deepEqual(wire(handStep({ open: 1 }, things)), { do: 'press', role: 'AXButton', name: 'Go', nth: 0, twice: true }); assert.deepEqual(wire(handStep({ drag: 1, to: 2 }, things)), { do: 'drag', role: 'AXButton', name: 'Go', nth: 0, to: { role: 'AXTextField', name: 'Search', nth: 2 } });
-  assert.equal(deedOf(handStep({ drag: 1, to: 2 }, [things[0], { ...things[0], name: 'Trash' }])), 'delete');
-  for (const bad of [{ drag: 1, to: 9 }, { drag: 1 }, { open: 7 }, { press: 9 }, { type: 1, text: 'x' }, { key: 'f5' }, { key: 'a' }, { fly: 1 }, null, { press: 'Go' }]) assert.equal(handStep(bad, things).do, 'none', JSON.stringify(bad));
-  assert.equal(planIn('text', things), null); assert.equal(planIn({ steps: [] }, things), null); assert.equal(planIn({ press: 1 }, things).steps.length, 1); assert.equal(planIn({ steps: Array(20).fill({ press: 1 }) }, things).steps.length, 8);
-  const lost = await doing([{ steps: [{ press: 99 }] }], { said: 'press it' }); assert.deepEqual([lost.end.state, lost.steps.length], ['failed', 0]); assert.match(lost.end.say, /Nothing was changed/);
-  const stuck = await doing([(i) => ({ steps: [{ press: no(i, 'Buy milk') }] })], { said: 'tick milk', refuses: () => 'did not work' }); assert.equal(stuck.end.state, 'failed'); assert.match(stuck.seen[1], /which did not work/); assert.ok(stuck.seen.length < 9);
-  const cannot = await doing([{ error: 'There is no list called Home here' }], { said: 'x' }); assert.deepEqual([cannot.end.state, cannot.end.say], ['failed', 'There is no list called Home here']); const which = await doing([{ ask: 'Which of the two?' }], { said: 'x' }); assert.deepEqual([which.end.needs, which.end.say], ['words', 'Which of the two?']);
+  const things = [{ role: 'AXButton', name: 'Go', nth: 0, types: false }, { role: 'AXTextField', name: 'Search', nth: 2, types: true }, { role: 'AXButton', name: 'Trash', nth: 0, types: false }]; const step = (line, picture = null) => lineStep(line, (n) => things[n - 1], picture); const sent = (line, picture) => wire(step(line, picture));
+  assert.deepEqual(sent('add #2 "milk, \\"fresh\\"\\nand eggs"'), { do: 'type', role: 'AXTextField', name: 'Search', nth: 2, text: 'milk, "fresh"\nand eggs', add: true }); assert.deepEqual(sent('key cmd+Enter'), { do: 'key', key: 'return', with: ['cmd'] }); assert.deepEqual(sent('scroll down'), { do: 'scroll', way: 'down' }); assert.deepEqual(sent('wait'), { do: 'wait' }); assert.deepEqual(sent('write "Buy milk"'), { do: 'write', text: 'Buy milk' });
+  assert.deepEqual(sent('open 1'), { do: 'press', role: 'AXButton', name: 'Go', nth: 0, twice: true }); assert.deepEqual(sent('drag 1 2'), { do: 'drag', role: 'AXButton', name: 'Go', nth: 0, to: { role: 'AXTextField', name: 'Search', nth: 2 } }); assert.equal(deedOf(step('drag 1 3')), 'delete');
+  assert.deepEqual(sent('click 300 90 twice', { w: 600, h: 300 }), { do: 'click', x: 0.5, y: 0.3, twice: true }); assert.equal(step('final press 1').final, true); assert.deepEqual(step('done "All of it"'), { done: 'All of it' });
+  for (const bad of ['drag 1 9', 'drag 1', 'open 7', 'press 9', 'type 1 "x"', 'key f5', 'key a', 'press', 'click 30 30', 'write ""']) assert.equal(step(bad).do, 'none', bad); assert.equal(step('click 900 30', { w: 600, h: 300 }).do, 'none'); for (const nothing of ['fly 1', 'Now I tick the box.', '```']) assert.equal(step(nothing), null, nothing);
+  const lost = await doing(['press 99'], { said: 'press it' }); assert.deepEqual([lost.end.state, lost.steps.length], ['failed', 0]); assert.match(lost.end.say, /Nothing was changed/);
+  const stuck = await doing([(i) => `press ${no(i, 'Buy milk')}\npress ${no(i, 'Call Ada')}`], { said: 'tick milk', refuses: () => 'did not work' }); assert.equal(stuck.end.state, 'failed'); assert.match(stuck.seen[1], /Not done: pressed "Buy milk", because the app did not take it\. The lines after it were left/); assert.ok(stuck.seen.length < 10);
+  assert.deepEqual([...new Set(stuck.minds.map((m) => m.model))], [QUICK.model, STRONG.model], 'the strong one takes over, once'); assert.equal(stuck.minds.length, 2);
+  const no2 = await doing(['error "There is no list called Home here"'], { said: 'x' }); assert.deepEqual([no2.end.state, no2.end.say, no2.minds.length], ['failed', 'There is no list called Home here', 2], 'the strong one is asked before it gives up'); const which = await doing(['ask "Which of the two?"'], { said: 'x' }); assert.deepEqual([which.end.needs, which.end.say], ['words', 'Which of the two?']);
+  // "done" next to a step is not believed before the window shows it.
+  const early = await doing([(i) => `press ${no(i, 'Buy milk')}\ndone "Did it"`, 'done "Ticked it"'], { said: 'tick milk' }); assert.deepEqual([early.end.say, early.seen.length], ['Ticked it', 2]); assert.match(early.seen[1], /before you saw the result/);
 });
 
 test('a press that the app took and did nothing with becomes a real click', async () => {
-  const r = await doing([(i) => ({ steps: [{ press: no(i, 'Open the calendar') }] }), (i) => ({ steps: [{ press: no(i, 'Open the calendar') }] }), { error: 'It does not open' }], { said: 'open the calendar' }); assert.deepEqual(r.steps.map((s) => s.by), [undefined, 'mouse']);
+  const r = await doing([(i) => `press ${no(i, 'Open the calendar')}`, 'press 8', 'press 8', 'error "It does not open"'].map((a, n) => (n && n < 3 ? (i) => `press ${/#(\d+): Open the calendar/.exec(i)?.[1] || r0.at}` : (i) => { r0.at = no(i, 'Open the calendar') || r0.at; return typeof a === 'function' ? a(i) : a; })), { said: 'open the calendar' }); assert.deepEqual(r.steps.slice(0, 2).map((s) => s.by), [undefined, 'mouse']);
+}); const r0 = { at: 0 };
+
+test('a picture comes along when it is asked for, and what was said before from the start', async () => {
+  const shots = []; const r = await doing(['picture', 'click 60 30', 'done "Clicked it"'], { said: 'click the green one', card: { id: 'c', title: 'Notion', mac: 'Notion' }, picture: async (id) => { shots.push(id); return { data: 'abc', w: 120, h: 60 }; }, about: () => 'They said: open the drawing' });
+  assert.deepEqual(shots, ['c']); assert.match(r.seen[0], /<about>[^<]*They said: open the drawing/); assert.match(r.seen[1], /It is 120 wide and 60 high/); assert.deepEqual(r.steps, [{ do: 'click', x: 0.5, y: 0.5 }]); assert.ok(!/picture shows/.test(r.seen[0]));
+});
+
+test('of a window only what is new is told, and all of it when nearly everything is', () => {
+  const was = Array.from({ length: 40 }, (_, i) => `line ${i}`); const now = was.slice(); now[5] = 'line five'; now.splice(20, 1); assert.equal(changesIn(was, was), ''); assert.equal(changesIn(was, now), '  line 4\n- line 5\n+ line five\n  line 19\n- line 20'); assert.equal(changesIn(was, was.map((l) => `${l}!`)), null);
 });
 
 test('stop ends it at once, also while it asks and while Claude thinks', async () => {
-  const r = await doing([(i, hands) => { hands.stop(); return { steps: [{ press: no(i, 'Buy milk') }] }; }], { said: 'mark milk as done' }); assert.deepEqual([r.end.state, r.steps.length, r.end.say], ['stopped', 0, 'Stopped working in Notion']);
-  let hands = null; const s = await doing([(i, h) => { hands = h; setTimeout(() => h.stop(), 10); return { steps: [{ press: no(i, 'Delete list') }] }; }], { said: 'tidy up' }); assert.deepEqual([s.end.state, s.gone.length, hands.stop()], ['stopped', 0, 0]);
+  const r = await doing([(i, hands) => { hands.stop(); return `press ${no(i, 'Buy milk')}`; }], { said: 'mark milk as done' }); assert.deepEqual([r.end.state, r.steps.length, r.end.say], ['stopped', 0, 'Stopped working in Notion']);
+  let hands = null; const s = await doing([(i, h) => { hands = h; setTimeout(() => h.stop(), 10); return `press ${no(i, 'Delete list')}`; }], { said: 'tidy up' }); assert.deepEqual([s.end.state, s.gone.length, hands.stop()], ['stopped', 0, 0]);
 });
 
 test('without permission it says what to press, and a website inside the board itself is not touched', async () => {
   const off = await doing([], { said: 'x', on: false }); assert.deepEqual([off.first.state, off.first.needs, off.calls.length], ['failed', 'screen', 0]); const denied = await doing([], { said: 'x', allowed: false }); assert.deepEqual([denied.end.state, denied.end.needs], ['failed', 'screen']);
-  const own = await doing([], { said: 'x', card: { id: 'a', title: 'Gmail', mac: null, site: 'mail.google.com' } }); assert.equal(own.end.state, 'failed'); assert.match(own.end.say, /through your own browser/); assert.ok(!own.calls.some((c) => c[0] === 'act'));
-  const none = createHands({ screen: { state: () => ({ there: false }) }, ask: async () => {} }); assert.match(none.start({ app: 'Notion', task: 'x' }).say, /on a Mac/); assert.throws(() => none.start({ app: 'Notion', task: ' ' }), /what to do/);
+  const own = await doing([], { said: 'x', card: { id: 'a', title: 'Gmail', mac: null, site: 'mail.google.com' } }); assert.equal(own.end.state, 'failed'); assert.match(own.end.say, /through your own browser/); assert.equal(own.calls.length, 0);
+  const none = createHands({ screen: { state: () => ({ there: false }) }, mind: { ready() {}, open() {} } }); assert.match(none.start({ app: 'Notion', task: 'x' }).say, /on a Mac/); assert.throws(() => none.start({ app: 'Notion', task: ' ' }), /what to do/);
 });
 
 /* ---------------- The words ---------------- */

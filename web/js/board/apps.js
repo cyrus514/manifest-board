@@ -15,6 +15,7 @@ const LEAST = { scale: 0.3, w: 200, h: 120 }; // smaller than this on the screen
 const EVERY_MS = 120; const SHOT_MS = 6000; const STILL_MS = 180;
 const SEEN = 60; // a window whose picture is narrower than this on the screen needs none
 const SETTLE_MS = 150; // a card that is being made larger tells its window once that is over
+const HAND = '<svg viewBox="0 0 24 24" width="30" height="30"><path d="M4 2.5 20 12l-7.2 1.6L9 20.5z" fill="var(--color-accent)" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 const SAID_MS = 15_000; // so long the head of a card says what was done in it
 const OVER = '.glass, .offline, .board-bar'; // what floats over the board
 const boards = new Set();
@@ -43,6 +44,14 @@ export function createApps(ctx) {
 
   /** What the board is doing in this app right now, or has just done. */
   const doing = (id) => { const w = client.working.findLast((one) => one.item === id); return !w || (w.endedAt && Date.now() - w.endedAt > SAID_MS) ? '' : w.state === 'asking' ? 'Asks you something below' : w.say; };
+  /* ---- The board's own pointer: it goes over the picture to what the board is about to press. The person's stays where it is. ---- */
+  client.on('hand', ({ item, at, does }) => {
+    const hand = views.get(item)?.hand; if (!hand) return; if (!at) { hand.classList.remove('is-there', 'is-pressing'); return; } const [x, y, w, h] = at; const place = () => { hand.style.left = `${(x + w / 2) * 100}%`; hand.style.top = `${(y + h / 2) * 100}%`; };
+    if (!hand.classList.contains('is-there')) { hand.style.transition = 'none'; place(); hand.getBoundingClientRect(); hand.style.transition = ''; hand.classList.add('is-there'); } else place(); // it appears where it is needed, and glides from then on
+    hand.classList.remove('is-pressing'); if (does !== 'scroll') { hand.getBoundingClientRect(); hand.classList.add('is-pressing'); }
+  });
+  // Whoever works in an app wants to see it. A page without the picture says so at once.
+  client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; client.shot({ key, ...(await live.shot(id).catch(() => null)) }).catch(() => {}); });
   client.on('hands', () => { if (using && isWindow(using) && client.working.some((w) => w.item === using && !w.endedAt)) use(using, false); for (const w of client.working) { const view = views.get(w.item); if (!view || !saved(w.item)) continue; face(view); if (w.endedAt) setTimeout(() => { if (views.get(w.item) === view && saved(w.item)) face(view); }, SAID_MS + 100); } });
   const isWindow = (id) => Boolean(saved(id)?.app.mac); const live = createLive({ busy: () => Date.now() - movedAt < STILL_MS });
   for (const [name, on] of [['pointerdown', true], ['pointermove', null], ['pointerup', false], ['pointercancel', false]]) if (mac) addEventListener(name, (event) => { const now = on ?? event.buttons > 0; if (now === Boolean(down)) return; down = now ? Date.now() : 0; if (!now) lay(); }, { capture: true, passive: true });
@@ -56,7 +65,7 @@ export function createApps(ctx) {
     const stage = make('div', 'app-stage'); view.picture = make('img', 'app-picture'); view.picture.alt = ''; view.picture.draggable = false; view.picture.hidden = true; view.live = make('canvas', 'app-live'); view.live.hidden = true;
     view.cover = make('div', 'app-cover'); const globe = make('span', 'app-globe'); globe.innerHTML = icon('globe', 32); view.note = make('p', 'app-note'); view.note.setAttribute('role', 'status');
     view.doors = make('div', 'app-doors'); view.retry = labelled('btn', 'refresh-cw', 'Try again'); view.away = make('a', 'btn'); view.away.target = '_blank'; view.away.rel = 'noopener noreferrer'; view.away.innerHTML = icon('external-link', 16); view.away.append(make('span', '', 'Open in your browser'));
-    view.doors.append(view.retry, view.away); view.cover.append(globe, view.note, view.doors); view.shield = make('div', 'app-shield'); stage.append(view.picture, view.live, view.shield, view.cover); view.body.append(head, stage);
+    view.doors.append(view.retry, view.away); view.cover.append(globe, view.note, view.doors); view.shield = make('div', 'app-shield'); view.hand = make('div', 'app-hand'); view.hand.innerHTML = HAND; view.hand.setAttribute('aria-hidden', 'true'); stage.append(view.picture, view.live, view.shield, view.hand, view.cover); view.body.append(head, stage);
     view.page = {}; view.back.addEventListener('click', () => work('back', view.id)); view.again.addEventListener('click', () => work('reload', view.id)); view.retry.addEventListener('click', () => work('reload', view.id));
     view.fit = (it) => fitOf(view, it); view.leftAt = 0; view.use.addEventListener('click', () => use(view.id, using !== view.id && Date.now() - view.leftAt > 700)); // a press here ends the use of a window by itself
     view.out.addEventListener('click', (event) => { if (through(view)) event.preventDefault(); });

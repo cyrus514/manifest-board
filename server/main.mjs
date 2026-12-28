@@ -8,9 +8,10 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { createSessions } from './sessions.mjs';
-import { cleanEnv, createAI } from './ai.mjs';
+import { cleanEnv, createAI, findClaude } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
 import { createHands } from './hands.mjs';
+import { createMind } from './mind.mjs';
 import { READY } from './ready.mjs';
 import { createSettings } from './settings.mjs';
 import { createMacApps } from './apps.mjs';
@@ -68,10 +69,21 @@ const cardOf = (id, name) => {
   const bare = (text) => String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); const all = Object.values(store.board.items).filter((i) => i.type === 'app'); const it = store.board.items[id]?.type === 'app' ? store.board.items[id] : all.find((i) => bare(i.title) === bare(name)) || all.find((i) => i.app.mac && !i.app.url && bare(i.app.mac) === bare(name));
   return it ? { id: it.id, title: it.title || it.app.mac, mac: it.app.mac || null, site: it.app.url ? new URL(it.app.url).hostname : null } : null;
 };
-const hands = createHands({ screen: feeds.screen, ask: feeds.askHands, mode: () => settings.all().hands, cardOf, onChange: (list) => broadcast('hands', list), onEnd: (job) => ai.heard({ said: job.said || job.task, did: `In ${job.app}: ${job.say}` }) });
+/** The picture a card shows right now. The page has it, from the Mac app, so it is asked for it. */
+const shots = new Map(); const pictureOf = (id) => new Promise((ok) => { if (!id || !streams.size) { ok(null); return; } const key = randomUUID(); const end = (p) => { clearTimeout(late); shots.delete(key); ok(p); }; const late = setTimeout(end, 1500, null); shots.set(key, end); broadcast('shot', { key, id }); });
+/** What helps to understand a task in an app: what was said lately, and what else lies on the board. */
+const aroundIt = (job) => { const said = ai.thread().slice(-8).map((e) => `They said: ${e.asked}${e.say ? ` | The board: ${e.say}` : ''}`); const things = store.board.order.map((id) => store.board.items[id]).filter((i) => i && i.id !== job.item && i.n).slice(-25).map((i) => `${i.n} ${i.type}: ${String(i.title || i.text || i.app?.mac || '').slice(0, 160)}`); return [...said, ...(things.length ? ['On their board:', ...things] : [])].join('\n'); };
+const mind = createMind({ find: findClaude, env: cleanEnv, room: join(DATA, 'reads') });
+const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, cardOf, about: aroundIt, picture: pictureOf, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onEnd: (job) => ai.heard({ said: job.said || job.task, did: `In ${job.app}: ${job.say}` }) });
 const ai = createAI({ memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { hands: feeds.screen.state().there, macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
 
 store.on('board', (change) => broadcast('board', change));
+/** The apps on the board are asked to describe their windows before anybody wants something done in them, which takes some of them seconds. */
+const warmed = new Map(); function warmApps() {
+  if (!streams.size || !feeds.screen.state().ready) return; const here = Object.values(store.board.items).filter((i) => i.type === 'app' && i.app.mac && !i.app.url); if (!here.length) return; hands.ready();
+  for (const it of here) if (Date.now() - (warmed.get(it.id) || 0) > 10 * 60_000) { warmed.set(it.id, Date.now()); feeds.screen.warm(it.app.mac).catch((error) => console.error('Could not get an app ready:', error.message)); }
+}
+store.on('board', (change) => { if (change.ops?.some((op) => op.op === 'add' && op.item?.type === 'app')) setTimeout(warmApps, 2500).unref(); }); setInterval(warmApps, 60_000).unref();
 store.on('unsaved', (say) => broadcast('unsaved', { say }));
 
 /* ---- Session cards arrive on the board by themselves ---- */
@@ -260,6 +272,7 @@ async function route(req, res) {
     const body = await readJson(req);
     try { return json(res, 200, body.do === 'start' ? hands.start(body) : body.do === 'stop' ? { stopped: hands.stop(body.id || null) } : hands.answer(body.id, body.do === 'yes')); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
   }
+  if (key === 'POST /api/hands/shot') { const { key: which, data, w, h } = await readJson(req); const good = typeof data === 'string' && /^[\w+/=]{100,}$/.test(data) && w > 0 && h > 0; shots.get(which)?.(good ? { data, w: Math.round(w), h: Math.round(h) } : null); return json(res, 200, {}); }
   if (key === 'POST /api/twitch/pins') {
     // The streamers their own browser shows as pinned go into the list, in front of the ones they typed.
     const { said, at } = await readJson(req); let found;
@@ -326,7 +339,7 @@ if (process.env.MANIFEST_APP) { process.stdin.on('end', () => close()).on('error
 let closing = false;
 function close() {
   if (closing) return; closing = true;
-  ai.stop(); hands.stop(); feeds.stop(); sessions.stop(); setup.stop(); ear.stop(); update.stop(); memory.stop(); store.saveNow();
+  ai.stop(); hands.stop(); mind.stop(); feeds.stop(); sessions.stop(); setup.stop(); ear.stop(); update.stop(); memory.stop(); store.saveNow();
   for (const res of streams) res.end();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

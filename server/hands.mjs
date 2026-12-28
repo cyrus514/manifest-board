@@ -11,8 +11,9 @@ const tidy = (text, most = 300) => String(text ?? '').replace(/\s+/g, ' ').trim(
 const pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const ROUNDS = 40; const AT_ONCE = 30; const WORK_MS = 6 * 60_000; const ASK_MS = 5 * 60_000; const KEPT = 6; const SETTLE = 1200; const STUCK = 2;
 export const TYPED_AT_ONCE = 4000;
+// Measured on 18 tasks in made-up apps: Sonnet without thinking got all of them right in 4 to 7 s each. Haiku was no faster in the end, because it went wrong more often.
 /** The quick one does it. When it gets stuck, the strong one takes over with everything known so far. */
-export const QUICK = { model: 'claude-haiku-5-5', effort: '0' }; export const STRONG = { model: 'claude-opus-5-6', effort: 'low' };
+export const QUICK = { model: 'claude-sonnet-5-6', effort: '0' }; export const STRONG = { model: 'claude-opus-5-6', effort: 'low' };
 
 export const HANDS_SYSTEM = `You are the hands of one person in one app on their own Mac. They say what they want, mostly by voice, and you do it in the app's window, quickly and exactly. You see the words of the window, with a number like #12 at everything that can be used, and sometimes a picture of it.
 
@@ -181,7 +182,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     function doer() {
       const mine = []; let out = null; let broken = false; let chain = Promise.resolve(); let rest = ''; let error = null;
       async function one(text) {
-        if (broken || error || out?.ends) return; check(job); const s = lineStep(text, body.thing, sized); if (!s) return; if (s.say) { tell(job, { say: s.say }); return; } if (s.done || s.ask || s.error) { out = { ...s, ends: true }; return; }
+        if (broken || error || out?.ends) return; check(job); if (job.more.length) { mine.push(none('they said something new first')); broken = true; return; } const s = lineStep(text, body.thing, sized); if (!s) return; if (s.say) { tell(job, { say: s.say }); return; } if (s.done || s.ask || s.error) { out = { ...s, ends: true }; return; }
         if (s.do === 'none') { mine.push(s); broken = true; return; } if (s.do === 'picture') { wantsPicture = true; return; } if (mine.length >= AT_ONCE) { broken = true; return; }
         if (s.do === 'wait') { await pause(waits.look); mine.push(s); return; }
         // By its name: it may only have come with the step before.
@@ -190,7 +191,8 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
           if (!hit) { mine.push(none(hit === null ? `several things are called ${JSON.stringify(s.called)}` : `nothing is called ${JSON.stringify(s.called)}`)); broken = true; return; } s.thing = body.thing(hit.no); delete s.called;
         }
         const kind = deedOf(s, last); if (mustAsk(kind, s, { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) {
-          if (!await askPerson(job, questionFor(kind, s, job.app))) throw say(`Left it there, so that was not done in ${job.app}. ${what(steps)}`, { declined: true }); if (kind !== 'pay') { granted.add(kind); if (kind === 'delete') granted.add('account'); }
+          const yes = await askPerson(job, questionFor(kind, s, job.app)); if (!yes && job.more.length) { mine.push(none('they said something new instead of yes')); broken = true; return; }
+          if (!yes) throw say(`Left it there, so that was not done in ${job.app}. ${what(steps)}`, { declined: true }); if (kind !== 'pay') { granted.add(kind); if (kind === 'delete') granted.add('account'); }
         }
         // An app can take a press and do nothing with it. The second time it is a real click.
         if (s.do === 'press' && !s.twice && job.idle?.some((was) => same(was.thing, s.thing))) s.by = 'mouse';
@@ -203,7 +205,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     let seen;
     try {
       seen = await body.see(); let shown = linesSeen(seen); let input = null; let odd = 0; let unsure = 0;
-      const start = (more = '') => `<task>\n${job.task}${job.said && job.said !== job.task ? `\nIn the person's own words: ${job.said}` : ''}\n</task>\n${job.about ? `\n<about>\nWhat was said before and what else is on their board, only to understand the task:\n${job.about}\n</about>\n` : ''}\nNow: ${new Date(clock()).toString()}\n${more}\n${partOf(seen)}`;
+      const start = (more = '') => `<task>\n${job.task}${job.added.length ? `\nThen they added: ${job.added.map((m) => JSON.stringify(m)).join(', then ')}` : ''}${job.said && job.said !== job.task ? `\nIn the person's own words: ${job.said}` : ''}\n</task>\n${job.about ? `\n<about>\nWhat was said before and what else is on their board, only to understand the task:\n${job.about}\n</about>\n` : ''}\nNow: ${new Date(clock()).toString()}\n${more}\n${partOf(seen)}`;
       const lookAtIt = async () => { const p = job.item || screen.shows ? await picture(job.item).catch(() => null) : null; sized = p && { w: p.w, h: p.h }; return p; };
       for (let round = 0; round < ROUNDS; round += 1) {
         check(job); if (clock() > until()) throw say(`${job.app} took too long, so the board stopped. ${what(steps)}`);
@@ -212,14 +214,15 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
         // Hardly any words, or lost: then the picture says more.
         bare = seen.things.numbers.length < 5; const eyes = wantsPicture || (bare && !sized) || (level === strong && !sized) ? await lookAtIt() : null; const asked = wantsPicture; wantsPicture = false;
         const words = `${input}${eyes ? `\n\nThe picture shows the window now. It is ${eyes.w} wide and ${eyes.h} high.` : asked ? '\n\nThere is no picture of this window.' : ''}`; const hand = doer(); const from = clock();
-        const answer = await brain.say(words, { on: hand.on, picture: eyes?.data || null, most: Math.max(5000, until() - clock()) }); const { steps: mine, out } = await hand.end(); check(job); log?.({ round, model: level.model, first: answer.first, took: answer.took, did: clock() - from, read: words.length, wrote: answer.text, usage: answer.usage });
+        const answer = await brain.say(words, { on: hand.on, picture: eyes?.data || null, most: Math.max(5000, until() - clock()) }); let { steps: mine, out } = await hand.end(); check(job); log?.({ round, model: level.model, first: answer.first, took: answer.took, did: clock() - from, read: words.length, wrote: answer.text, usage: answer.usage });
+        const more = job.more.splice(0); if (more.length) { out = null; unsure = 0; }
         if (out?.error || out?.ask) { if (out.error && level !== strong && !mine.length) { brain.close(); brain = null; level = strong; sized = null; continue; } throw say(out.error || out.ask, { asks: Boolean(out.ask) }); }
         if (out?.done && !mine.length) return out.done;
         const was = shown; seen = await body.see(waits.settle); shown = linesSeen(seen); check(job); const news = changesIn(was, shown); const idle = news === '' && mine.some((s) => !['wait', 'scroll'].includes(s.do)); job.idle = idle ? mine.filter((s) => s.do === 'press' && !s.problem) : null;
         const bad = mine.some((s) => s.problem || s.do === 'none'); odd = bad || idle ? odd + 1 : mine.length ? 0 : odd; unsure = mine.length || wantsPicture || out ? 0 : unsure + 1;
-        if ((odd >= STUCK || unsure) && level !== strong) { brain.close(); brain = null; level = strong; sized = null; odd = 0; unsure = 0; tell(job, { say: `Thinking harder about ${job.app}` }); continue; }
+        if ((odd >= STUCK || unsure) && level !== strong) { brain.close(); brain = null; level = strong; sized = null; odd = 0; unsure = 0; job.more.unshift(...more); tell(job, { say: `Thinking harder about ${job.app}` }); continue; }
         if (odd > 5 || unsure > 1) throw say(mine.some((s) => s.problem === 'person') ? `You are using ${job.app} yourself, so the board stopped. ${what(steps)}` : `${job.app} did not do what the board asked of it. ${what(steps)}`);
-        input = `${wentOf(mine) || 'You wrote no step.'}\n\n${out?.done ? 'You wrote "done" before you saw the result. ' : ''}${news === '' ? `The window shows nothing new.${idle ? ' Perhaps it needs another way.' : ''}` : news === null ? `The window now:\n${partOf(seen)}` : `What changed in the window:\n${inside(news)}`}`;
+        input = `${more.length ? `They just said, while you worked: ${more.map((m) => JSON.stringify(m)).join(', then ')}. That is part of the task now, and counts more than what they said before.\n\n` : ''}${wentOf(mine) || (more.length ? 'Nothing was done since.' : 'You wrote no step.')}\n\n${out?.done ? 'You wrote "done" before you saw the result. ' : ''}${news === '' ? `The window shows nothing new.${idle ? ' Perhaps it needs another way.' : ''}` : news === null ? `The window now:\n${partOf(seen)}` : `What changed in the window:\n${inside(news)}`}`;
       }
       throw say(`That was too much for one go in ${job.app}. ${what(steps)} Say "go on" to continue`);
     } finally { brain?.close(); job.body = null; onHand({ id: job.id, item: job.item, at: null }); mind.ready(spec(quick)); }
@@ -234,12 +237,15 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     /** `said` is what the person said, word for word: it decides what may be done without asking. */
     start({ app, task, item = null, said = '' }) {
       const card = cardOf(item, app); const wish = tidy(task, 1000); const name = tidy(card?.title || app, 60); if (!wish || !name) throw say('Say what to do, and in which app');
-      const job = { id: randomUUID(), app: name, mac: card?.mac || null, site: card?.site || null, item: card?.id || null, task: wish, said: tidy(said, 1000), state: 'waiting', say: `Working in ${name}`, question: null, needs: null, asked: 0, idle: null, body: null, about: '', startedAt: clock(), stopping: false, answer: null }; try { job.about = tidyLines(about(job)); } catch (error) { console.error(error); }
+      const job = { id: randomUUID(), app: name, mac: card?.mac || null, site: card?.site || null, item: card?.id || null, task: wish, said: tidy(said, 1000), state: 'waiting', say: `Working in ${name}`, question: null, needs: null, asked: 0, idle: null, body: null, more: [], added: [], about: '', startedAt: clock(), stopping: false, answer: null }; try { job.about = tidyLines(about(job)); } catch (error) { console.error(error); }
       const { there, on, allowed, asking } = screen.state(); jobs = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(-KEPT)]; jobs.push(job);
       if (!there) { end(job, 'failed', 'Doing things in your apps works in the Manifest app on a Mac'); return view(job); }
       if (!on || asking || allowed === false) { end(job, 'failed', `Your Mac has to allow that once. Press Turn on, and it goes on by itself`, { needs: 'screen' }); return view(job); }
       // A website that the board shows by itself is a page of Manifest, not of an app the reader may touch.
       if (card && !card.mac) { end(job, 'failed', `${name} runs inside the board itself, where it cannot do that yet. Under Settings, choose to open websites through your own browser, then open ${name} again`); return view(job); }
+      // Something about an app where the board works already goes to whoever works there: "no, the other one", "and the milk too".
+      const busy = jobs.find((j) => j !== job && ['working', 'asking'].includes(j.state) && !j.stopping && j.app === name && j.item === job.item && j.body);
+      if (busy) { jobs = jobs.filter((j) => j !== job); const words = job.said || wish; busy.more.push(words); busy.added.push(words); busy.said = `${busy.said}. ${words}`; if (busy.state === 'asking') busy.answer?.(false); tell(busy, { say: 'All right' }); return view(busy); }
       // Going on to something else in there, without an answer to the question, is a no.
       for (const other of jobs) if (other.state === 'asking') other.answer?.(false);
       onChange(list());

@@ -2,6 +2,7 @@
 // at 100 %. The picture is a part of the card like any other, so it cannot be somewhere else or in another size, whatever moves or zooms. The Mac app
 // (app/Neighbours.swift) hands out one picture after the other: the page asks for the next one once it has drawn the last, so none ever wait in a row.
 const HEAD = 42; const EDGE = 1; // as in board.css and apps.css
+const SHOT_W = 1200; // as wide as Claude can make use of
 const EASY_MS = 90; // between two pictures while the board or a card moves: that has to be smooth first
 
 /** How large the window of a card is, in its own points. It has nothing to do with how near the board is. */
@@ -38,5 +39,11 @@ export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
     start(id, canvas, seen) { if (!place || running.has(id)) return; const one = { id, canvas, seen, pen: canvas.getContext('bitmaprenderer'), stop: new AbortController() }; running.set(id, one); run(one); },
     stop(id) { const one = running.get(id); if (!one) return; running.delete(id); one.stop.abort(); },
     runs: (id) => running.has(id),
+    /** What a card shows now, as a small JPEG for whoever works in that app, or null. */
+    async shot(id) {
+      const one = running.get(id); if (!one || !one.canvas.width) return null; const w = Math.min(SHOT_W, one.canvas.width); const h = Math.round((one.canvas.height * w) / one.canvas.width);
+      const sheet = new OffscreenCanvas(w, h); const pen = sheet.getContext('2d'); pen.imageSmoothingQuality = 'high'; pen.drawImage(one.canvas, 0, 0, w, h); const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
+      let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return { data: btoa(text), w, h };
+    },
   };
 }
