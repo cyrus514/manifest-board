@@ -53,6 +53,7 @@ aim?.over = [CGRect(x: 600, y: 380, width: 50, height: 50)]; var carried: [[Doub
 func steered(_ kind: CGEventType, _ x: Double, _ y: Double) -> [Double] { let made = kind == .scrollWheel ? .mouseMoved : kind, e = CGEvent(mouseEventSource: nil, mouseType: made, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!; steer(kind, e); return [Double(e.location.x), Double(e.location.y)] + (e.type == made ? [] : [Double(e.type.rawValue)]) }
 out["steer"] = [steered(.mouseMoved, 200, 150), steered(.leftMouseDown, 200, 150), steered(.leftMouseDragged, 210, 150), steered(.leftMouseUp, 700, 150), steered(.mouseMoved, 700, 150), steered(.leftMouseDown, 700, 150), steered(.leftMouseDragged, 690, 150), steered(.scrollWheel, 200, 150), steered(.scrollWheel, 640, 420)]
 out["carried"] = carried
+let big = CGRect(x: 0, y: 0, width: 400, height: 400), strip = CGRect(x: 0, y: 0, width: 900, height: 24); out["again"] = [asksAgain(ready: 3, seen: [], asked: false), asksAgain(ready: 3, seen: [], asked: true), asksAgain(ready: 1, seen: [], asked: false), asksAgain(ready: 3, seen: [big], asked: false), asksAgain(ready: 3, seen: [strip], asked: false)]
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 ` });
   assert.deepEqual(got.steer, [[200, 150], [240, 160], [210, 150, 5], [1240, 160], [700, 150], [700, 150], [690, 150], [240, 160], [1120, 700]], 'a click and the wheel go where the thing under the pointer is in the window, the pointer itself stays, and nothing outside the picture is touched'); assert.deepEqual(got.carried, [[220, 100]], 'a drag goes to the window by itself');
@@ -62,6 +63,7 @@ print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .
   assert.equal(got.finder, '/System/Library/CoreServices/Finder.app'); assert.equal(got.beside, false, 'only the Finder is taken from there');
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
   assert.deepEqual(got.ours, [true, true, true, false]); assert.equal(got.none, 'failed');
+  assert.deepEqual(got.again, [true, false, false, false, true], 'an app that came up without a window is asked for one a second time, never a third, and not while it starts or shows something');
   assert.deepEqual(got.refused, Array(6).fill('This address cannot be opened here'));
 });
 

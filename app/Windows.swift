@@ -148,6 +148,9 @@ func opened(_ all: [(number: Int?, frame: CGRect)], before: Set<Int>, now: [Int:
     let new = all.indices.filter { at in all[at].number == nil && same(one.value, all[at].frame) && !now.contains { before.contains($0.key) && same($0.value, all[at].frame) } }
     return new.count == 1 ? new[0] : nil
 }
+/// Whether an app that was started behind the others is asked for a window once more, as by a second press in the Dock. TextEdit comes up with none after a new document
+/// was thrown away in it. `ready`: for how long it has been there without one. One that still starts, or shows its first picture, brings its window by itself.
+func asksAgain(ready: Double, seen: [CGRect], asked: Bool) -> Bool { return !asked && ready > 2.5 && !seen.contains { $0.width >= 100 && $0.height >= 100 } }
 var opening = 0 // the take whose small window is on its way. The next one waits, or two cards would get each other's
 
 /// One window for one card: with an address a new window that shows it, otherwise the main one that no other card has.
@@ -166,7 +169,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     func running() -> [NSRunningApplication] { return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).filter { isUsual($0.bundleURL) && !$0.isTerminated } }
     let most: Double = running().isEmpty ? 40 : 15 // a large app takes its time to start
     let made = address != nil && isChromium(url), before = address == nil || made ? [] : running().flatMap { windows($0) }
-    var start = Date(), sent = false
+    var start = Date(), sent = false, bare: Date?, asked = false // since when it runs without any window, and whether it was asked for one again
     if address != nil, !made { sent = true; open(url, address, profile) }
     // A browser that just starts brings back the windows of last time. They are the person's: it starts without the address, and that comes once they are all there.
     var known: Set<Int> = [], since = Date(), started = false
@@ -233,6 +236,10 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             return
         }
         if !sent, !full { sent = true; open(url, nil, nil) }
+        else if address == nil, !full, !taken {
+            let apps = running(), seen = Array(counted(apps).values); bare = apps.isEmpty || !apps.allSatisfy { $0.isFinishedLaunching } || !apps.allSatisfy { windows($0, loose: true).isEmpty } ? nil : bare ?? Date()
+            if asksAgain(ready: bare.map { -$0.timeIntervalSinceNow } ?? 0, seen: seen, asked: asked) { asked = true; open(url, nil, nil) }
+        }
         again(0.4)
     }
     look()
