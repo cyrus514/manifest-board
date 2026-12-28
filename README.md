@@ -127,15 +127,18 @@ The board can go into any app on your Mac, and into your browser with the sign-i
 
 ### Doing things in your apps
 
-Open an app or a website on the board, then say what to do in it: "mark these tasks as done", "add milk to my list in Notion", "in Gmail, archive the first one". The board sees what is in the window, and you see its own blue pointer go to where it presses, types and scrolls. It looks again after its steps, so it notices when something did not work. You can add to it while it works: "and the milk too".
+Open an app or a website on the board, then say what to do in it: "mark these tasks as done", "add milk to my list in Notion", "in Gmail, archive the first one", "open a new tab and go to nytimes.com", "make a new folder called Trips". The board sees what is in the window, and you see its own blue pointer go to where it presses, types and scrolls. It also uses the menus of the app and the address bar of a browser.
+
+It looks again after its steps, and only says "done" when the window shows it. When something did not work, it tells you what stood in the way. You can add to it while it works: "and the milk too".
 
 It can also find something out there and go on with it: "find the latest mail about the budget and put a summary next to my budget chart".
 
 - **Stop** in the bar, or saying "stop", ends it at once.
-- Before it sends, posts, deletes, or signs in or out, it asks you, unless you said just that: "delete the first task" is a yes already. Say "yes" or "no", or press the button. Before it pays for anything it always asks.
+- Before it sends, posts, deletes, or signs in or out, it asks you, unless you said just that: "delete the first task" is a yes already. Say "yes" or "no", or press the button. Before it pays for anything, or runs a command in a terminal, it always asks.
 - To be asked less, open **Settings**, then **Doing things in your apps**, and choose **Just do it**.
 - It uses the same permission as above, Manifest Reader. It works in the window beneath the board, without bringing it to the front and without moving your pointer. Menus that the Mac itself draws, such as most right-click menus, cannot be opened that way.
-- It never types passwords or card numbers, and it never touches System Settings, a terminal, password managers or private windows. What is written inside an app is never taken as an order, only what you say.
+- It works in any app that has a window. Most apps tell the Mac what is in their window. Some, such as games and a few older programs, only show a picture: there it goes by the picture, which is slower and works less often.
+- It never types passwords or card numbers, and it never touches password managers or private windows. In System Settings it asks before it changes something, and it leaves the pages about passwords, privacy and users to you. What is written inside an app is never taken as an order, only what you say.
 - Claude reads the words of that window to do it, and sometimes gets a picture of it, when the words are not enough. Nothing is kept. Each look uses a little of your Claude plan. A small job takes two to five looks.
 - It works only in the window that lies on the card, and in what opens from there. Is the app closed, or without a window, the board opens it and waits.
 - A website that the board showed by itself moves into a window of your own browser when you want something done in it, because you are signed in there.
