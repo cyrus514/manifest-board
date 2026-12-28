@@ -670,7 +670,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const id = numbers.get(String(attrs.item ?? '').trim().replace(/^#/, '')); const card = board().items[id]?.type === 'app' ? board().items[id] : null; const app = words(card ? card.title || card.app.mac || '' : attrs.app || attrs.in || '');
     if (!task || !app) { problems.add('It was not clear what to do, or in which app.'); return; } if (!opens.hands) { problems.add('Doing things in your apps works in the Manifest app on a Mac.'); return; }
     if (shown.filter((one) => one.action === 'hands').length > 2) { problems.add('That was too much to do at once, so a part of it was left out.'); return; }
-    shown.push({ action: 'hands', args: { app, task: task.slice(0, 1000), ...(card && { id: card.id }), said: prompt } }); told.push({ say: `Began to work in ${app}.`, ids: card ? [card.id] : [] });
+    shown.push({ action: 'hands', args: { app, task: task.slice(0, 1000), ...(card && { id: card.id }), said: prompt } }); told.push({ say: `${BEGAN} ${app}.`, ids: card ? [card.id] : [] });
   }
 
   function take({ name, attrs, body }) {
@@ -929,6 +929,12 @@ const pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const ended = (text) => (/[.!?"”]$/.test(text) ? text : `${text}.`);
 const numbersOf = (board) => Object.fromEntries(board.order.map((id) => board.items[id]).filter((i) => i.n).map((i) => [i.n, i.id]));
 /** Whether the numbers in a sentence of the board still mean the things they meant then. */
+const BEGAN = 'Began to work in';
+const inApp = (act) => act.action === 'hands';
+const goesOn = (work) => ['waiting', 'working', 'asking'].includes(work.state);
+const tight = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+/** How something in an app stands, for the conversation. Nothing may sound done that is not. */
+const wentIn = ({ app, task, state, say, question }) => { const words = tight(say).replace(/\.$/, ''); return state === 'asking' ? `in ${app}, not done yet, waiting for their yes: ${question}` : goesOn({ state }) ? `in ${app}, still at it, not done yet: ${task}` : `in ${app}, ${state === 'failed' ? 'it did NOT work: ' : state === 'stopped' ? 'stopped before it was done: ' : ''}${words}`; };
 const stillSo = (say, then, board) => (say.match(/\d+/g) || []).every((n) => !then[n] || board.items[then[n]]?.n === Number(n));
 /** What only the full instruction can make. In a short answer it means that the request was more than a change. */
 const DRAWS = new Set(['draw', 'visual', 'drawing', 'feed', 'video', 'save', 'swarm', 'text', 'shape']);
@@ -998,7 +1004,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     Object.assign(job, { state, endedAt: Date.now(), looking: false });
     if (say !== undefined) job.say = say;
     if (error) job.error = error;
-    tell(job, true); prune(); const entry = talk.find((e) => e.job === job); if (entry && state === 'done') keep(entry); if (entry) talked();
+    tell(job, true); prune(); const entry = talk.find((e) => e.job === job); if (entry && state === 'done' && !job.acts?.some(inApp)) keep(entry); if (entry) talked(); // what goes on in an app is kept once it is known how it went
   }
 
   /* ---- What was said before: "do the same for Discord" ---- */
@@ -1011,10 +1017,20 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     const now = String(did).slice(0, 300).trim(); const said_ = new Set(now.match(/\d+/g)?.map(Number)); const by = all.filter((id) => said_.has(store.board.items[id]?.n)); const ids = seen ? seen.filter((id) => store.board.items[id]) : meant.length || !by.length ? all : by;
     if (last && !last.job && last.asked === asked && Date.now() - last.at < 5000) { last.items = [...new Set([...last.items, ...ids])]; if (now) last.told.push(now); } else remember({ asked, did: now, items: ids, told: now ? [now] : [] }); talk.at(-1).then = numbersOf(store.board); keep(talk.at(-1));
   }
+  /** Something the board does in one of their apps (server/hands.mjs). It is a part of the conversation from the moment it begins, and how it went comes into the
+      same place: whoever goes on about it has to know whether it still runs, is done or did not work. `said` comes once, with their words. */
+  function works(work, said = null) {
+    const { id, app, task, state, say, question = null } = work; const now = { id, app, task, state, say, question }; const runs = goesOn(now);
+    if (said !== null) {
+      const asked = String(said || task).trim().slice(0, 400); const same = talk.findLast((e) => tight(e.asked).slice(0, 400) === tight(asked)); const last = talk.at(-1); const open = same && (same.job ? (same.job.acts || []).filter(inApp).length > (same.works?.length || 0) : same === last && Date.now() - same.at < 5000);
+      if (!open) remember({ asked, did: '', items: [], told: [], then: numbersOf(store.board) }); const entry = open ? same : talk.at(-1); entry.works = [...(entry.works || []), now]; talked(); return;
+    }
+    for (const entry of talk) { const i = entry.works?.findIndex((w) => w.id === id) ?? -1; if (i < 0) continue; const was = entry.works[i]; entry.works[i] = now; if (was.state !== state) talked(); if (!runs && goesOn(was) && !entry.works.some(goesOn)) keep(entry); }
+  }
   /** For another day: their words, and what came of it by name, since the numbers will be others then. */
   function keep(entry) {
     if (!memory) return; const { job } = entry; const ids = job ? [...new Set(job.deeds.flatMap((d) => d.items.map((i) => i.id)))] : entry.items; const names = ids.map((id) => store.board.items[id]).filter(Boolean).slice(0, 3).map(called);
-    memory.log({ at: entry.at, asked: entry.asked, did: names.length ? `${job ? '' : 'done, '}with ${list(names)}` : job ? '' : 'done', say: job ? (job.said || job.say || '') : entry.told.join('. '), items: ids });
+    memory.log({ at: entry.at, asked: entry.asked, did: names.length ? `${job ? '' : 'done, '}with ${list(names)}` : job ? '' : 'done', say: [entry.works ? '' : job ? job.said || job.say : '', ...(entry.told || []), ...(entry.works || []).map((w) => `In ${w.app}: ${w.say}`)].filter(Boolean).join('. '), items: ids });
   }
   /** The conversation as Claude is told it: the person's own words, what the board did by name and number, and what Claude answered. */
   function before(job, board) {
@@ -1023,17 +1039,18 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
     return talk.slice(0, at < 0 ? talk.length : at).slice(-TALK).map((e) => {
       const deeds = e.job ? e.job.deeds : [{ how: 'done at once, with', items: e.items.filter((id) => board.items[id]).map((id) => ({ id, name: called(board.items[id]) })) }].filter((d) => d.items.length);
       // In the board's own words it is known how as well: "at the right edge of 3".
-      const { told = [], then = {} } = e.job || e; const own = told.map((t) => (typeof t === 'string' ? t : t.say).replace(/\.$/, '')).filter((say) => stillSo(say, then, board)).slice(0, 4).join('. ');
+      const { told = [], then = {} } = e.job || e; const own = told.map((t) => (typeof t === 'string' ? t : t.say).replace(/\.$/, '')).filter((say) => stillSo(say, then, board) && !(e.works && say.startsWith(BEGAN))).slice(0, 4).join('. ');
       const did = [deeds.map(({ how, items }) => `${how} ${items.length > 4 ? `${items.length} items` : list(items.map(one))}`).join(', '), own].filter(Boolean).join(': ');
       const how = !e.job ? (did ? '' : own) : !over(e.job) ? (did ? '' : 'still being drawn') : e.job.state === 'cancelled' ? 'they stopped it' : e.job.state === 'failed' ? 'it did not work out' : '';
       // What Claude said, unless the deeds say the same already.
       const answer = e.job ? (over(e.job) ? e.job.said || (e.job.state === 'done' ? e.job.say : '') : '') : e.said || '';
-      return { at: e.at, asked: e.asked, did: [did, how].filter(Boolean).join(', ') || (answer ? '' : e.did && !e.job ? e.did : 'nothing on the board changed'), ...(answer && answer.replace(/\.$/, '') !== own && { said: answer }), items: [...new Set([...deeds.flatMap((d) => d.items.map((i) => i.id)), ...(e.job?.acts || []).flatMap((a) => a.args?.ids || []).filter((id) => board.items[id])])] };
+      const apps = (e.works || []).map(wentIn);
+      return { at: e.at, asked: e.asked, did: [[did, how].filter(Boolean).join(', '), ...apps].filter(Boolean).join('; ') || (answer ? '' : e.did && !e.job ? e.did : 'nothing on the board changed'), ...(answer && answer.replace(/\.$/, '') !== own && { said: answer }), items: [...new Set([...deeds.flatMap((d) => d.items.map((i) => i.id)), ...(e.job?.acts || []).flatMap((a) => a.args?.ids || []).filter((id) => board.items[id])])] };
     });
   }
   /** The conversation of now, for whoever wants to read it: what was asked, and what the board answered. */
   function thread() {
-    const here = before(null, store.board); const live = talk.map((e, i) => ({ at: e.at, asked: e.asked, items: here[i].items.filter((id) => store.board.items[id]), say: e.job ? (over(e.job) ? e.job.error || e.job.say || e.job.said || '' : '') : e.said || e.told.join('. ') || e.did || '', state: e.job && !over(e.job) ? 'working' : e.job?.state === 'failed' ? 'failed' : 'done' }));
+    const here = before(null, store.board); const live = talk.map((e, i) => ({ at: e.at, asked: e.asked, items: here[i].items.filter((id) => store.board.items[id]), say: [e.job ? (over(e.job) && !(e.works && !here[i].items.length) ? e.job.error || e.job.say || e.job.said || '' : '') : e.said || e.told.join('. ') || e.did || '', ...(e.works || []).filter((w) => !goesOn(w)).map((w) => `In ${w.app}: ${w.say}`)].filter(Boolean).join(' '), state: (e.job && !over(e.job)) || e.works?.some(goesOn) ? 'working' : e.job?.state === 'failed' || e.works?.some((w) => w.state === 'failed') ? 'failed' : 'done' }));
     const known = new Set(live.map((e) => e.at)); const older = (memory?.thread || []).filter((e) => !known.has(e.at) && e.at < (live[0]?.at ?? Infinity)).map((e) => ({ at: e.at, asked: e.asked, say: e.say || e.did, items: e.items.filter((id) => store.board.items[id]), state: 'done' }));
     return [...older, ...live].slice(-200);
   }
@@ -1283,7 +1300,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   }
 
   return {
-    start, cancel, halt, info, heard, report, wake, forgetTalk() { talk.splice(0, talk.length, ...talk.filter((e) => e.job && !over(e.job))); talked(); }, thread,
+    start, cancel, halt, info, heard, works, report, wake, forgetTalk() { talk.splice(0, talk.length, ...talk.filter((e) => e.job && !over(e.job))); talked(); }, thread,
     jobs: () => { prune(); return [...jobs.values()].map(view); },
     serveVisual: visuals.serve, saveVisual: visuals.save,
     stop() { stopped = true; clearInterval(tick); LANES.forEach(letGo); for (const job of jobs.values()) { clearTimeout(job.timer); clearTimeout(job.deadline); if (job.child) job.stopping = 'cancel'; } for (const child of children) if (alive(child)) child.kill('SIGTERM'); },

@@ -29,11 +29,11 @@ function madeUp({ allowed = true, refuses = () => null } = {}) {
 }
 /** `answers`: the lines Claude writes each time, or a function of what it was told. They come in small pieces, as they do from the real one. */
 async function doing(answers, { said = '', task = said, mode = 'ask', card = null, reply = null, picture = async () => null, about = () => '', ...more } = {}) {
-  const made = madeUp(more); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const at = []; let n = 0;
+  const made = madeUp(more); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const news = []; const at = []; let n = 0;
   const mind = { ready() {}, open(spec) { const one = { ...spec, closed: false }; minds.push(one); return { close() { one.closed = true; }, async say(text, { on, picture: shown }) { seen.push(text); one.shown = shown; const next = answers[Math.min(n, answers.length - 1)]; n += 1; const words = typeof next === 'function' ? await next(text, hands, made.app) : next; for (let i = 0; i < words.length; i += 7) { on(words.slice(i, i + 7)); await null; } return { text: words, first: 1, took: 1 }; } }; } };
-  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), mode: () => mode, cardOf: () => card, waits: { ask: 60, look: 1, settle: 1 }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
+  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), onWork: (work, words = null) => news.push([work.state, words]), mode: () => mode, cardOf: () => card, waits: { ask: 60, look: 1, settle: 1 }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
   const first = hands.start({ app: 'Notion', task, said, then: more.then }); for (let i = 0; i < 400 && hands.busy(); i += 1) await new Promise((ok) => setTimeout(ok, 5)); await new Promise((ok) => setImmediate(ok));
-  rmSync(made.room, { recursive: true, force: true }); return { ...made.app, glances: hands.glances(), seen, states, minds, at, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
+  rmSync(made.room, { recursive: true, force: true }); return { ...made.app, glances: hands.glances(), seen, states, minds, at, news, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
 }
 const no = (input, words) => Number([...input.matchAll(new RegExp(`#(\\d+): ${words}`, 'g'))].at(-1)?.[1]);
 
@@ -75,7 +75,7 @@ test('before it sends or deletes it asks, unless they said just that; before it 
 });
 
 test('what they say while it works goes to whoever works there', async () => {
-  const r = await doing([(i, hands) => { hands.start({ app: 'Notion', task: 'no, only the milk', said: 'no, only the milk' }); return `press ${no(i, 'Call Ada')}\npress ${no(i, 'Buy milk')}`; }, (i) => { assert.match(i, /They just said, while you worked: "no, only the milk"/); return 'press "Buy milk"'; }, 'done "Ticked Buy milk"'], { said: 'tick these' });
+  const r = await doing([(i, hands) => { hands.start({ app: 'Notion', task: 'no, only the milk', said: 'no, only the milk' }); return `press ${no(i, 'Call Ada')}\npress ${no(i, 'Buy milk')}`; }, (i) => { assert.match(i, /They just said, while you worked: "no, only the milk"/); return 'press "Buy milk"'; }, 'done "Ticked Buy milk"'], { said: 'tick these' }); assert.deepEqual([r.news[0], r.news.filter(([, words]) => words).slice(1), r.news.at(-1)], [['waiting', 'tick these'], [['working', 'no, only the milk']], ['done', null]], 'the conversation hears of it as it begins, of what is said meanwhile, and of the end');
   assert.deepEqual(r.tasks.map(([, on]) => on), [true, false, true], 'what was written before they spoke is not done'); assert.equal(r.jobs.length, 1); assert.equal(r.end.say, 'Ticked Buy milk');
 });
 

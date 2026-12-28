@@ -172,6 +172,15 @@ test('the next request knows the conversation, in the person\'s words, by the nu
   await ask('and one more'); assert.equal(real.asked(6).match(/ min ago: "/g).length, 7);
   assert.deepEqual(ai.thread().slice(0, 1).map((e) => [e.asked, e.say, e.items, e.state]), [['write <b>note 1</b>', 'Did 1.', [], 'done']]); assert.equal(ai.thread().length, 8); ai.forgetTalk(); assert.deepEqual(ai.thread(), []);
 });
+test('what goes on in an app is in the conversation from the start, and never sounds done when it is not', async (t) => {
+  const real = claude(t, ['<say>All right.</say>']); const { ai, ask } = board(t); const work = (id, state, say, more = {}) => ({ id, app: 'Notion', task: `task ${id}`, state, say, ...more }); const told = (i) => real.asked(i).match(/<before>\n[^]*<\/before>/)[0].split('\n').slice(2, -1).map((l) => l.replace(/^0 min ago: /, ''));
+  ai.works(work('a', 'working', 'Working in Notion'), 'add milk'); assert.deepEqual(ai.thread().map((e) => [e.asked, e.say, e.state]), [['add milk', '', 'working']]); await ask('and bread'); assert.equal(told(0)[0], '"add milk" (in Notion, still at it, not done yet: task a)');
+  ai.works(work('a', 'asking', 'Looking', { question: 'Delete the list?' })); await ask('well'); assert.equal(told(1)[0], '"add milk" (in Notion, not done yet, waiting for their yes: Delete the list?)');
+  // How it went comes to the words it belongs to, also when more was said since. More said about the same task leads to the same place.
+  ai.works(work('a', 'working', 'All right'), 'no, only one'); ai.works(work('a', 'failed', 'Notion did not take it')); ai.works(work('b', 'waiting', 'Working in Notion'), 'add milk'); ai.works(work('b', 'done', 'Added milk')); await ask('thanks');
+  assert.deepEqual([told(2)[0], told(2).at(-2), told(2).at(-1)], ['"add milk" (in Notion, it did NOT work: Notion did not take it)', '"no, only one" (in Notion, it did NOT work: Notion did not take it)', '"add milk" (in Notion, Added milk)']);
+  assert.deepEqual(ai.thread().filter((e) => /milk|only/.test(e.asked)).map((e) => [e.say, e.state]), [['In Notion: Notion did not take it', 'failed'], ['In Notion: Notion did not take it', 'failed'], ['In Notion: Added milk', 'done']]); assert.doesNotMatch(real.asked(2), /All of it is done/);
+});
 test('a question is answered in words, in full, and the next one can go on from the answer', async (t) => {
   const answer = `The cheaper one is the train. ${'It takes longer but needs no parking. '.repeat(12)}`.trim(); const real = claude(t, [`<say>${answer}</say>`, '<say>About forty more.</say>']); const { ai, ask } = board(t);
   const first = await ask('what is cheaper, the train or the car?'); assert.equal(first.say, answer); await ask('and how much is the difference to the second one?');
