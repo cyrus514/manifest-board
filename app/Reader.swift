@@ -926,6 +926,8 @@ func way(along line: [CGPoint]) -> (points: [CGPoint], pause: Double) {
     let pairs = line.count - 1, each = max(1, min(4, 120 / pairs)), points = zip(line, line.dropFirst()).flatMap { a, b in (1...each).map { let part = CGFloat($0) / CGFloat(each); return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
     return (points, min(0.016, 1.4 / Double(points.count)))
 }
+/// Whether a menu bar is worth keeping. An app that has only just started may have no more than the menu with its name, and gets the others a moment later.
+func isWhole(_ menus: Int) -> Bool { return menus >= 3 }
 /// How far the wheel turns, up and down, and to the sides.
 func wheel(_ way: String, _ size: CGSize) -> (Int32, Int32)? {
     switch way { case "up": return (Int32(size.height), 0); case "down": return (-Int32(size.height), 0); case "left": return (0, Int32(size.width)); case "right": return (0, -Int32(size.width)); default: return nil }
@@ -1554,7 +1556,7 @@ final class Seat {
     }
     /// The menus of the app, without the one with the apple: that belongs to the Mac.
     func menuBar() -> [Item] {
-        if let bar, awake() - bar.at < 20, !bar.items.isEmpty { return bar.items }
+        if let bar, awake() - bar.at < 20, isWhole(bar.items.count) { return bar.items }
         let kids = element(top, kAXMenuBarAttribute).flatMap { value($0, kAXChildrenAttribute) as? [AXUIElement] } ?? [], items = kids.dropFirst().map(item).filter { !$0.name.isEmpty }
         bar = (items, awake()); return items
     }
@@ -1571,7 +1573,7 @@ final class Seat {
         do {
             var all: [Item] = [], line = menuBar(), depth = 0; let end = awake() + 1
             while !line.isEmpty, depth < 3, awake() < end { let next = line.flatMap(items(in:)); all += next.filter { $0.with & 8 == 0 && (!$0.letter.isEmpty || $0.code != nil) }; line = next.filter { $0.letter.isEmpty && $0.code == nil }; depth += 1 }
-            shortcuts = (all, awake())
+            shortcuts = (all, isWhole(menuBar().count) ? awake() : -100)
         }
         return shortcuts?.items.first(where: isIt)
     }
