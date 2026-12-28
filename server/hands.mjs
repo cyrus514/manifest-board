@@ -23,7 +23,7 @@ export const HANDS_SYSTEM = `You are the hands of one person in one app on their
 
 Write only steps, one per line. Each is done the moment its line is finished, in this order:
 say Adding Buy milk — what you are doing, in at most eight plain words. Your first line.
-press 12 — a button, link, row, tab, menu item, tick box or text line
+press 12 — a button, link, row, tab, menu item, tick box or text line. One called "no name" says nothing about itself, only where it lies: find it in the picture and write what it is as well, press 12 "Delete". Never guess: without a picture, leave it
 type 13 "Buy milk" — puts the text into that box in place of what is in it. add 13 "…" goes after what is there
 write "Buy milk" — types where the cursor is now, for example after Return made a new line
 key return — or escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, f1 to f12, or a shortcut such as cmd+a, cmd+= or just b. "key right 10 times" presses it ten times
@@ -83,6 +83,11 @@ const NAMED = new Set(['AXButton', 'AXMenuItem', 'AXMenuButton', 'AXPopUpButton'
 const TALKS = rx('message|messages|reply|comment|chat|mail|e-?mail|post|tweet|dm|nachricht|kommentar|antwort|mensaje|messaggio|bericht|write (?:a|to)');
 /** What the person sees on a thing. The reader may know it by another name, and looks it up by that. */
 const shownAs = (thing) => thing.says || thing.name;
+/** A button that says nothing about itself. The reader calls it by where it lies ("no name, top left, 2nd"), and Claude says what the picture shows there. */
+const isNameless = (thing) => !thing.says && /^no name, /.test(thing.name);
+const NAMELESS = (thing) => `pressing ${JSON.stringify(tidy(thing.name, 60))} without saying what it is. Find it in the picture and write that too: press 12 "Delete"`;
+/** The words for what a step is about: what Claude read in the picture where the app says nothing, or else what stands on the thing. */
+const wordsOf = (step) => step.name || (step.thing ? shownAs(step.thing) : '');
 const shortKey = (step) => [...(step.with || []), step.key].join('+');
 /** On a calculator nothing is lost by these. */
 const SUMS = /^(?:all clear|clear entry|ac|ce)$/i;
@@ -102,7 +107,7 @@ export function deedOf(step, last = null, { app = '', typed = '', work = '' } = 
   // A right click only opens a menu, and longer words are something in a list, such as the task "Call the plumber".
   if (step.do === 'click') return step.right ? null : step.name && (step.final || step.name.split(/\s+/).length < 3) ? deedOf({ do: 'press', final: step.final, thing: { role: 'AXButton', name: step.name } }) : step.final ? 'account' : null;
   if (step.do === 'drag') return step.line ? (step.final ? 'account' : null) : DEEDS.delete.test(step.to.name) && step.to.name.split(/\s+/).length <= 6 ? 'delete' : step.final ? 'account' : null;
-  if (step.do !== 'press') return null; const { role } = step.thing; const name = shownAs(step.thing); const short = [...new Set([step.thing.name, name])].filter((n) => n.split(/\s+/).length <= 6);
+  if (step.do !== 'press') return null; const { role } = step.thing; const name = wordsOf(step); const short = [...new Set([step.thing.name, name])].filter((n) => n.split(/\s+/).length <= 6);
   if (SUMS.test(name)) return null; if (NAMED.has(role)) for (const kind of ['pay', 'delete', 'send', 'account']) if (short.some((n) => DEEDS[kind].test(n))) return kind;
   return machine || (step.final && !HARMLESS.test(name) ? 'account' : null);
 }
@@ -114,7 +119,7 @@ export function mustAsk(kind, step, { said = '', mode = 'ask', granted = new Set
   if (kind === 'setting') return !saidIt(shownAs(step.thing), said);
   if (ASKED[kind]?.test(said)) return false;
   // "Accept the invitation", "sign out of it": the very word on the button was said.
-  const own = kind === 'account' && step.thing?.name.match(DEEDS.account)?.[0]; return !(own && rx(own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(said));
+  const own = kind === 'account' && (step.name || step.thing?.name)?.match(DEEDS.account)?.[0]; return !(own && rx(own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(said));
 }
 export function questionFor(kind, step, app, typed = '') {
   if (kind === 'run' && !typed.trim()) return `Press Return in the terminal of ${app}? That runs what stands there`;
@@ -122,7 +127,7 @@ export function questionFor(kind, step, app, typed = '') {
   if (step.do === 'pick') return `Choose “${tidy(step.path.at(-1), 60)}” in the menu of ${app}?`;
   if (step.do === 'key') return `Press ${shortKey(step).replace(/\+/g, ' and ').replace(/^./, (c) => c.toUpperCase())} in ${app}?${kind === 'send' ? ' That may send it' : ''}`;
   if (step.line) return `Drag that in ${app}?`; if (step.do === 'click') return `Press ${step.name ? `“${tidy(step.name, 60)}”` : 'the button it found'} in ${app}?${kind === 'pay' ? ' That can cost money' : ''}`;
-  const name = tidy(shownAs(step.thing), 60); if (step.do === 'type') return `Write “${tidy(step.text, 60)}” into “${name}” in ${app}?`; if (step.do === 'drag') return `Move “${name}” to “${tidy(step.to.name, 60)}” in ${app}?`; return kind === 'pay' ? `Press “${name}” in ${app}? That can cost money` : `Press “${name}” in ${app}?`;
+  const name = tidy(wordsOf(step), 60); if (step.do === 'type') return `Write “${tidy(step.text, 60)}” into “${name}” in ${app}?`; if (step.do === 'drag') return `Move “${name}” to “${tidy(step.to.name, 60)}” in ${app}?`; return kind === 'pay' ? `Press “${name}” in ${app}? That can cost money` : `Press “${name}” in ${app}?`;
 }
 
 /* ---------------- What Claude writes ---------------- */
@@ -178,7 +183,8 @@ export function lineStep(line, thingAt, picture = null) {
   if (['press', 'menu', 'open'].includes(what) && /^["“]/.test(rest)) { const called = tidy(textIn(rest.replace(/[“”]/g, '"')), 120); return called ? { do: what === 'menu' ? 'menu' : 'press', called, ...(what === 'open' && { twice: true }), ...final } : none('a press without a name'); }
   const at = rest.match(/^#?(\d+)\b\s*(.*)$/s); if (!at) return none(`${what} without a number`); const thing = thingAt(Number(at[1])); if (!thing) return none(`#${at[1]}, which is not there`);
   if (what === 'type' || what === 'add') return thing.types ? { do: 'type', thing, text: textIn(at[2]).slice(0, TYPED_AT_ONCE), ...(what === 'add' && { add: true }), ...final } : none(`typing into ${JSON.stringify(tidy(thing.name, 60))}, which is no text box`);
-  return what === 'open' ? { do: 'press', thing, twice: true, ...final } : { do: what, thing, ...final };
+  if (what === 'press' || what === 'open') { const name = isNameless(thing) ? tidy(at[2].replace(/[“”]/g, '"').match(/"(.+)"/s)?.[1] || '', 80) : ''; if (isNameless(thing) && (!name || /^no name\b/i.test(name))) return none(NAMELESS(thing)); return { do: 'press', thing, ...(name && { name }), ...(what === 'open' && { twice: true }), ...final }; }
+  return { do: what, thing, ...final };
 }
 /** The one thing with that name in a window, or what to say about it. What was not there `before` goes first: a menu that has just opened, not the button of the same name behind it. */
 export function calledSo(name, things, before = new Set()) {
@@ -199,12 +205,12 @@ const STOOD = {
 };
 /** Why it came no further, from the last steps: what stood in the way, or that the app took them and nothing came of it. */
 export function whyStuck(steps, app) {
-  const last = steps.findLast((s) => s.problem || DOING(s)); const what = last?.thing || last?.name ? `“${tidy(last.thing ? shownAs(last.thing) : last.name, 40)}”` : '';
+  const last = steps.findLast((s) => s.problem || DOING(s)); const what = last && wordsOf(last) ? `“${tidy(wordsOf(last), 40)}”` : '';
   if (last?.problem) return `That did not work in ${app}: ${STOOD[last.problem]?.(app, what) || `it did not take ${what || 'the last step'}`}`; return last ? `${app} took ${what || 'the last step'}, but nothing in its window changed` : `The board found no way to do that in ${app}`;
 }
 /** Steps after which something should be seen. */
 const DOING = (s) => !['wait', 'scroll', 'hover', 'none', 'picture'].includes(s.do) && !(s.do === 'pick' && s.path.length === 1) && !(s.do === 'key' && s.key === 'c' && s.with?.includes('cmd'));
-const named = (s) => JSON.stringify(tidy(shownAs(s.thing), 120).replace(/<\/?(?:screen|task|about)>/gi, ''));
+const named = (s) => JSON.stringify(tidy(wordsOf(s), 120).replace(/<\/?(?:screen|task|about)>/gi, ''));
 const did = (s) => (s.do === 'none' ? s.why : s.do === 'wait' ? 'waited' : s.do === 'write' ? `wrote ${JSON.stringify(tidy(s.text, 80))}` : s.do === 'click' ? `clicked ${s.right ? 'right ' : ''}${s.twice ? 'twice ' : ''}${s.name ? `${JSON.stringify(inside(s.name))} ` : ''}in the picture${s.with ? ` with ${s.with.join(' and ')}` : ''}` : s.do === 'hover' ? 'held the pointer there' : s.line ? 'dragged in the picture' : s.do === 'key' ? `pressed the key ${shortKey(s)}${s.times ? ` ${s.times} times` : ''}` : s.do === 'go' ? `opened ${JSON.stringify(tidy(s.text, 120))}${s.tab ? ' in a new tab' : ''}` : s.do === 'pick' ? (s.path.length === 1 ? `looked into the menu ${JSON.stringify(s.path[0])}` : `chose ${JSON.stringify(s.path.join(' > '))} in the menu bar`) : s.way ? `scrolled ${s.way}${s.x === undefined ? '' : ' at that place'}` : s.do === 'drag' ? `dragged ${named(s)} onto ${named({ thing: s.to })}` : `${s.twice ? 'double clicked' : { press: 'pressed', type: 'typed into', menu: 'opened the menu of', scroll: 'scrolled to' }[s.do]} ${named(s)}`);
 /** What was done in one answer, and what was not. */
 export const wentOf = (steps) => steps.map((s) => (s.problem ? // what its menu has goes along when a name in it was not right
@@ -304,7 +310,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
         // By its name: it may only have come with the step before.
         if (s.called) {
           const before = new Set(seen.things.numbers); let hit; for (let i = 0; i < 3; i += 1) { seen = await body.see(waits.settle); check(job); hit = calledSo(s.called, seen.things.numbers.map((no) => ({ ...body.thing(no), no })), before); if (hit !== undefined) break; await pause(waits.look / 2); }
-          if (!hit) { mine.push(none(hit === null ? `several things are called ${JSON.stringify(s.called)}` : `nothing is called ${JSON.stringify(s.called)}`)); broken = true; return; } s.thing = body.thing(hit.no); delete s.called;
+          if (!hit) { mine.push(none(hit === null ? `several things are called ${JSON.stringify(s.called)}` : `nothing is called ${JSON.stringify(s.called)}`)); broken = true; return; } s.thing = body.thing(hit.no); delete s.called; if (s.do === 'press' && isNameless(s.thing)) { mine.push(none(NAMELESS(s.thing))); broken = true; return; }
         }
         const work = `${job.said} ${job.task} ${steps.map(did).join(' ')}`; const off = keepsOut(s, body.id, seen.windows[0]?.title, work); if (off) { mine.push(none(off)); broken = true; return; }
         const kind = deedOf(s, last, { app: body.id, typed, work }); if (mustAsk(kind, s, { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) {
@@ -364,7 +370,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     } finally { if (seen) { glances.delete(job.item || job.app); glances.set(job.item || job.app, { at: clock(), text: linesSeen(seen).join('\n').slice(0, 6000) }); if (glances.size > 8) glances.delete(glances.keys().next().value); } brain?.close(); job.body = null; onHand({ id: job.id, item: job.item, at: null }); mind.ready(spec(quick)); }
   }
   /** What was done when it ends early. Nobody may believe that nothing happened. */
-  const what = (steps) => { const all = steps.filter((s) => !s.problem && s.thing && ['press', 'type', 'drag'].includes(s.do)); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key', 'go', 'pick', 'drag'].includes(s.do)) ? 'Before that it typed, clicked or dragged in it' : 'Nothing was changed'; };
+  const what = (steps) => { const all = steps.filter((s) => !s.problem && s.thing && ['press', 'type', 'drag'].includes(s.do)); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.name || s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key', 'go', 'pick', 'drag'].includes(s.do)) ? 'Before that it typed, clicked or dragged in it' : 'Nothing was changed'; };
 
   return {
     /** What the windows showed when the board last worked in them, by card. */
