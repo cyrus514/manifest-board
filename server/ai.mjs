@@ -272,7 +272,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const touched = []; const missing = new Set(); const refused = new Set(); const lost = new Set();
   const problems = new Set();     // sentences, or functions that give one: a number in it is read at the end, when it has settled
   const waiting = [];             // arrows whose ends have not been drawn yet
-  let origin = null; let block = null; let slot = null;
+  let origin = null; let block = null; let slot = null; let vague = false;
   const asked = [];               // what this answer wants from other apps
   const without = new Set();      // the names of those that could not be had, which has been said
   const allowed = mayRemove(prompt);
@@ -669,7 +669,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   /** Something to do in one of their apps (server/hands.mjs). The page of whoever asked starts it, and it goes on after this answer. */
   function inside(attrs, task) {
     const id = numbers.get(String(attrs.item ?? '').trim().replace(/^#/, '')); const card = board().items[id]?.type === 'app' ? board().items[id] : null; const app = words(card ? card.title || card.app.mac || '' : attrs.app || attrs.in || '');
-    if (!task || !app) { problems.add('It was not clear what to do, or in which app.'); return; } if (!opens.hands) { problems.add('Doing things in your apps works in the Manifest app on a Mac.'); return; }
+    if (!task || !app) { vague = true; return; } if (!opens.hands) { problems.add('Doing things in your apps works in the Manifest app on a Mac.'); return; }
     if (shown.filter((one) => one.action === 'hands').length > 2) { problems.add('That was too much to do at once, so a part of it was left out.'); return; }
     shown.push({ action: 'hands', args: { app, task: task.slice(0, 1000), ...(card && { id: card.id }), said: prompt } }); told.push({ say: `${BEGAN} ${app}.`, ids: card ? [card.id] : [] });
   }
@@ -762,6 +762,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     },
     /** Closes the drawing. Returns what changed and anything the person should be told. */
     finish() {
+      if (vague && !shown.some((one) => one.action === 'hands')) problems.add('It was not clear what to do, or in which app.'); // a slip next to one that is clear is nothing to them
       try { flushMoves(); connect(true); settle(); if (mend) refeed(); } catch (error) { problems.add(`One part could not be drawn: ${error.message}.`); }
       let rev = null;
       if (forward.length > began) {

@@ -217,6 +217,9 @@ test('a plain command goes through the grammar of the board, in one undo step wi
   // Something to do inside an app too, with the person's own words: they decide what may be done without asking.
   out = answer(store, 'tick the milk', '<act app="Notion">mark Buy milk as done</act><say>Working in Notion.</say>', { quick: true, opens: { hands: true } }); assert.deepEqual([out.acts, out.changed, out.say], [[{ action: 'hands', args: { app: 'Notion', task: 'mark Buy milk as done', said: 'tick the milk' } }], false, 'Working in Notion.']);
   out = answer(store, 'tick the milk', '<act app="Notion">mark Buy milk as done</act>', { opens: {} }); assert.deepEqual(out.acts, []); assert.match(out.say, /Manifest app on a Mac/); assert.deepEqual(answer(store, 'x', '<act app="Notion"></act><act>do it</act>', { opens: { hands: true } }).acts, []);
+  // A slip beside one that is clear is nothing to them. Alone it is said.
+  out = answer(store, 'tick the milk', '<act item="1">placeholder</act><act app="Notion">mark Buy milk as done</act><say>On it.</say>', { quick: true, opens: { hands: true } }); assert.deepEqual([out.acts.length, out.say], [1, 'On it.']);
+  out = answer(store, 'tick the milk', '<act item="1">placeholder</act>', { quick: true, opens: { hands: true } }); assert.deepEqual(out.acts, []); assert.match(out.say, /not clear what to do/);
   // What only the page can do goes to the page that asked, and is no change.
   out = answer(store, 'closer look at the chart', '<do>zoom to 3</do><say>Here is the chart.</say>', { viewport: VIEW, quick: true }); assert.deepEqual([out.acts, out.changed, out.say], [[{ action: 'zoomTo', args: { ids: [at(store, 'Chart').id] } }], false, 'Here is the chart.']);
   out = answer(store, 'scroll down', '<do>scroll down</do><say>Further down.</say>', { viewport: VIEW, quick: true }); assert.deepEqual([out.acts.map((a) => a.action), out.changed], [['pan'], false]);
