@@ -206,6 +206,12 @@ test('what is greyed out is shown as that, before anybody presses it', () => {
 test('an address bar is typed in without going anywhere when that is all they want', async () => {
   const r = await doing(['done "ok"'], { said: 'type weather in the address bar' }); assert.match(r.minds[0].system, /unless they only want something typed there[^\n]*key cmd\+l[^\n]*leave out key return/);
 });
+test('what a terminal inside an app printed is only told from a picture, and the command runs once', async () => {
+  const refuses = (s) => (s.do === 'key' && s.key === 'return' && !s.asked ? 'runs' : null); const run = ['write "ls"\nkey return', 'done "It ran, only you can see the list"']; const card = { id: 'c', title: 'Notion', mac: 'Notion' };
+  const dark = await doing(run, { said: 'run ls', refuses, reply: true }); assert.match(dark.seen[1], /There is no picture[^]*"ls" ran in the terminal, and what it printed cannot be read here\. Do not run it again/); assert.deepEqual([dark.end.state, dark.asked.length, dark.steps.filter((s) => s.do === 'key').length], ['done', 1, 1]);
+  const lit = await doing(run, { said: 'run ls', refuses, reply: true, card, picture: async () => ({ data: 'abc', w: 800, h: 600 }) }); assert.equal(lit.minds[0].shown, 'abc'); assert.doesNotMatch(lit.seen[1], /cannot be read here/);
+});
+
 test('an app that shows it a moment later is not pressed again', async () => {
   // The press counts at once, but the window goes on showing the old tick for a while.
   const lag = (s, app) => { const task = app.tasks.find(([name]) => name === s.name); const [, on] = task; queueMicrotask(() => { task[1] = on; }); setTimeout(() => { task[1] = !on; }, 25); return null; };
