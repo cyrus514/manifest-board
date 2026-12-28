@@ -41,6 +41,9 @@ out["refused"] = [("http://a.example", nil), ("file:///etc/hosts", nil), ("--loa
 later("a", CGRect(x: 1, y: 1, width: 9, height: 9), false); later("a", CGRect(x: 2, y: 1, width: 9, height: 9), true); later("b", CGRect(x: 3, y: 1, width: 9, height: 9), true)
 out["later"] = [next["a"]!.moving ? 1 : 0, Int(next["a"]!.rect.minX), next["b"]!.moving ? 1 : 0]
 func at(_ x: Double) -> CGRect { return CGRect(x: x, y: 10, width: 500, height: 400) }
+// By its number, also when it lies exactly on another one.
+out["exact"] = [opened([(1, at(0)), (2, at(0))], before: [1], now: [1: at(0), 2: at(0)]), opened([(2, at(300))], before: [1], now: [1: at(0), 2: at(0)]), opened([(1, at(0))], before: [1], now: [1: at(0), 2: at(0)])].map { $0 ?? -1 }
+func opened(_ all: [CGRect], before: Set<Int>, now: [Int: CGRect]) -> Int? { return opened(all.map { (nil, $0) }, before: before, now: now) }
 // Window 1 was there, 2 is the small one, 3 came at the same moment.
 out["new"] = [opened([at(0), at(50)], before: [1], now: [1: at(0), 2: at(50)]), opened([at(0)], before: [1], now: [1: at(0)]), opened([at(0), at(50), at(90)], before: [1], now: [1: at(0), 2: at(50), 3: at(90)]), opened([at(0)], before: [1], now: [1: at(0), 2: at(0)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: CGRect(x: 0, y: 0, width: 1920, height: 38)])].map { $0 ?? -1 }
 aim = Aim(id: "a", number: 0, picture: CGRect(x: 100, y: 100, width: 500, height: 300), scale: 0.5, at: CGPoint(x: 40, y: 60))
@@ -53,6 +56,7 @@ print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .
   assert.deepEqual(got.steer, [[200, 150], [240, 160], [210, 150, 5], [1240, 160], [700, 150], [700, 150], [690, 150], [240, 160]], 'a click and the wheel go where the thing under the pointer is in the window, the pointer itself stays, and nothing outside the picture is touched'); assert.deepEqual(got.carried, [[220, 100]], 'a drag goes to the window by itself');
   assert.deepEqual(got.later, [0, 2, 1], 'a place that is waited for is answered, also when the card moves on at once');
   assert.deepEqual(got.new, [1, -1, -1, -1, -1, -1, 0], 'only a window that surely was opened for the card is taken, because it is closed again with it');
+  assert.deepEqual(got.exact, [1, 0, -1]);
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
   assert.deepEqual(got.ours, [true, true, true, false]); assert.equal(got.none, 'failed');
   assert.deepEqual(got.refused, Array(6).fill('This address cannot be opened here'));

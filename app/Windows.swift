@@ -49,6 +49,9 @@ func application(_ pid: pid_t) -> AXUIElement {
     AXUIElementSetMessagingTimeout(element, 1)
     return element
 }
+/// The number of a window, as macOS counts them. No header names the way to ask for it, so it may be missing.
+let numberOf = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self) }
+func number(of window: AXUIElement) -> Int? { var out: UInt32 = 0; return numberOf?(window, &out) == 0 && out != 0 ? Int(out) : nil }
 func frame(_ window: AXUIElement) -> CGRect? {
     var at = CGPoint.zero, size = CGSize.zero
     guard let a = value(window, kAXPositionAttribute).found, let b = value(window, kAXSizeAttribute).found, CFGetTypeID(a) == AXValueGetTypeID(), CFGetTypeID(b) == AXValueGetTypeID(),
@@ -66,7 +69,7 @@ func put(_ window: AXUIElement, _ rect: CGRect) {
 
 // MARK: The windows it holds
 
-struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool; var size: CGSize?; var asks = false } // made: opened for its card, and gone with it. size: what it surely has now. asks: which file to open, and the file comes in another window
+struct Held { let window: AXUIElement; let app: NSRunningApplication; let was: CGRect; let made: Bool; var size: CGSize?; var asks = false; let since = Date() } // made: opened for its card, and gone with it. size: what it surely has now. asks: which file to open, and the file comes in another window
 var held: [String: Held] = [:]
 var wanted: [String: Int] = [:] // the latest take of each card, so that an older one that still waits stops
 var turns = 0
@@ -132,11 +135,14 @@ func counted(_ apps: [NSRunningApplication]) -> [Int: CGRect] {
     }
 }
 /// Which of these windows was opened for a card: the only one that was not there before. A window that is taken here is closed later, so when two could be it, it is none.
-func opened(_ frames: [CGRect], before: Set<Int>, now: [Int: CGRect]) -> Int? {
+/// It may lie exactly on another one, so it goes by its number. Only a window whose number nobody knows is found by its place.
+func opened(_ all: [(number: Int?, frame: CGRect)], before: Set<Int>, now: [Int: CGRect]) -> Int? {
     func same(_ a: CGRect, _ b: CGRect) -> Bool { return abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3 }
     // One the app does not name, because it is on another desktop, counts too: then the one that is seen may be the person's. The low strips are menu bars of full screen.
-    guard now.filter({ !before.contains($0.key) && $0.value.height >= 100 }).count == 1 else { return nil }
-    let new = frames.indices.filter { at in now.contains { !before.contains($0.key) && same($0.value, frames[at]) } && !now.contains { before.contains($0.key) && same($0.value, frames[at]) } }
+    let came = now.filter { !before.contains($0.key) && $0.value.height >= 100 }
+    guard came.count == 1, let one = came.first else { return nil }
+    if let at = all.firstIndex(where: { $0.number == one.key }) { return at }
+    let new = all.indices.filter { at in all[at].number == nil && same(one.value, all[at].frame) && !now.contains { before.contains($0.key) && same($0.value, all[at].frame) } }
     return new.count == 1 ? new[0] : nil
 }
 var opening = 0 // the take whose small window is on its way. The next one waits, or two cards would get each other's
@@ -201,7 +207,7 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
             taken = taken || free.count < list.count
             // A new window is waited for. Some browsers open an address in a window they have: then it is that one, in front. The others never lose the
             // window the person works in to a card.
-            if made { let seen = free.compactMap { one in frame(one).map { (one, $0) } }; list = opened(seen.map { $0.1 }, before: known, now: counted([app])).map { [seen[$0].0] } ?? [] } else { list = address != nil && waited < 6 ? free.filter { one in !before.contains { CFEqual($0, one) } } : free }
+            if made { let seen = free.compactMap { one in frame(one).map { (one, $0) } }; list = opened(seen.map { (number(of: $0.0), $0.1) }, before: known, now: counted([app])).map { [seen[$0].0] } ?? [] } else { list = address != nil && waited < 6 ? free.filter { one in !before.contains { CFEqual($0, one) } } : free }
             let element = application(app.processIdentifier)
             if isOn(element, kAXHiddenAttribute) { AXUIElementSetAttributeValue(element, kAXHiddenAttribute as CFString, kCFBooleanFalse) }
             guard let window = list.first(where: { !isOn($0, kAXMinimizedAttribute) }) ?? list.first else { continue }
@@ -243,17 +249,25 @@ func later(_ id: String, _ rect: CGRect, _ moving: Bool) {
     }
 }
 var placed: [String: Date] = [:]
+var places: [String: Int] = [:] // the latest place of each card, so that telling an older one again stops
 /// Every place is answered with where the window really is now, because an app need not get as small as it is told to. Not when it only goes along with the
 /// board's own window: then the place is set and nothing else.
-func place(_ id: String, _ rect: CGRect, _ moving: Bool) {
+func place(_ id: String, _ rect: CGRect, _ moving: Bool, told: [Double] = [0.15, 0.25, 0.6]) {
     guard moving || AXIsProcessTrusted() else { tell(["id": id, "state": "asks"]); return }
     guard let one = held[id] else { tell(["id": id, "state": "gone"]); return }
     placed[id] = Date()
-    if moving { calm(one.app) }
+    let turn = (places[id] ?? 0) + 1
+    places[id] = turn
+    calm(one.app) // one that glides would say where it is on its way, and miss the next place
     if moving || one.size == rect.size { move(one.window, rect.origin) } else { put(one.window, rect) }
     if moving { return }
     guard var now = frame(one.window) else { drop(id); return }
     if one.size == rect.size, abs(now.minX - rect.minX) > 2 || abs(now.minY - rect.minY) > 2 || now.size != rect.size { put(one.window, rect); now = frame(one.window) ?? now }
+    // A window that has only just opened does not listen yet and keeps the size it came with. It is told again before that counts as its own.
+    if one.made, now.size != rect.size, now.size == one.was.size, -one.since.timeIntervalSinceNow < 3, let wait = told.first {
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { if places[id] == turn, held[id] != nil { place(id, rect, false, told: Array(told.dropFirst())) } }
+        return
+    }
     held[id]?.size = now.size == rect.size ? rect.size : nil
     tell(numbers(now).merging(["id": id, "state": "placed", "pid": Int(one.app.processIdentifier)]) { a, _ in a })
 }
