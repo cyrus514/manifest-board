@@ -59,6 +59,8 @@ out["race"] = (0..<40).allSatisfy { _ in // the time limit comes from another th
 if let pieces = given2["pieces"] as? [String] { var lines = Lines(); out["lines"] = pieces.map { lines.add(Data($0.utf8)) } }
 if let times = given2["settled"] as? [[Double]] { out["settled"] = times.map { isSettled(now: $0[0], acted: $0[1], changed: $0[2], drawn: $0[3]) } }
 if let trees = given2["signs"] as? [[String: Any]] { out["signs"] = trees.map { tree -> [[String]] in let part = Part(tree); part.call(); var all: [[String]] = []; func look(_ p: Part) { if p.at != nil { all.append(p.signs.map { $0.sign(byValue: p.isByValue) }) }; p.kids.forEach(look) }; look(part); return all } }
+if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(page: URL(string: $0)!) } }
+if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
 out["parts"] = [parts(CGRect(x: 200, y: 100, width: 100, height: 20), of: whole), parts(CGRect(x: 200, y: 0, width: 1000, height: 900), of: whole)]
@@ -170,7 +172,10 @@ test('a step can be a click on a place or words for whatever has the keyboard', 
   const { steps } = run({ steps: ['[{"do":"write","text":"Hi"}]', '[{"do":"click","x":0.5,"y":0.25,"twice":true,"right":true}]'] }); assert.deepEqual(steps[0][0].slice(0, 5), ['write', '', '', 0, 'Hi']); assert.equal(steps[1][0][0], 'click'); assert.equal(steps[1][0][10], true);
 });
 test('what is never touched stays so for the reader that stays', { skip }, () => {
-  assert.deepEqual(run({ apps: ['com.1password.1password', 'local.manifest.board', 'com.apple.Terminal', 'com.apple.systempreferences', '', 'org.example.notes'] }).apps, ['never', 'never', 'not here', 'not here', 'no app', '']);
+  assert.deepEqual(run({ apps: ['com.1password.1password', 'local.manifest.board', 'com.apple.Terminal', 'com.apple.systempreferences', 'com.apple.installer', 'com.ledger.live', '', 'org.example.notes'] }).apps, ['never', 'never', '', '', 'not here', 'not here', 'no app', '']);
+  const pages = ['https://example.com/passwords', 'https://passwords.google.com/', 'chrome://settings/passwords', 'chrome://password-manager/passwords', 'chrome://settings/payments', 'chrome://settings/autofill', 'chrome-extension://abc/popup.html', 'about:logins', 'about:blank', 'chrome://newtab/', 'chrome://history/', 'chrome://bookmarks/', 'chrome://settings/', 'chrome://settings/appearance'];
+  assert.deepEqual(run({ pages }).pages, [false, true, true, true, true, true, true, true, false, false, false, false, false, false], 'of a browser only what holds a secret is left out');
+  assert.deepEqual(run({ addresses: ['javascript:alert(1)', ' Java\u200bScript:x', 'java\tscript:x', 'data:text/html,x', 'file:///etc/hosts', 'chrome://settings', 'example.com/a', 'https://example.com', 'what is data: like', 'hiking boots'] }).addresses, [true, true, true, true, true, true, false, false, false, false], 'a script is never confirmed in the address bar');
 });
 test('a stop ends what came before it and nothing after, and lets the button go where it went down', { skip }, () => {
   const got = run({}); assert.deepEqual(got.jobs, [false, true, true, false, true]);
@@ -191,7 +196,7 @@ test('a window beneath the board is never brought forward, and the real pointer 
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
   const raises = [...staying.matchAll(/kAXRaiseAction/g)]; assert.equal(raises.length, 1); assert.match(staying, /front != seat\.pid, let its = element\(AXUIElementCreateApplication\(front\)/); // only the person's own window, back to where it was
   for (const by of staying.matchAll(/how = "front"/g)) assert.match(staying.slice(Math.max(0, by.index - 330), by.index), /if card/, 'only when it is no card');
-  const click = staying.slice(staying.indexOf('func click(_ step: Step'), staying.indexOf('func drag(_ thing')); assert.ok(click.indexOf('isFree(place, window)') > 0 && click.indexOf('isFree(place, window)') < click.indexOf('click(place'));
+  const click = staying.slice(staying.indexOf('func click(_ step: Step'), staying.indexOf('func drag(_ thing')); assert.ok(click.indexOf('isBarred(place, window)') > 0 && click.indexOf('isBarred(place, window)') < click.indexOf('click(place'));
   const write = staying.slice(staying.indexOf('func write('), staying.indexOf('func key(_ step')); assert.ok(write.indexOf('guard isFree') > 0 && write.indexOf('guard isFree') < write.indexOf('keys(text')); assert.match(write, /!isSecret\(\$0\)/);
   // A choice in a page would open a menu of the Mac above the board: it only gets the keyboard, whichever way it is reached.
   const part = (from, to) => staying.slice(staying.indexOf(from), staying.indexOf(to)); const press = part('func press(', 'private func takeFocus('); assert.ok(press.indexOf('choice(around:') > 0 && press.indexOf('choice(around:') < press.indexOf('kAXPressAction'));
@@ -208,7 +213,7 @@ test('it says hello, answers in order, and is gone when the line is closed', { s
     assert.equal(heard[0].hello, 2); assert.equal(typeof heard[0].allowed, 'boolean');
     line.write('{"n":1,"do":"warm","app":"local.manifest.board"}\n{"n":2,"do":"dance"}\n{"n":3,"do":"stop"}\n'); await next(4);
     assert.deepEqual(heard.slice(1), [{ n: 1, ok: false, problem: 'never' }, { n: 2, ok: false, problem: 'unknown' }, { n: 3, ok: true }]);
-    line.write('{"n":4,"do":"see","app":"com.apple.Terminal"}\n{"n":5,"do":"act","app":"org.example.nobody","window":4000000000,"step":{"do":"press"}}\n'); await next(6);
+    line.write('{"n":4,"do":"see","app":"com.apple.installer"}\n{"n":5,"do":"act","app":"org.example.nobody","window":4000000000,"step":{"do":"press"}}\n'); await next(6);
     assert.deepEqual(heard.slice(4).map(({ n, ok, problem }) => [n, ok, problem]), [[4, false, 'not here'], [5, false, heard[0].allowed ? 'not open' : 'not allowed']]);
     line.end(); assert.equal(await ended, 0); clearTimeout(late); server.close();
   } finally { fs.rmSync(at, { recursive: true, force: true }); }
