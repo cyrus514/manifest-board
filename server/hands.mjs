@@ -214,7 +214,7 @@ const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 40
     `placeOf(card, bring)` tells which window lies on a card as { state, number, why }, and with `bring` it fetches it if it is not there,
     and `onWork` everything that happens to a task: with the person's words once, when it begins. */
 export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, placeOf = async () => null, through = () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits: given = {}, quick = QUICK, strong = STRONG, log = null }) {
-  const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, out: 4000, ...given }; const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
+  const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, out: 4000, next: 4000, ...given }; const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
   const view = ({ id, app, task, item, said, then, state, say: words, question, needs, startedAt, endedAt }) => ({ id, app, task, item, said, ...(then && { then }), state, say: words, ...(question && { question }), ...(needs && { needs }), startedAt, ...(endedAt && { endedAt }) });
   const list = () => jobs.map(view); const heard = (...news) => { try { onWork(...news); } catch (error) { console.error(error); } }; const tell = (job, patch) => { Object.assign(job, patch); onChange(list()); heard(view(job)); };
   const running = (job) => ['waiting', 'working', 'asking'].includes(job.state);
@@ -252,8 +252,19 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     }
   }
 
+  /** An app may put another window in place of the one on its card: a new document where it first asked which file to open. The card takes that one, and so does
+      the task. A window that was just closed has none after it, and is not opened again. */
+  async function another(job, body) {
+    if (!job.item) return null; const from = clock();
+    do {
+      check(job); const place = await Promise.resolve(placeOf(job.item, false)).catch(nothing); check(job);
+      if (place?.state === 'there' && !place.kept && place.number && place.number !== body.window) try { const next = await screen.body({ id: body.id, app: body.app, site: job.site || null, card: true, window: place.number }); const seen = await next.see(waits.settle); job.body = next; return { body: next, seen }; } catch (error) { if (!NO_WINDOW.includes(error.problem)) throw error; }
+      if (place && !['there', 'opening'].includes(place.state)) return null; await pause(waits.look / 2);
+    } while (clock() - from < waits.next); return null;
+  }
+
   async function work(job) {
-    check(job); tell(job, { state: 'working', say: `Looking at ${job.app}` }); const { body, seen: first } = await reach(job); const began = clock(); const until = () => began + WORK_MS + job.asked;
+    check(job); tell(job, { state: 'working', say: `Looking at ${job.app}` }); let { body, seen: first } = await reach(job); const began = clock(); const until = () => began + WORK_MS + job.asked;
     const steps = []; let brain = null; let level = quick; const granted = new Set(); let last = null; let sized = null; let wantsPicture = false; let bare = false; let typed = ''; let unproven = []; let pushed = false; let acted = false;
     /** Does one line after the other while Claude is still writing. After one that did not work the rest is left: it was meant for another window. */
     function doer() {
@@ -302,7 +313,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
           if (pushed) throw say(`${whyStuck(unproven, job.app)}. So the board cannot say that it worked`);
           pushed = true; input = `You wrote "done", but nothing in the window changed after this:\n${wentOf(unproven)}\nTake another way. If there is none, write error and say what stood in the way.`; continue;
         }
-        const was = shown; const look = async () => { seen = await body.see(waits.settle); shown = linesSeen(seen); check(job); return changesIn(was, shown); }; let news = await look();
+        const was = shown; const look = async () => { try { seen = await body.see(waits.settle); } catch (error) { const next = NO_WINDOW.includes(error.problem) && await another(job, body); if (!next) throw error; ({ body, seen } = next); shown = linesSeen(seen); return null; } shown = linesSeen(seen); check(job); return changesIn(was, shown); }; let news = await look();
         // Some apps show it a moment later. Who is told too soon that nothing came of it presses again, and that undoes it.
         for (let i = 0; i < (bare ? 1 : 2) && news === '' && !isOld(seen) && !job.more.length && mine.some((s) => DOING(s) && !s.problem); i += 1) { await pause(waits.look / 2); check(job); news = await look(); }
         const idle = news === '' && mine.some((s) => s.do === 'none' || DOING(s)); job.idle = idle ? mine.filter((s) => s.do === 'press' && !s.problem) : null; const doing = mine.filter((s) => DOING(s) && !s.problem); acted = doing.length > 0; if (news !== '') { unproven = []; if (acted) pushed = false; }

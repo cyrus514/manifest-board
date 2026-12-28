@@ -285,7 +285,7 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     const numbers = () => ({ hands: true, now: [], numbers: [], push(t) { const key = `${t.role}\n${t.name}\n${t.nth}`; let no = ids.get(key); if (!no) { no = known.push(t); ids.set(key, no); } else known[no - 1] = t; this.numbers.push(no); return no; } });
     return {
       /** By this macOS knows the app. */
-      id: at.id,
+      id: at.id, app: at.app, window: at.window || null,
       thing: (no) => known[no - 1] || null,
       /** What the window shows, once it has stopped changing or after `settle` ms. */
       async see(settle = 0) {
