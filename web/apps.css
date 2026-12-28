@@ -10,6 +10,10 @@
 .app-picture { object-fit: cover; object-position: 0 0; }
 /* The window of another app, live. It is a part of the card, so it has its place and size at every moment. `cover` counts only while the card is being resized. */
 .app-live { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 0 0; }
+/* What hangs on that window, such as a list of suggestions or a question. It may reach over the edge of the card, as it does over that of the window. */
+.app-above { position: absolute; inset: calc(42px + 1px) 1px 1px; pointer-events: none; }
+.app-above canvas { position: absolute; filter: drop-shadow(0 3px 9px rgb(0 0 0 / .24)); }
+.app-above[hidden], .app-above canvas[hidden] { display: none; }
 /* The board's own pointer in an app it works in. Its size does not depend on how near the board is. */
 .app-hand { position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; transition: left 200ms cubic-bezier(.2, .8, .2, 1), top 200ms cubic-bezier(.2, .8, .2, 1), opacity 160ms; }
 .app-hand.is-there { opacity: 1; }

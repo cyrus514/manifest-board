@@ -116,6 +116,10 @@ test('a window has the size of its card at 100 %, and its picture lies on the ca
   assert.deepEqual(cardOf(it, { w: 958, h: 636 }), { w: 960, h: 680, scale: 1 }); assert.deepEqual(cardOf(it, { w: 1916, h: 900 }), { w: 960, h: 494, scale: 0.5 }, 'an app that does not get as small is shown smaller, all of it'); assert.deepEqual(cardOf(it, { w: 232, h: 408 }), { w: 234, h: 452, scale: 1 }, 'a small one is not blown up');
   for (const z of [0.2, 0.5, 0.83, 1, 2.4]) { const box = pictureBox({ ...it, ...cardOf(it, { w: 1100, h: 700 }) }, { x: 13, y: -7, z }, { left: 0, top: 0 }); assert.ok(Math.abs(box.w / box.h - 1100 / 700) < 1e-3, 'no zoom changes its proportions'); assert.ok(Math.abs(box.x - (13 + 41 * z)) < 1e-9 && Math.abs(box.y - (-7 + 63 * z)) < 1e-9); }
 });
+test('what hangs on a window lies where it does there, and may reach over its edge', async () => {
+  const { hangingOn } = await import('../web/js/board/live.js'); const real = { w: 1000, h: 500 }; assert.deepEqual(hangingOn(real, [{ n: 7, x: 100, y: 50, w: 600, h: 500 }, { n: 9, x: -20, y: 0, w: 100, h: 25 }]), [{ n: 7, x: 0.1, y: 0.1, w: 0.6, h: 1 }, { n: 9, x: -0.02, y: 0, w: 0.1, h: 0.05 }]);
+  assert.deepEqual(hangingOn(real, [{ n: 7, x: 0, y: 0, w: 0, h: 5 }, { n: 'x', x: 0, y: 0, w: 5, h: 5 }, { n: 3, x: NaN, y: 0, w: 5, h: 5 }, null]), []); assert.deepEqual([hangingOn(null, []), hangingOn(real, 'x')], [[], []]);
+});
 test('the live picture asks for one after the other, and stops when its card is gone', async () => {
   const { createLive } = await import('../web/js/board/live.js'); globalThis.createImageBitmap ??= async (blob) => ({ width: blob.size, height: 1, close() {} }); const asked = []; const drawn = []; let n = 0; const wait = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
   const get = async (url, { signal }) => { asked.push(url); await wait(2); if (signal.aborted) throw new Error('aborted'); if (n >= 3) return new Promise(() => {}); n += 1; return { status: 200, blob: async () => new Blob(['x'.repeat(n)]), headers: new Headers({ 'x-picture': String(n * 10) }) }; };

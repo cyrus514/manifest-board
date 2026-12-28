@@ -6,7 +6,7 @@
 import { icon } from '../shared/icons.js';
 import { hostOf } from '../shared/sites.js';
 import { make } from './items.js';
-import { cardOf, createLive, insideOf, pictureBox } from './live.js';
+import { cardOf, createLive, hangingOn, insideOf, pictureBox } from './live.js';
 import { labelled } from './visuals.js';
 
 const HEAD = 42; // as in board.css
@@ -51,7 +51,7 @@ export function createApps(ctx) {
     hand.classList.remove('is-pressing'); if (does !== 'scroll') { hand.getBoundingClientRect(); hand.classList.add('is-pressing'); }
   });
   // Whoever works in an app wants to see it. A page without the picture says so at once.
-  client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; client.shot({ key, ...(await live.shot(id).catch(() => null)) }).catch(() => {}); });
+  client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; client.shot({ key, ...(await live.shot(id, views.get(id).over).catch(() => null)) }).catch(() => {}); });
   // The board works in exactly the window that lies on the card, never in another one of the same app. Is there none, it is fetched: they want something done in it.
   client.on('place', ({ key, id, bring }) => {
     const view = views.get(id); if (!mac || !view || !isWindow(id)) return; if (bring) fetch(view);
@@ -70,7 +70,7 @@ export function createApps(ctx) {
     const stage = make('div', 'app-stage'); view.picture = make('img', 'app-picture'); view.picture.alt = ''; view.picture.draggable = false; view.picture.hidden = true; view.live = make('canvas', 'app-live'); view.live.hidden = true;
     view.cover = make('div', 'app-cover'); const globe = make('span', 'app-globe'); globe.innerHTML = icon('globe', 32); view.note = make('p', 'app-note'); view.note.setAttribute('role', 'status');
     view.doors = make('div', 'app-doors'); view.retry = labelled('btn', 'refresh-cw', 'Try again'); view.away = make('a', 'btn'); view.away.target = '_blank'; view.away.rel = 'noopener noreferrer'; view.away.innerHTML = icon('external-link', 16); view.away.append(make('span', '', 'Open in your browser'));
-    view.doors.append(view.retry, view.away); view.cover.append(globe, view.note, view.doors); view.shield = make('div', 'app-shield'); view.hand = make('div', 'app-hand'); view.hand.innerHTML = HAND; view.hand.setAttribute('aria-hidden', 'true'); stage.append(view.picture, view.live, view.shield, view.hand, view.cover); view.body.append(head, stage);
+    view.doors.append(view.retry, view.away); view.cover.append(globe, view.note, view.doors); view.shield = make('div', 'app-shield'); view.hand = make('div', 'app-hand'); view.hand.innerHTML = HAND; view.hand.setAttribute('aria-hidden', 'true'); stage.append(view.picture, view.live, view.shield, view.hand, view.cover); view.over = []; view.above = make('div', 'app-above'); view.above.setAttribute('aria-hidden', 'true'); view.body.append(head, stage); view.body.after(view.above);
     view.page = {}; view.back.addEventListener('click', () => work('back', view.id)); view.again.addEventListener('click', () => work('reload', view.id)); view.retry.addEventListener('click', () => work('reload', view.id));
     view.fit = (it) => fitOf(view, it); view.leftAt = 0; view.use.addEventListener('click', () => use(view.id, using !== view.id && Date.now() - view.leftAt > 700)); // a press here ends the use of a window by itself
     view.out.addEventListener('click', (event) => { if (through(view)) event.preventDefault(); });
@@ -91,11 +91,13 @@ export function createApps(ctx) {
     stopped: { say: (name) => `The picture of ${name} was switched off in the menu bar`, door: 'Show it again', send: 'reload' }, full: { say: () => 'While the board fills the whole screen, no other window can lie on it', door: 'Leave full screen', send: 'window' },
     failed: { say: (name, why) => why || `${name} did not open`, door: 'Try again', send: 'reload' },
   };
-  const doorOf = (view) => DOORS[!held.has(view.id) ? 'away' : view.state === 'there' && pictures === 'ask' ? 'blind' : view.state || 'opening'];
+  /** The real window lies in front of the board, because they went to that app by themselves. Its picture beneath it would look like a second window. */
+  const IN_FRONT = { say: (name) => `${name} is open in front of the board. Press the board to have it back here` };
+  const doorOf = (view) => (view.front && held.has(view.id) && view.state === 'there') ? IN_FRONT : DOORS[!held.has(view.id) ? 'away' : view.state === 'there' && pictures === 'ask' ? 'blind' : view.state || 'opening'];
   function faceOfWindow(view, it) {
     const app = it.app.mac; const name = `${it.n || ''} ${it.title || app}`.trim(); const how = doorOf(view); const inUse = using === view.id; if (!view.editing) say(view.words, it.title || app); say(view.by, doing(view.id) || (it.app.url ? `${hostOf(it.app.url)}, in ${app}` : app === it.title ? 'On your Mac' : app));
     for (const el of [view.back, view.again, view.out, view.retry, view.away]) show(el, false); show(view.use, Boolean(mac) && held.has(view.id) && view.state === 'there'); say(view.use.lastChild, inUse ? 'Done' : 'Use'); view.use.setAttribute('aria-label', `${inUse ? 'Stop using' : 'Use'} ${name}`);
-    const shown = held.has(view.id) && view.state === 'there' && pictures !== 'ask' && Boolean(view.frames); show(view.picture, false); show(view.live, shown);
+    const shown = held.has(view.id) && view.state === 'there' && pictures !== 'ask' && Boolean(view.frames) && !view.front; show(view.picture, false); show(view.live, shown); show(view.above, shown);
     say(view.note, mac ? how.say(it.app.url ? it.title || app : app, view.why, it.app.url && app) : `${app} is an app on a Mac. The Manifest app there can hold its window here`); show(view.cover, !shown); show(view.door, Boolean(mac && how.door)); if (how.door) say(view.door.lastChild, how === DOORS.away && it.app.url ? 'Open it here' : how.door);
     view.el.classList.toggle('is-using', inUse); view.el.classList.toggle('is-window', true);
   }
@@ -134,8 +136,14 @@ export function createApps(ctx) {
   }
   document.addEventListener('pointerdown', (event) => { if (using && !views.get(using)?.el.contains(event.target)) use(using, false); }, true);
 
+  /** What hangs on its window now. Each has a picture of its own at its own place, also beyond the edge of the card. */
+  function hang(view, list) {
+    const now = hangingOn(view.real, list); const was = view.over; view.over = now.map((at) => { const old = was.find((o) => o.n === at.n); const o = old || { n: at.n, id: `${view.id}.${at.n}`, canvas: make('canvas') }; if (!old) o.canvas.hidden = true; o.at = at; o.canvas.style.cssText = `left:${at.x * 100}%;top:${at.y * 100}%;width:${at.w * 100}%;height:${at.h * 100}%`; return o; });
+    for (const o of was) if (!view.over.includes(o)) { live.stop(o.id); o.canvas.remove(); } view.over.forEach((o, i) => { if (view.above.children[i] !== o.canvas) view.above.insertBefore(o.canvas, view.above.children[i] || null); });
+  }
+  const unhang = (view) => { for (const o of view.over) { live.stop(o.id); o.canvas.remove(); } view.over = []; };
   /** Nothing is known about its window any more. */
-  function bare(view) { live.stop(view.id); view.number = null; view.real = null; view.size = null; view.frames = 0; view.px = 0; }
+  function bare(view) { unhang(view); view.front = false; live.stop(view.id); view.number = null; view.real = null; view.size = null; view.frames = 0; view.px = 0; }
   /** The size a card has on the board: exactly that of its window, also when the app did not get as small as the card. While its size is being changed it is the person's. */
   function fitOf(view, it) { const { real } = view; if (!real || !it.app.mac) return null; const size = insideOf(it); return size.w === real.for.w && size.h === real.for.h ? cardOf(it, real) : null; }
   /** The window is this large now. */
@@ -152,7 +160,7 @@ export function createApps(ctx) {
     for (const view of views.values()) if (held.has(view.id)) { const at = `${view.box.x} ${view.box.y} ${view.box.w} ${view.box.h}`; if (view.at !== at) { if (view.at) movedAt = now; view.at = at; } }
     const moving = now - movedAt < STILL_MS; if (moving && held.size) { clearTimeout(settling); settling = setTimeout(lay, STILL_MS + 10); }
     for (const view of views.values()) {
-      const box = pageBox(view.box, cam, size); if (saved(view.id)?.app.mac) { view.lying = null; if (held.has(view.id)) windows.push(view); else live.stop(view.id); continue; }
+      const box = pageBox(view.box, cam, size); if (saved(view.id)?.app.mac) { view.lying = null; if (held.has(view.id)) windows.push(view); else { live.stop(view.id); unhang(view); } continue; }
       const on = box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top && box.w >= LEAST.w && box.h >= LEAST.h;
       if (on && !view.failed) inView.push({ view, box }); view.lying = on ? box : null;
     }
@@ -171,7 +179,7 @@ export function createApps(ctx) {
       const want = insideOf(it); if (!view.size) view.size = want; else if (want.w !== view.size.w || want.h !== view.size.h) { if (view.want?.w !== want.w || view.want?.h !== want.h) { view.want = want; view.wantAt = now; } if (!down && now - view.wantAt >= SETTLE_MS) view.size = want; else { clearTimeout(view.settles); view.settles = setTimeout(lay, SETTLE_MS + 10); } }
       const seen = !document.hidden && box.w >= SEEN && box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top;
       if (!moving || !view.px) view.px = Math.min(Math.ceil((box.w * devicePixelRatio) / 64) * 64, Math.ceil((view.real?.w || view.size.w) * devicePixelRatio)); // as sharp as it is seen, and no sharper
-      if (seen && pictures !== 'ask' && view.state === 'there') live.start(view.id, view.live, () => { view.frames += 1; if (view.frames === 1) face(view); }); else live.stop(view.id);
+      if (seen && pictures !== 'ask' && view.state === 'there') live.start(view.id, view.live, () => { view.frames += 1; if (view.frames === 1) face(view); }); else live.stop(view.id); for (const o of view.over) if (live.runs(view.id)) live.start(o.id, o.canvas, () => { o.canvas.hidden = false; }); else live.stop(o.id);
       const inUse = using === view.id && seen; if (using === view.id && !seen) { using = null; face(view); }
       apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: seen, w: view.size.w, h: view.size.h, px: view.px, ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)]) }) });
     }
@@ -199,9 +207,11 @@ export function createApps(ctx) {
     const view = views.get(news?.id); if (!view) return;
     if (news.type === 'lies') { if (held.has(view.id)) sized(view, news); return; }
     if (news.type === 'left') { if (using === view.id) { using = null; view.leftAt = Date.now(); face(view); lay(); } return; }
+    if (news.type === 'over') { if (held.has(view.id) && view.state === 'there') { hang(view, news.list); lay(); put(); } return; }
+    if (news.type === 'front') { if (view.front !== (news.on === true)) { view.front = news.on === true; if (held.has(view.id)) face(view); } return; }
     if (news.type === 'moved') { if (held.has(view.id)) follow(view, news, news.done === true); return; }
     if (news.type === 'window') {
-      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); view.number = view.state === 'there' && news.number > 0 ? Math.round(news.number) : null; client.place({ id: view.id, state: view.state, number: view.number, why: view.why }).catch(() => {}); if (view.state !== 'there') { view.frames = 0; if (using === view.id) using = null; } lay(); }
+      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); view.number = view.state === 'there' && news.number > 0 ? Math.round(news.number) : null; client.place({ id: view.id, state: view.state, number: view.number, why: view.why }).catch(() => {}); if (view.state !== 'there') { view.frames = 0; view.front = false; unhang(view); if (using === view.id) using = null; } lay(); }
       if (/^data:image\/png;base64,[\w+/=]+$/.test(news.icon || '')) { const img = make('img', 'app-icon'); img.src = news.icon; img.alt = ''; view.globe.replaceChildren(img); } face(view); return;
     }
     if (news.type === 'page') { view.page = { title: String(news.title || '').slice(0, 200), url: String(news.url || ''), back: news.back === true }; view.failed = null; }
@@ -233,7 +243,7 @@ export function createApps(ctx) {
     if (what === 'back' && !view.page.back) return { say: `There is no page before this one in ${name}` };
     view.failed = null; awake.set(id, Date.now()); face(view); lay(); send({ do: what, id }); return { say: what === 'back' ? `Went back in ${name}` : `Reloading ${name}` };
   }
-  function drop(view) { live.stop(view.id); if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); held.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
+  function drop(view) { unhang(view); live.stop(view.id); if (using === view.id) using = null; views.delete(view.id); awake.delete(view.id); held.delete(view.id); lay(); if (!views.size && beat) { clearInterval(beat); beat = 0; } }
   /** How high the head of a card with another app's window is on the screen, and how much of it its own button takes at the right. */
   const headRoom = (id) => { const view = views.get(id); return mac && view && saved(id)?.app.mac ? { h: HEAD * ctx.camera.cam.z, right: 100 } : null; };
   send({ do: 'live' }); // where the pictures of windows come from

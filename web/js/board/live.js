@@ -15,6 +15,11 @@ export function cardOf(it, real) {
 /** Where the picture lies on the screen. */
 export const pictureBox = (box, cam, size) => ({ x: size.left + cam.x + (box.x + EDGE) * cam.z, y: size.top + cam.y + (box.y + HEAD + EDGE) * cam.z, w: (box.w - 2 * EDGE) * cam.z, h: (box.h - HEAD - 2 * EDGE) * cam.z });
 
+/** What hangs on a window, such as a question it asks or a list of suggestions: where each lies over the window's picture, in parts of that picture. `list` counts in the window's own points from its upper left corner, the last on top. */
+export function hangingOn(real, list) {
+  if (!(real?.w > 0) || !(real.h > 0) || !Array.isArray(list)) return []; const seen = new Set();
+  return list.filter((o) => Number.isInteger(o?.n) && o.n > 0 && !seen.has(o.n) && seen.add(o.n) && [o.x, o.y, o.w, o.h].every(Number.isFinite) && o.w > 0 && o.h > 0).slice(0, 12).map((o) => ({ n: o.n, x: o.x / real.w, y: o.y / real.h, w: o.w / real.w, h: o.h / real.h }));
+}
 const rest = (ms) => new Promise((done) => { setTimeout(done, ms); });
 /** `busy` tells whether something moves now. */
 export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
@@ -39,10 +44,10 @@ export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
     start(id, canvas, seen) { if (!place || running.has(id)) return; const one = { id, canvas, seen, pen: canvas.getContext('bitmaprenderer'), stop: new AbortController() }; running.set(id, one); run(one); },
     stop(id) { const one = running.get(id); if (!one) return; running.delete(id); one.stop.abort(); },
     runs: (id) => running.has(id),
-    /** What a card shows now, as a small JPEG for whoever works in that app, or null. */
-    async shot(id) {
+    /** What a card shows now, with what hangs on its window, as a small JPEG for whoever works in that app, or null. */
+    async shot(id, over = []) {
       const one = running.get(id); if (!one || !one.canvas.width) return null; const w = Math.min(SHOT_W, one.canvas.width); const h = Math.round((one.canvas.height * w) / one.canvas.width);
-      const sheet = new OffscreenCanvas(w, h); const pen = sheet.getContext('2d'); pen.imageSmoothingQuality = 'high'; pen.drawImage(one.canvas, 0, 0, w, h); const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
+      const sheet = new OffscreenCanvas(w, h); const pen = sheet.getContext('2d'); pen.imageSmoothingQuality = 'high'; pen.drawImage(one.canvas, 0, 0, w, h); for (const o of over) if (o.canvas.width > 1 && !o.canvas.hidden) pen.drawImage(o.canvas, o.at.x * w, o.at.y * h, o.at.w * w, o.at.h * h); const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
       let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return { data: btoa(text), w, h };
     },
   };
