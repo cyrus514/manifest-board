@@ -12,7 +12,7 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
-function madeUp({ allowed = true, refuses = () => null, shut = null } = {}) {
+function madeUp({ allowed = true, refuses = () => null, shut = null, old = false } = {}) {
   const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, opened: 0 };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
   const tree = () => ({ r: 'Window', t: 'Home', k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
@@ -23,7 +23,7 @@ function madeUp({ allowed = true, refuses = () => null, shut = null } = {}) {
   };
   const room = mkdtempSync(join(tmpdir(), 'manifest-hands-')); let open = true;
   // The reader that stays: it is asked over a line, one thing after the other.
-  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree() }] }; } };
+  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree(), ...(old && { old }) }] }; } };
   const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS.map((a) => ({ ...a, closed: app.shut === 'not open' })), press: async () => { app.opened += 1; app.onOpen?.(); }, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
   return { app, screen, room };
 }
@@ -138,6 +138,11 @@ test('it works in the window that lies on the card, which the card fetches itsel
   assert.deepEqual([r.end.state, r.opened], ['done', 0], 'nothing else opens it'); assert.deepEqual(brought.slice(0, 2), [['c', true], ['c', false]]); assert.equal(r.calls.filter((c) => c.do === 'see')[0].window, 77); assert.ok(r.calls.filter((c) => ['see', 'act'].includes(c.do)).every((c) => c.window === 77));
   assert.deepEqual(r.calls.filter((c) => c.do === 'see').map((c) => c.begin), [true, undefined], 'the reader hears where a task begins');
   const site = await doing(ticks, { said: 'archive it', card: { ...card, title: 'Gmail', mac: 'Notion', site: 'mail.google.com' }, shut: 'no window', place: async () => ({ state: 'failed', number: null, why: 'Gmail did not show a window' }) }); assert.deepEqual([site.end.state, site.end.say, site.opened], ['failed', 'Gmail did not show a window', 0], 'a browser without that page is no help');
+});
+
+test('words of a page that may be old are no proof that something is done, so the picture goes along', async () => {
+  const picture = async () => ({ data: 'abc', w: 800, h: 600 }); const answers = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const r = await doing(answers, { said: 'tick buy milk', old: true, picture, card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.match(r.seen[0], /may be from a while ago[^]*The picture shows the window now/); assert.equal(r.minds[0].shown, null, 'once is enough');
+  const now = await doing(answers, { said: 'tick buy milk', picture }); assert.doesNotMatch(now.seen[0], /a while ago|The picture/);
 });
 
 test('without permission it says what to press, and a website inside the board itself moves to their browser', async () => {

@@ -90,7 +90,7 @@ const NUMBERS = /\b\d(?:[ -]?\d){12,18}\b/g;
 const veil = (text) => hide(text).replace(NUMBERS, '[hidden]');
 export function textOf(windows, most = MOST, things = []) {
   let left = most;
-  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length }; }).filter((w) => w.text);
+  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(w.old && { old: true }) }; }).filter((w) => w.text);
 }
 
 /* ---------------- Two looks at one window ---------------- */
@@ -396,7 +396,9 @@ const told = (s) => (s.act === 'none' ? `#${s.asked}, which cannot be pressed` :
 /** For the hands (server/hands.mjs): every window as lines, and all of it as Claude reads it. */
 const headOf = (w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}`;
 export const linesSeen = ({ windows }) => windows.flatMap((w) => [headOf(w), ...w.text.split('\n')]);
-export const partOf = (look) => `<screen>\nApp: ${inside(look.app)}\n${inside(linesSeen(look).join('\n'))}\n</screen>`;
+/** Whether a page in it could not be asked what is new, because nobody can see it. Then nothing in it proves that something is done. */
+export const isOld = (look) => look.windows.some((w) => w.old);
+export const partOf = (look) => `${isOld(look) ? 'These words may be from a while ago. What they show as done may not be done: go by the picture if you have one, and else see what changes after your first step.\n' : ''}<screen>\nApp: ${inside(look.app)}\n${inside(linesSeen(look).join('\n'))}\n</screen>`;
 export const screenPart = ({ app, windows, things = null, done = [] }) => `${done.length ? `Steps so far, do not repeat one that did not help: ${done.map(told).join(', then ')}\n\n` : ''}${things && !things.length ? 'Nothing in this window can be pressed, so there are no steps.\n\n' : ''}` + `<screen>\nApp: ${inside(app)}\n${windows.map((w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}\n${inside(w.text)}`).join('\n\n')}\n</screen>`;
 
 /* ---- The streamers pinned or followed on Twitch: their names then go into the Twitch list, which looks up who is live ---- */

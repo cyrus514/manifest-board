@@ -5,7 +5,7 @@
 // person said just that.
 import { randomUUID } from 'node:crypto';
 import { VOICE } from './prompt.mjs';
-import { inside, isLoading, linesSeen, partOf } from './screen.mjs';
+import { inside, isLoading, isOld, linesSeen, partOf } from './screen.mjs';
 
 const say = (message, more = {}) => Object.assign(new Error(message), { plain: true, ...more });
 const tidy = (text, most = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, most);
@@ -241,8 +241,8 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
         check(job); if (clock() > until()) throw say(`${job.app} took too long, so the board stopped. ${what(steps)}`);
         for (let i = 0; i < 8 && isLoading(seen); i += 1) { await pause(waits.look); check(job); seen = await body.see(waits.settle); shown = linesSeen(seen); input = input && null; }
         if (!brain) { brain = mind.open(spec(level)); input = start(steps.length ? `\nSomebody quicker began with this and got stuck. What was done so far:\n${wentOf(steps.slice(-20))}\nThe window now:` : ''); }
-        // Hardly any words, or lost: then the picture says more.
-        bare = seen.things.numbers.length < 5; const eyes = wantsPicture || (bare && !sized) || (level === strong && !sized) ? await lookAtIt() : null; const asked = wantsPicture; wantsPicture = false;
+        // Hardly any words, words that may be old, or lost: then the picture says more.
+        bare = seen.things.numbers.length < 5; const eyes = wantsPicture || ((bare || isOld(seen)) && !sized) || (level === strong && !sized) ? await lookAtIt() : null; const asked = wantsPicture; wantsPicture = false;
         const words = `${input}${eyes ? `\n\nThe picture shows the window now. It is ${eyes.w} wide and ${eyes.h} high.` : asked ? '\n\nThere is no picture of this window.' : ''}`; const hand = doer(); const from = clock();
         const answer = await brain.say(words, { on: hand.on, picture: eyes?.data || null, most: Math.max(5000, until() - clock()) }); let { steps: mine, out } = await hand.end(); check(job); log?.({ round, model: level.model, first: answer.first, took: answer.took, did: clock() - from, read: words.length, wrote: answer.text, usage: answer.usage });
         const more = job.more.splice(0); if (more.length) { out = null; unsure = 0; }
