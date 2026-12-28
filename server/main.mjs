@@ -69,6 +69,8 @@ const cardOf = (id, name) => {
   const bare = (text) => String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); const all = Object.values(store.board.items).filter((i) => i.type === 'app'); const it = store.board.items[id]?.type === 'app' ? store.board.items[id] : all.find((i) => bare(i.title) === bare(name)) || all.find((i) => i.app.mac && !i.app.url && bare(i.app.mac) === bare(name));
   return it ? { id: it.id, title: it.title || it.app.mac, mac: it.app.mac || null, site: it.app.url ? new URL(it.app.url).hostname : null } : null;
 };
+/** A website that the board shows by itself, now in a window of their own browser. Null when no browser here can do that. */
+const through = (id) => { const { use } = browsers.state(); const it = store.board.items[id]; if (!use || !it?.app?.url || it.app.mac) return null; store.commit([{ op: 'update', id, patch: { app: { mac: use, url: it.app.url } } }], { label: `${it.title || it.n} now opens through ${use}`, undoable: false }); return cardOf(id); };
 /** What only the page knows, from the Mac app: it is asked, and answers with the same key. Null when no page does. */
 const asked = new Map(); const askPage = (name, id, more = {}) => new Promise((ok) => { if (!id || !streams.size) { ok(null); return; } const key = randomUUID(); const end = (p) => { clearTimeout(late); asked.delete(key); ok(p); }; const late = setTimeout(end, 1500, null); asked.set(key, end); broadcast(name, { ...more, key, id }); });
 /** The picture a card shows right now, and the window that lies on it. */
@@ -76,7 +78,7 @@ const pictureOf = (id) => askPage('shot', id); const placeOf = (id, bring) => as
 /** What helps to understand a task in an app: what was said lately, and what else lies on the board. */
 const aroundIt = (job) => { const said = ai.thread().slice(-8).map((e) => `They said: ${e.asked}${e.state === 'working' ? ' | Not done yet' : e.say ? ` | The board${e.state === 'failed' ? ', it did not work' : ''}: ${e.say}` : ''}`); const things = store.board.order.map((id) => store.board.items[id]).filter((i) => i && i.id !== job.item && i.n).slice(-25).map((i) => `${i.n} ${i.type}: ${String(i.title || i.text || i.app?.mac || '').slice(0, 160)}`); return [...said, ...(things.length ? ['On their board:', ...things] : [])].join('\n'); };
 const mind = createMind({ find: findClaude, env: cleanEnv, room: join(DATA, 'reads') });
-const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, cardOf, about: aroundIt, picture: pictureOf, placeOf, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onWork: (work, said) => ai.works(work, said) });
+const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, cardOf, about: aroundIt, picture: pictureOf, placeOf, through, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onWork: (work, said) => ai.works(work, said) });
 const ai = createAI({ glances: hands.glances, memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { hands: feeds.screen.state().there, macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
 
 store.on('board', (change) => broadcast('board', change));

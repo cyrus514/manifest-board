@@ -162,9 +162,10 @@ const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 40
 
 /** `mind.open(spec)` is a Claude that stays (mind.mjs). `mode()` is 'ask' or 'free'. `cardOf` finds the card of an app on the board, `about(job)` gives what was
     said before and what else is on the board, `picture(card)` the picture its card shows as { data, w, h } or null. `onHand` hears where on the card the hand is,
+    `through(card)` gives a card that holds a website by itself a window of their own browser, and is that card then, or null without such a browser,
     `placeOf(card, bring)` tells which window lies on a card as { state, number, why }, and with `bring` it fetches it if it is not there,
     and `onWork` everything that happens to a task: with the person's words once, when it begins. */
-export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, placeOf = async () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits: given = {}, quick = QUICK, strong = STRONG, log = null }) {
+export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, placeOf = async () => null, through = () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits: given = {}, quick = QUICK, strong = STRONG, log = null }) {
   const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, ...given }; const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
   const view = ({ id, app, task, item, said, then, state, say: words, question, needs, startedAt, endedAt }) => ({ id, app, task, item, said, ...(then && { then }), state, say: words, ...(question && { question }), ...(needs && { needs }), startedAt, ...(endedAt && { endedAt }) });
   const list = () => jobs.map(view); const heard = (...news) => { try { onWork(...news); } catch (error) { console.error(error); } }; const tell = (job, patch) => { Object.assign(job, patch); onChange(list()); heard(view(job)); };
@@ -264,7 +265,9 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     ready: () => mind.ready(spec(quick)),
     /** `said` is what the person said, word for word: it decides what may be done without asking. */
     start({ app, task, item = null, said = '', then = '' }) {
-      const card = cardOf(item, app); const wish = tidy(task, 1000); const name = tidy(card?.title || app, 60); if (!wish || !name) throw say('Say what to do, and in which app');
+      let card = cardOf(item, app); const wish = tidy(task, 1000); const name = tidy(card?.title || app, 60); if (!wish || !name) throw say('Say what to do, and in which app');
+      // A website that the board shows by itself is a page of Manifest, where nothing can be done. In a window of their own browser it can, and they are signed in there.
+      if (card && !card.mac && screen.state().there) card = through(card.id) || card;
       const job = { id: randomUUID(), app: name, mac: card?.mac || null, site: card?.site || null, item: card?.id || null, task: wish, said: tidy(said, 1000), then: tidy(then, 600), state: 'waiting', say: `Working in ${name}`, question: null, needs: null, asked: 0, idle: null, body: null, more: [], added: [], about: '', startedAt: clock(), stopping: false, answer: null }; try { job.about = tidyLines(about(job)); } catch (error) { console.error(error); }
       // Something about an app where the board works already goes to whoever works there: "no, the other one", "and the milk too".
       const busy = jobs.find((j) => ['working', 'asking'].includes(j.state) && !j.stopping && j.app === name && j.item === job.item && j.body); const words = job.said || wish;
@@ -272,8 +275,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
       const { there, on, allowed, asking } = screen.state(); jobs = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(-KEPT)]; jobs.push(job); heard(view(job), words);
       if (!there) { end(job, 'failed', 'Doing things in your apps works in the Manifest app on a Mac'); return view(job); }
       if (!on || asking || allowed === false) { end(job, 'failed', `Your Mac has to allow that once. Press Turn on, and it goes on by itself`, { needs: 'screen' }); return view(job); }
-      // A website that the board shows by itself is a page of Manifest, not of an app the reader may touch.
-      if (card && !card.mac) { end(job, 'failed', `${name} runs inside the board itself, where it cannot do that yet. Under Settings, choose to open websites through your own browser, then open ${name} again`); return view(job); }
+      if (card && !card.mac) { end(job, 'failed', `To do that in ${name}, the board needs a browser such as Google Chrome on this Mac. There is none yet`); return view(job); }
       // Going on to something else in there, without an answer to the question, is a no.
       for (const other of jobs) if (other.state === 'asking') other.answer?.(false);
       onChange(list());
