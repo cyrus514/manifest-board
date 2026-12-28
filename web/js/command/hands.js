@@ -31,14 +31,14 @@ export function appCalled(words, ctx) {
 /** What only a browser has: tabs, an address bar, bookmarks. */
 const TABS = /^(?:(?:open|make|create|start|add|give me|get me) )?(?:up )?(?:(?:a|an|another|one more) )?(?:new|fresh|empty|blank|another)(?: (?:empty|blank|incognito|private))? tab\b|^(?:close|shut|pin|unpin|duplicate|reopen|mute|unmute|reload|refresh|switch to|go to|jump to|change to) (?:(?:this|that|these|the|my|all|every|last|next|previous|other|first|second|third) )+(?:[\w.-]+ ){0,4}?tabs?$/i;
 const BAR = /^(?:type|write|enter|put|paste|search|click|press|clear|use|select)\b.*\b(?:address|url|search) bar\b|\bin (?:a|another|its own) (?:new |separate )?tab\b|^bookmark (?:this|that|the|it)\b/i;
-const PAGE = /^(?:reload|refresh)(?: (?:it|this|that|the)(?: (?:page|tab|site|website))?)?$|^(?:go|navigate|browse) to (?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?:\/\S*)?$/i; const BACK = /^(?:go|take me) (?:back|forwards?)(?: (?:a|one|to the (?:last|previous)) page)?$/i;
+const PAGE = /^(?:reload|refresh)(?: (?:it|this|that|the)(?: (?:page|tab|site|website))?)?$|^(?:go|navigate|browse) to (?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?:\/\S*)?$/i; const BACK = /^(?:go|take me) (?:back|forwards?)(?: (?:a|one|to the (?:last|previous)) page)?$/i; const SEEK = /^(?:now |then )?(?:google|search(?: the (?:web|internet))?(?: for)?|look up) \S/i;
 const isBrowser = (item) => isApp(item) && !item.app.url && BROWSERS.test(item.app.mac || '');
 /** "Open a new tab" with Helium on the board: in there, not on the board. When they are busy with something else, only if there is just one browser, and Claude looks when that is another app. */
 function browsing(cmd, ctx) {
   const all = appsHere(ctx).filter(isBrowser); if (!all.length) return null; const near = [...(ctx.selection || []), ...(ctx.recent || []), ctx.using].map((id) => ctx.board.items[id]).find(Boolean);
   const m = cmd.match(/^(.+) (?:in|on|with|using) (?:my |the )?(\S+(?: \S+){0,2})$/i); const named = m && all.find((i) => i === appCalled(m[2], ctx)); if (named && [TABS, BAR, PAGE, BACK].some((form) => form.test(m[1]))) return work(named, m[1], ctx);
   const at = ctx.board.items[ctx.using]; const item = isBrowser(at) ? at : isBrowser(near) ? near : isApp(near) || all.length > 1 ? null : all[0]; if (!item) return null;
-  return TABS.test(cmd) || BAR.test(cmd) || (item === (at || near) && PAGE.test(cmd)) || (BACK.test(cmd) && (item === at || (item === near && ctx.last?.kind !== 'ops'))) ? work(item, cmd, ctx) : null;
+  return TABS.test(cmd) || BAR.test(cmd) || (item === (at || near) && PAGE.test(cmd)) || (item === at && SEEK.test(cmd) && !OF_BOARD.test(cmd)) || (BACK.test(cmd) && (item === at || (item === near && ctx.last?.kind !== 'ops'))) ? work(item, cmd, ctx) : null;
 }
 const work = (item, task, ctx) => ({ kind: 'view', action: 'hands', args: { app: item.title || item.app.mac, task, id: item.id, said: ctx.raw || task }, say: '' });
 const IN = '(?:in|on|inside|inside of|within|into|with|using|through|from|to|at)';
