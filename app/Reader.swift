@@ -2105,7 +2105,9 @@ struct Trace: Equatable {
         func add(_ it: AXUIElement, _ names: [String]) { var found: CFArray?; if AXUIElementCopyMultipleAttributeValues(it, names as CFArray, AXCopyMultipleAttributeOptions(), &found) == .success, let v = found as? [AnyObject] { for (i, one) in v.enumerated() { all.append(CFGetTypeID(one) == AXValueGetTypeID() ? 0 : (names[i] == kAXChildrenAttribute as String ? "\((one as? [AnyObject])?.count ?? -1)" : "\(one)").hashValue) } } else { all.append(-1) } }
         all.append((value(seat.top, kAXWindowsAttribute) as? [AXUIElement])?.count ?? -1); all.append(seat.opened)
         add(window.element, [kAXTitleAttribute, kAXChildrenAttribute]); if let page = window.pageElement { add(page, [kAXURLAttribute, kAXTitleAttribute, kAXChildrenAttribute]) }
-        if let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) } } else { all.append(0) }
+        if let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) }
+            for name in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] { all += (value(now, name) as? [AXUIElement] ?? []).prefix(60).map { Int(bitPattern: CFHash($0)) } } // which ones of a list are marked
+        } else { all.append(0) }
         if !seat.web && window.all.count <= 160 { for it in window.all { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue) } } // a small window, such as a calculator: all that it says
         // Of a page, what lies around the thing and a few places all over it: what they say, and where they lie, which tells of scrolling and of another size.
         if seat.web, !window.all.isEmpty {

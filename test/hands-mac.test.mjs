@@ -178,6 +178,9 @@ test('an app that only has the engine of a browser with it is not waited for whe
   const { spoken, maybe } = run({ spoken: [box('Window', { t: 'App' }, box('Group', {}, text('One'), box('Image', { d: 'Two' })), box('Button')), box('Window')] }); assert.deepEqual(spoken, [3, 0]); assert.deepEqual(maybe, [true]);
   const weigh = code.slice(code.indexOf('func weigh()'), code.indexOf('var isSilent = false')); assert.match(weigh, /pageElement != nil \} \|\|/, 'a page always counts for more');
 });
+test('whether something came of a step also counts what is marked in a list', () => {
+  const trace = code.slice(code.indexOf('struct Trace'), code.indexOf('final class Pressing')); assert.match(trace, /kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute\].*CFHash/);
+});
 test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
   const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });
   assert.deepEqual(steps.map(([s]) => s.slice(-3)), [[true, false, []], [false, true, []], [false, false, [['AXRow', 'B', 1]]], [false, false, []]]);
