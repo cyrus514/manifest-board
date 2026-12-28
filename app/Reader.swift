@@ -785,13 +785,13 @@ final class Part {
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false; var x = Double.nan, y = Double.nan } // `to`: where a drag ends, one or none
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = [] } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
     return all.map(stepOf)
 }
 func stepOf(_ s: [String: Any]) -> Step {
-    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan)
+    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) })
 }
 /// The thing a step means, looked up again. A step before it may have changed the list: a tick box goes away or gets another name, and the second one
 /// is the first now. So it goes by which one it was at the start (`was`, one of `many` with that name) and what stood beside it. When in doubt it is gone.
@@ -1329,7 +1329,15 @@ final class Seat {
     }
     /// Asks an app that is made like a browser to describe its page. Asking again too soon starts its own wait again.
     func listen() { if !web || awake() - asked < 5 { return }; asked = awake(); for a in asks { AXUIElementSetAttributeValue(top, a as CFString, kCFBooleanTrue) } }
-    var isWarm: Bool { return looked && (!web || shown.contains { $0.inner > 0 }) } // its page describes itself
+    /// Its page describes itself. One with nothing on it, such as a new tab, does that too: then its place in the window is there and stays empty for a moment.
+    var isWarm: Bool { return looked && (!web || knew || shown.contains { $0.inner > 0 || $0.secret }) }
+    private var knew = false, blank = -1.0
+    /// After a look: whether there is a page, and since when it has had nothing to say.
+    private func learn() {
+        if shown.contains(where: { $0.inner > 0 }) { knew = true; return }
+        guard shown.contains(where: { $0.pageElement != nil && !$0.loading }) else { blank = -1; return }
+        if blank < 0 { blank = awake() } else if awake() - blank > 0.35 { knew = true }
+    }
     /// Everything back as it was found.
     func letGo() {
         rest(); if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }; observer = nil
@@ -1407,7 +1415,7 @@ final class Seat {
         if kinds.count > 80_000 { kinds = [:] }
         known = shown.filter { !$0.isMenu }.map { $0.element }
         shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card || self.card != 0 ? { self.pick($0, host) } : nil)
-        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; print = glance()
+        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; learn(); print = glance()
     }
     /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still. First what is there and where, then what it says.
     func glance() -> [[Int]] {
@@ -1444,6 +1452,37 @@ final class Seat {
             if awake() - from >= most { return false }; usleep(15_000)
         }
         return false
+    }
+
+    // MARK: The menu bar
+
+    struct Item { let name: String, element: AXUIElement, isOn: Bool, letter: String, code: Int?, with: Int }
+    private var bar: (items: [Item], at: Double)?, shortcuts: (items: [Item], at: Double)?
+    private static let about = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemCmdCharAttribute, kAXMenuItemCmdVirtualKeyAttribute, kAXMenuItemCmdModifiersAttribute] as CFArray
+    private func item(_ element: AXUIElement) -> Item {
+        var found: CFArray?; AXUIElementCopyMultipleAttributeValues(element, Seat.about, AXCopyMultipleAttributeOptions(), &found); let all = found as? [AnyObject] ?? []
+        func at<T>(_ i: Int, _ as_: T.Type) -> T? { return i < all.count ? all[i] as? T : nil }
+        return Item(name: tidy(at(0, String.self) ?? ""), element: element, isOn: at(1, NSNumber.self)?.boolValue ?? true, letter: (at(2, String.self) ?? "").lowercased(), code: at(3, NSNumber.self)?.intValue, with: at(4, NSNumber.self)?.intValue ?? 8)
+    }
+    /// The menus of the app, without the one with the apple: that belongs to the Mac.
+    func menuBar() -> [Item] {
+        if let bar, awake() - bar.at < 20, !bar.items.isEmpty { return bar.items }
+        let kids = element(top, kAXMenuBarAttribute).flatMap { value($0, kAXChildrenAttribute) as? [AXUIElement] } ?? [], items = kids.dropFirst().map(item).filter { !$0.name.isEmpty }
+        bar = (items, awake()); return items
+    }
+    /// What is in a menu, or in the menu that an item opens. Nothing has to be open for that.
+    func items(in item: Item) -> [Item] {
+        let menus = (value(item.element, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { value($0, kAXRoleAttribute) as? String == kAXMenuRole }
+        return menus.flatMap { value($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }.map(self.item).filter { !$0.name.isEmpty }
+    }
+    /// The item that a shortcut stands for. `with` counts as the menu does: 1 Shift, 2 Option, 4 Control.
+    func item(for key: String, code: CGKeyCode, with: Int) -> Item? {
+        if shortcuts.map({ awake() - $0.at > 60 }) ?? true {
+            var all: [Item] = [], line = menuBar(), depth = 0; let end = awake() + 1
+            while !line.isEmpty, depth < 3, awake() < end { let next = line.flatMap(items(in:)); all += next.filter { $0.with & 8 == 0 && (!$0.letter.isEmpty || $0.code != nil) }; line = next.filter { $0.letter.isEmpty && $0.code == nil }; depth += 1 }
+            shortcuts = (all, awake())
+        }
+        return shortcuts?.items.first { $0.with == with && ($0.letter == key || ($0.letter.isEmpty && $0.code == Int(code))) }.map { item($0.element) }.flatMap { $0.name.isEmpty ? nil : $0 }
     }
 
     // MARK: Straight to the window
@@ -1731,7 +1770,30 @@ final class Reach {
         guard seat.give(window.element) else { if card { return "no keyboard" }; how = "front"; return hand.key(step, window) }
         let (now, isFree, isAddress) = focus(window, look: look); if !isFree && !Reach.leads(step) { return "secret" }; if ["up", "down", "space"].contains(step.key) && choice(around: now) != nil { return "front" }
         if isAddress, step.key == "return", let now, isBadAddress(now) { return "no address" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
+        // A command goes by its menu: that works also while another app has the keys.
+        if step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
+            _ = isMain(window); let result = ask(item.element, kAXPressAction); if result == .success || result == .cannotComplete { how = "menu"; return nil }
+        }
         how = "event"; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : ""); return nil
+    }
+    /// The window of the card becomes the one that a command of the app is for. The app stays where it is.
+    private func isMain(_ window: Window) -> Bool {
+        let given = seat.give(window.element); if value(window.element, kAXMainAttribute) as? Bool != true { AXUIElementSetAttributeValue(window.element, kAXMainAttribute as CFString, kCFBooleanTrue) }
+        return given || soon(0.2) { value(window.element, kAXMainAttribute) as? Bool == true }
+    }
+    private static func plain(_ name: String) -> String { return tidy(name.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")).lowercased() }
+    /// A command of the app's own menu bar, without opening a menu. `items`: what is in the menu where the way ended, when it did not lead to a command.
+    func pick(_ path: [String], _ window: Window) -> (bad: Bad?, items: [String]?) {
+        var level = seat.menuBar(); guard !level.isEmpty else { return ("no menu", nil) }; let names = { (all: [Seat.Item]) in Array(all.filter { $0.isOn }.map { $0.name }.prefix(60)) }
+        guard isMain(window) else { return ("no keyboard", nil) }
+        for (i, name) in path.enumerated() {
+            let same = level.filter { Reach.plain($0.name) == Reach.plain(name) }; guard let item = same.first(where: { $0.isOn }) ?? same.first else { return ("no menu", names(level)) }
+            let inside = seat.items(in: item); if !inside.isEmpty || i == 0 { level = inside; if i == path.count - 1 { return (nil, names(level)) }; continue }
+            if i < path.count - 1 { return ("no menu", names(level)) }; if !item.isOn { return ("disabled", nil) }
+            if window.secret && !["t", "l", "w", "n", "r", "[", "]"].contains(item.letter) && !item.letter.isEmpty { return ("secret", nil) } // not Copy, Print or Save in a page that holds one
+            how = "menu"; let result = ask(item.element, kAXPressAction); return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
+        }
+        return ("no menu", names(level))
     }
     /// A place without a name, such as in a picture.
     func click(_ step: Step, _ window: Window) -> Bad? {
@@ -1852,7 +1914,7 @@ final class Desk {
     /// The first look at an app. One that is made like a browser needs a moment before it describes its page.
     private func meet(_ seat: Seat, _ card: Bool, _ host: String?, _ isStopped: () -> Bool) {
         let from = awake()
-        while !isStopped() { seat.look(card: card, host: host); if !seat.web || sawBlocked || seat.shown.contains(where: { $0.inner > 0 && !$0.loading }) || awake() - from > max(1, 9 - (from - seat.born)) { break }; seat.listen(); usleep(60_000) }
+        while !isStopped() { seat.look(card: card, host: host); if !seat.web || (seat.isWarm && !seat.shown.contains { $0.loading }) || awake() - from > max(1, 9 - (from - seat.born)) { break }; seat.listen(); usleep(60_000) }
     }
     private func see(_ said: [String: Any], _ round: Int) -> [String: Any] {
         let (found, bad) = seat(said); guard let seat = found else { return no(bad) }; if said["do"] as? String == "warm" { return [:] }
@@ -1861,14 +1923,14 @@ final class Desk {
         if !seat.isWarm { meet(seat, card, host, isStopped); isRead = true }
         let was = seat.print; if most > 0 { quiet = seat.settle(most, isStopped) } else { seat.freshen() }; isRead = isRead && was == seat.print && seat.changed < seat.began && !seat.isHidden // a hidden page has only now been told to say what is new
         if isStopped() { return no("stopped", seat) }
-        if !isRead { seat.look(card: card, host: host); if seat.web && !sawBlocked && !seat.shown.contains(where: { $0.inner > 0 }) { meet(seat, card, host, isStopped) } }
+        if !isRead { seat.look(card: card, host: host); if !seat.isWarm { meet(seat, card, host, isStopped) } }
         let all = seat.shown; if all.isEmpty { return no(sawBlocked ? "never" : sawPrivate ? "private" : sawSlow ? "slow" : "no window", seat) }
         if sawBlocked && all.allSatisfy({ $0.inner == 0 }) { return no("never", seat) }
         seat.base = all; seat.wrote = []; let mine = belonging(all, host, seat), shown = mine.isEmpty ? Array(all.prefix(1)) : mine
         let windows = zip(told(shown), shown).map { out, w -> [String: Any] in
             var out = out; if let box = frame(w.element) { out["frame"] = [box.minX, box.minY, box.width, box.height].map { Double($0) } }; if !w.isMenu, let number = seat.number(w.element) { out["number"] = Int(number) }; if w.pageElement != nil, wakes.isOld(w.element) { out["old"] = true }; if !w.isMenu, seat.isSmall(w.element) { out["small"] = true }; if w.secret { out["secret"] = true }; return out
         }
-        return ["ok": true, "app": seat.name, "id": seat.id, "quiet": quiet, "windows": windows].merging(windows.lazy.compactMap { $0["number"] }.first.map { ["window": $0] } ?? [:]) { a, _ in a }
+        return ["ok": true, "app": seat.name, "id": seat.id, "quiet": quiet, "windows": windows, "menus": seat.menuBar().map { $0.name }].merging(windows.lazy.compactMap { $0["number"] }.first.map { ["window": $0] } ?? [:]) { a, _ in a }
     }
     /// Only where a step belongs: never in a window that shows another site. With the number of the card's window this counts for that one, and what a step opened may show another.
     private func belonging(_ all: [Window], _ host: String?, _ seat: Seat) -> [Window] { guard let host else { return all }; return all.filter { site($0.page?.host) == site(host) || ($0.isMenu && $0.page == nil) || seat.isBeside($0.element) } }
@@ -1910,7 +1972,7 @@ final class Desk {
             return nil
         }
         let reach = Reach(seat, card: card, isStopped: isStopped) { [line] in line.tell(["n": n, "at": $0]) }
-        let near = { self.belonging(seat.shown, host, seat).filter { !$0.isMenu } }; var bad2: String?
+        let near = { self.belonging(seat.shown, host, seat).filter { !$0.isMenu } }; var bad2: String?, items: [String]?
         if step.act == "wait" { seat.acted = awake(); _ = seat.settle(1, isStopped) }
         else if !step.role.isEmpty || !step.name.isEmpty {
             let target = step.to.first.map(find); guard let (thing, window) = find(step), target == nil || target! != nil else { return no(isStopped() ? "stopped" : "gone", seat) }
@@ -1928,14 +1990,15 @@ final class Desk {
             seat.acted = awake()
             switch step.act {
             case "key": bad2 = reach.key(step, window, look: look)
+            case "pick": let got = reach.pick(step.path, window); bad2 = got.bad; items = got.items
             case "click": bad2 = reach.click(step, window)
             case "write": bad2 = reach.write(step.text, window, look: look)
             case "scroll" where ["up", "down"].contains(step.way): bad2 = reach.scroll(up: step.way == "up", window)
             default: bad2 = "did not work"
             }
         } else { bad2 = "moved on" }
-        if let bad2 { return no(isStopped() ? "stopped" : bad2, seat) }
-        return ["ok": true, "how": reach.how]
+        var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }
+        return out
     }
     /// The sign that it works in an app whose window is no card on the board. It takes no click and no key.
     private func say(_ seat: Seat) {
