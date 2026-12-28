@@ -49,8 +49,13 @@ test('only plain https addresses out on the internet', () => {
 });
 test('the list of this Mac’s apps, and only those open', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'manifest-apps-')); t.after(() => rmSync(dir, { recursive: true, force: true })); for (const name of ['Paint.app', 'Maker/Tool 2026.app', 'Manifest.app', 'notes.txt']) mkdirSync(join(dir, name), { recursive: true });
-  const started = []; const apps = createMacApps({ places: [dir, join(dir, 'gone')], start: async (path) => { started.push(path); } }); assert.deepEqual(apps.list(), ['Paint', 'Tool 2026']);
+  const started = []; const apps = createMacApps({ places: [dir, join(dir, 'gone')], alone: [], start: async (path) => { started.push(path); } }); assert.deepEqual(apps.list(), ['Paint', 'Tool 2026']);
   assert.deepEqual(await apps.open('paint'), { name: 'Paint' }); assert.deepEqual(started, [join(dir, 'Paint.app')]); for (const bad of ['../Paint', 'Manifest', '', undefined, '/bin/sh']) await assert.rejects(apps.open(bad), /There is no app called/); assert.equal(started.length, 1);
+});
+test('the Finder is in the list, and nothing else that lies beside it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'manifest-apps-')); t.after(() => rmSync(dir, { recursive: true, force: true })); for (const name of ['Finder.app', 'Dock.app']) mkdirSync(join(dir, name)); const started = [];
+  const apps = createMacApps({ places: [], alone: [join(dir, 'Finder.app'), join(dir, 'Gone.app')], start: async (path) => { started.push(path); } }); assert.deepEqual(apps.list(), ['Finder']); assert.deepEqual(await apps.open('finder'), { name: 'Finder' }); assert.deepEqual(started, [join(dir, 'Finder.app')]);
+  if (process.platform === 'darwin') { const own = createMacApps().list(); assert.ok(own.includes('Finder')); assert.ok(!own.includes('Dock')); }
 });
 test('where a page lies, and what is cut out of it', async () => {
   globalThis.window ??= {}; const { holesIn, pageBox } = await import('../web/js/board/apps.js'); const size = { left: 0, top: 0, w: 1400, h: 900 };

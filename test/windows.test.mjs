@@ -31,6 +31,7 @@ line = ends[0]
 func said() -> [String: Any] { var b = [UInt8](repeating: 0, count: 4096); let n = read(ends[1], &b, b.count); return (try? JSONSerialization.jsonObject(with: Data(b[0..<max(0, n)])) as? [String: Any]) ?? [:] }
 var out: [String: Any] = [:]
 out["calculator"] = appNamed("Calculator")?.path ?? ""
+out["finder"] = appNamed("Finder")?.path ?? ""; out["beside"] = appNamed("Dock") != nil || !isUsual(appNamed("Finder")) || isUsual(URL(fileURLWithPath: "/System/Library/CoreServices/Dock.app"))
 out["bad"] = ["", ".", "..", "../Applications/Calculator", "/System/Applications/Calculator", ".hidden", "No Such App At All", "Calculator.app"].filter { appNamed($0) != nil }
 out["usual"] = ["/Applications/A.app", "/Applications/Maker/A.app", "/System/Applications/Utilities/A.app", "/System/Cryptexes/App/System/Applications/Safari.app", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app", NSHomeDirectory() + "/Applications/A.app"].allSatisfy { isUsual(URL(fileURLWithPath: $0)) }
 out["unusual"] = ["/tmp/A.app", "/Applications/a/b/A.app", "/Applications/../tmp/A.app", NSHomeDirectory() + "/Downloads/A.app"].filter { isUsual(URL(fileURLWithPath: $0)) }
@@ -58,6 +59,7 @@ print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .
   assert.deepEqual(got.later, [0, 2, 1], 'a place that is waited for is answered, also when the card moves on at once');
   assert.deepEqual(got.new, [1, -1, -1, -1, -1, -1, 0], 'only a window that surely was opened for the card is taken, because it is closed again with it');
   assert.deepEqual(got.exact, [1, 0, -1]); assert.deepEqual(got.along, [[7, 22, -3]]);
+  assert.equal(got.finder, '/System/Library/CoreServices/Finder.app'); assert.equal(got.beside, false, 'only the Finder is taken from there');
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
   assert.deepEqual(got.ours, [true, true, true, false]); assert.equal(got.none, 'failed');
   assert.deepEqual(got.refused, Array(6).fill('This address cannot be opened here'));
