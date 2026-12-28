@@ -354,6 +354,17 @@ extension Walk {
             }
         }
         let top = Part(tree); top.call(); count.secret = []
+        if let whole = (tree["@"] as? Int).flatMap({ frame(all[$0]) }) { // a button that says nothing about itself
+            var bare: [(part: Part, box: CGRect, said: String)] = []
+            func look(_ part: Part) {
+                if let at = part.at, part.name.isEmpty, !part.types, !drafts[at].web, ["AXButton", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXCheckBox", "AXSwitch"].contains(drafts[at].role), let box = frame(drafts[at].element), whole.contains(CGPoint(x: box.midX, y: box.midY)) {
+                    let it = drafts[at].element, subrole = value(it, kAXSubroleAttribute) as? String ?? ""
+                    if !frames.contains(subrole) { let said = tidy(value(it, kAXRoleDescriptionAttribute) as? String ?? ""), usual = NSAccessibility.Role(rawValue: drafts[at].role).description(with: subrole.isEmpty ? nil : NSAccessibility.Subrole(rawValue: subrole)) ?? ""; bare.append((part, box, said == usual ? "" : said)) }
+                }
+                part.kids.forEach(look)
+            }
+            look(top); for (one, name) in zip(bare, placed(bare.map { ($0.said, $0.box) }, in: whole)) { one.part.name = name }
+        }
         let done = top.mark(count) { part, name, nth, near in
             let it = self.drafts[part.at!], from = part.signs.compactMap { ($0.node["@"] as? Int).map { self.all[$0] } }
             let isSmall = from.count == part.signs.count && part.signs.allSatisfy { $0.size <= 300 }, byItself = part.size <= 300 && !tidy(part.own).isEmpty
@@ -790,6 +801,22 @@ final class Part {
         }
         if !kids.isEmpty { out["k"] = kids.map { $0.mark(count, found) } }
         return out
+    }
+}
+/// The buttons and bars that macOS puts around a window. They have no words, and nobody needs them by a number.
+let frames: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton", "AXIncrementArrow", "AXDecrementArrow", "AXIncrementPage", "AXDecrementPage"]
+/// Names for buttons that have none: what they say they are, or else "no name", and where they lie, so that they can be told apart and found in the picture.
+/// The same ones in the same places get the same names in every look.
+func placed(_ all: [(said: String, box: CGRect)], in whole: CGRect) -> [String] {
+    let part = { (at: CGFloat, from: CGFloat, size: CGFloat) in min(2, max(0, Int((at - from) / max(1, size) * 3))) }
+    let start = all.map { one -> String in
+        let y = part(one.box.midY, whole.minY, whole.height), x = part(one.box.midX, whole.minX, whole.width), spot = y == 1 && x == 1 ? ["middle"] : [["top", "", "bottom"][y], ["left", x == 1 && y != 1 ? "middle" : "", "right"][x]].filter { !$0.isEmpty }
+        return (one.said.isEmpty ? "no name" : one.said) + ", " + spot.joined(separator: " ")
+    }
+    let order = all.indices.sorted { a, b in let (p, q) = (all[a].box, all[b].box); return abs(p.midY - q.midY) > 0.5 ? p.midY < q.midY : p.midX < q.midX } // as one reads
+    return all.indices.map { i in
+        let same = order.filter { start[$0] == start[i] }; if same.count == 1 { return start[i] }; let n = same.firstIndex(of: i)! + 1
+        return start[i] + ", \(n)" + (n % 100 / 10 == 1 ? "th" : [1: "st", 2: "nd", 3: "rd"][n % 10] ?? "th")
     }
 }
 /// Some apps draw everything themselves and give their buttons out as plain words. When fewer things can be pressed than there are words, pictures and groups with
