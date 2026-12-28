@@ -287,3 +287,8 @@ test('an app without words is judged by its picture', async () => {
   // The Mac does not allow pictures yet: that is the reason, and what to press.
   const dark = await doing(['done "Yes"'], { said: 'move the clip', card, wordless: true, picture: async () => ({ why: 'not allowed' }) }); assert.deepEqual([dark.end.state, dark.end.needs, dark.seen.length], ['failed', 'pictures', 0]); assert.match(dark.end.say, /tells the Mac hardly anything.*Press Allow on its card/);
 });
+
+test('when it ends early after a line drawn in a picture, it says so', async () => {
+  const r = await doing(['picture', 'drag 10 10 to 90 10', 'press "Buy now"'], { said: 'draw a line', card: { id: 'c', title: 'Notion', mac: 'Notion' }, picture: async () => ({ data: 'p', w: 100, h: 100 }), reply: false });
+  assert.equal(r.end.state, 'stopped', 'they said no'); assert.match(r.end.say, /Left it there, so that was not done in Notion\. Before that it typed, clicked or dragged in it/);
+});

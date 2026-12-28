@@ -364,7 +364,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     } finally { if (seen) { glances.delete(job.item || job.app); glances.set(job.item || job.app, { at: clock(), text: linesSeen(seen).join('\n').slice(0, 6000) }); if (glances.size > 8) glances.delete(glances.keys().next().value); } brain?.close(); job.body = null; onHand({ id: job.id, item: job.item, at: null }); mind.ready(spec(quick)); }
   }
   /** What was done when it ends early. Nobody may believe that nothing happened. */
-  const what = (steps) => { const all = steps.filter((s) => !s.problem && (['press', 'type', 'drag'].includes(s.do))); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key', 'go', 'pick'].includes(s.do)) ? 'Before that it typed or clicked in it' : 'Nothing was changed'; };
+  const what = (steps) => { const all = steps.filter((s) => !s.problem && s.thing && ['press', 'type', 'drag'].includes(s.do)); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key', 'go', 'pick', 'drag'].includes(s.do)) ? 'Before that it typed, clicked or dragged in it' : 'Nothing was changed'; };
 
   return {
     /** What the windows showed when the board last worked in them, by card. */
