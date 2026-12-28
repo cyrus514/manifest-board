@@ -61,6 +61,7 @@ if let times = given2["settled"] as? [[Double]] { out["settled"] = times.map { i
 if let trees = given2["signs"] as? [[String: Any]] { out["signs"] = trees.map { tree -> [[String]] in let part = Part(tree); part.call(); var all: [[String]] = []; func look(_ p: Part) { if p.at != nil { all.append(p.signs.map { $0.sign(byValue: p.isByValue) }) }; p.kids.forEach(look) }; look(part); return all } }
 if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(page: URL(string: $0)!) } }
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
+if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
 out["parts"] = [parts(CGRect(x: 200, y: 100, width: 100, height: 20), of: whole), parts(CGRect(x: 200, y: 0, width: 1000, height: 900), of: whole)]
@@ -189,6 +190,10 @@ test('with the number of a window, only that one, what a step opened and the dia
   assert.deepEqual(chosen({ n: 91 }, { n: 92, since: 40 }, { n: 5 }), [5], 'what the person opens meanwhile is theirs');
   assert.deepEqual(chosen({ n: 40, since: 1 }, { n: 5 }), [5], 'one from another desktop is not new'); assert.deepEqual(chosen({ n: 40, since: 1, told: 1 }, { n: 5 }), [40, 5], 'but one that the app kept ready and opened now');
   assert.deepEqual(chosen({ n: 7 }, { n: 91, since: 1 }, { n: 6, dialog: 1 }), [], 'nothing without the window of the card');
+});
+test('nothing is written while a button or a tick box has the keyboard, because a space would press it', { skip }, () => {
+  assert.deepEqual(run({ roles: ['AXButton', 'AXCheckBox', 'AXLink', 'AXTextField', 'AXTextArea', 'AXGroup', 'AXWebArea', 'AXOutline'] }).roles, [true, true, true, false, false, false, false, false]);
+  const write = code.slice(code.lastIndexOf('func write('), code.lastIndexOf('private func unseen(')); assert.ok(write.indexOf('isPressed(bySpace') > 0 && write.indexOf('isPressed(bySpace') < write.indexOf('keys(text'));
 });
 test('an app is found among what runs now, not only in the list that macOS keeps', { skip }, () => { assert.deepEqual(run({}).running, [true, true, false]); assert.doesNotMatch(code.slice(code.indexOf('final class Desk')), /runningApplications\(withBundleIdentifier/); });
 test('a window counts as unseen only when others cover all of it', { skip }, () => { assert.deepEqual(run({}).unseen, [false, true, true, false]); });

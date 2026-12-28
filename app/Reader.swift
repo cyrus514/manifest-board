@@ -1794,6 +1794,8 @@ final class Reach {
             isBlind = true; how = "event"; at(frame(window.element), window); return keys(given, atOnce: 1) { !IsSecureEventInputEnabled() && (self.seat.isFront || self.seat.keyed == self.seat.number(window.element)) }
         }
         if asksForSecret(now) { return "secret" }
+        // A button or a tick box has the keyboard: nothing can be written there, and every space would press it.
+        if isPressed(bySpace: value(now, kAXRoleAttribute) as? String ?? "") && !canSet(now, kAXValueAttribute) && choice(around: now) == nil { return "no keyboard" }
         let text = isAddress ? given.components(separatedBy: .newlines).joined(separator: " ") : given // there a new line would go somewhere
         if let box = choice(around: now) { at(frame(now), window); return choose(text, box) }
         at(frame(now), window); how = "event"; let was = value(now, kAXValueAttribute) as? String; seat.wrote.insert(Ref(now))
@@ -1979,6 +1981,8 @@ func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
     for pid in pids.prefix(max(0, count)).sorted(by: >) where pid > 0 { if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier?.lowercased() == id.lowercased(), app.activationPolicy != .prohibited { return (app, pid) } }
     return nil
 }
+/// Whether a space presses it, so that nothing may be written while it has the keyboard.
+func isPressed(bySpace role: String) -> Bool { return ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXLink", "AXMenuButton", "AXDisclosureTriangle"].contains(role) }
 /// An address that is no page: a script, data, a file, or a place in the browser itself.
 func isDangerous(_ text: String) -> Bool {
     let plain = String(String.UnicodeScalarView(text.unicodeScalars.filter { $0.value > 32 && $0.value != 127 && !$0.properties.isWhitespace && $0.properties.generalCategory != .format })).lowercased()
