@@ -6,7 +6,7 @@
 import { icon } from '../shared/icons.js';
 import { hostOf } from '../shared/sites.js';
 import { make } from './items.js';
-import { cardOf, createLive, hangingOn, insideOf, pictureBox } from './live.js';
+import { SHOT_W, cardOf, createLive, hangingOn, insideOf, pictureBox } from './live.js';
 import { labelled } from './visuals.js';
 
 const HEAD = 42; // as in board.css
@@ -56,7 +56,7 @@ export function createApps(ctx) {
     hand.classList.remove('is-pressing'); if (does !== 'scroll') { hand.getBoundingClientRect(); hand.classList.add('is-pressing'); }
   });
   // Whoever works in an app wants to see it. A page without the picture says so at once.
-  client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; client.shot({ key, ...(await live.shot(id, views.get(id).over).catch(() => null)) }).catch(() => {}); });
+  client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; const view = views.get(id); lay(); client.shot({ key, ...(pictures === 'ask' && isWindow(id) ? { why: 'not allowed' } : await live.shot(id, view.over, view.px * 0.9).catch(() => null)) }).catch(() => {}); });
   // The board works in exactly the window that lies on the card, never in another one of the same app. Is there none, it is fetched: they want something done in it.
   client.on('place', ({ key, id, bring }) => {
     const view = views.get(id); if (!mac || !view || !isWindow(id)) return; if (bring) fetch(view);
@@ -183,10 +183,12 @@ export function createApps(ctx) {
       // Its size is the card's own, never what it looks like from far or near. A card in the person's hand is waited for.
       const want = insideOf(it); if (!view.size) view.size = want; else if (want.w !== view.size.w || want.h !== view.size.h) { if (view.want?.w !== want.w || view.want?.h !== want.h) { view.want = want; view.wantAt = now; } if (!down && now - view.wantAt >= SETTLE_MS) view.size = want; else { clearTimeout(view.settles); view.settles = setTimeout(lay, SETTLE_MS + 10); } }
       const seen = !document.hidden && box.w >= SEEN && box.x < size.left + size.w && box.x + box.w > size.left && box.y < size.top + size.h && box.y + box.h > size.top;
-      if (!moving || !view.px) view.px = Math.min(Math.ceil((box.w * devicePixelRatio) / 64) * 64, Math.ceil((view.real?.w || view.size.w) * devicePixelRatio)); // as sharp as it is seen, and no sharper
-      if (seen && pictures !== 'ask' && view.state === 'there') live.start(view.id, view.live, () => { view.frames += 1; if (view.frames === 1) face(view); }); else live.stop(view.id); for (const o of view.over) if (live.runs(view.id)) live.start(o.id, o.canvas, () => { o.canvas.hidden = false; }); else live.stop(o.id);
+      // Whoever works in it has to see it, also when its card is out of view or tiny.
+      const works = worksIn(view.id) && !document.hidden; const sees = seen || works; const sharpest = Math.ceil((view.real?.w || view.size.w) * devicePixelRatio);
+      if (!moving || !view.px) view.px = Math.min(Math.ceil((box.w * devicePixelRatio) / 64) * 64, sharpest); if (works) view.px = Math.max(view.px, Math.min(SHOT_W, sharpest)); // as sharp as it is seen, and no sharper
+      if (sees && pictures !== 'ask' && view.state === 'there') live.start(view.id, view.live, () => { view.frames += 1; if (view.frames === 1) face(view); }); else live.stop(view.id); for (const o of view.over) if (live.runs(view.id)) live.start(o.id, o.canvas, () => { o.canvas.hidden = false; }); else live.stop(o.id);
       const inUse = using === view.id && seen; if (using === view.id && !seen) { using = null; face(view); }
-      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: seen, w: view.size.w, h: view.size.h, px: view.px, ...(worksIn(view.id) && { works: true }), ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)], view.over.map((o) => o.at)) }) });
+      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: sees, w: view.size.w, h: view.size.h, px: view.px, ...(worksIn(view.id) && { works: true }), ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)], view.over.map((o) => o.at)) }) });
     }
     for (const view of views.values()) { if (saved(view.id)?.app.mac) continue; const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
     const text = JSON.stringify(apps); if (text !== sent) { sent = text; send({ do: 'lay', apps }); }

@@ -277,7 +277,7 @@ async function route(req, res) {
     try { return json(res, 200, body.do === 'start' ? hands.start(body) : body.do === 'stop' ? { stopped: hands.stop(body.id || null) } : hands.answer(body.id, body.do === 'yes')); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
   }
   if (key === 'POST /api/hands/place') { const { key: which, id, state, number, why } = await readJson(req); const place = typeof state === 'string' ? { state: state.slice(0, 20), number: Number.isInteger(number) && number > 0 ? number : null, why: String(why || '').slice(0, 200) } : null; if (which) asked.get(which)?.(place); else if (place && store.board.items[id]?.type === 'app') places.tell(id, place); return json(res, 200, {}); }
-  if (key === 'POST /api/hands/shot') { const { key: which, data, w, h } = await readJson(req); const good = typeof data === 'string' && /^[\w+/=]{100,}$/.test(data) && w > 0 && h > 0; asked.get(which)?.(good ? { data, w: Math.round(w), h: Math.round(h) } : null); return json(res, 200, {}); }
+  if (key === 'POST /api/hands/shot') { const { key: which, data, w, h, grey, why } = await readJson(req); const good = typeof data === 'string' && /^[\w+/=]{100,}$/.test(data) && w > 0 && h > 0; asked.get(which)?.(good ? { data, w: Math.round(w), h: Math.round(h), ...(typeof grey === 'string' && /^[\w+/=]{100,200000}$/.test(grey) && { grey }) } : why === 'not allowed' ? { why } : null); return json(res, 200, {}); }
   if (key === 'POST /api/twitch/pins') {
     // The streamers their own browser shows as pinned go into the list, in front of the ones they typed.
     const { said, at } = await readJson(req); let found;

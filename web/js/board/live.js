@@ -2,7 +2,10 @@
 // at 100 %. The picture is a part of the card like any other, so it cannot be somewhere else or in another size, whatever moves or zooms. The Mac app
 // (app/Neighbours.swift) hands out one picture after the other: the page asks for the next one once it has drawn the last, so none ever wait in a row.
 const HEAD = 42; const EDGE = 1; // as in board.css and apps.css
-const SHOT_W = 1200; // as wide as Claude can make use of
+/** As wide as Claude can make use of. While it works in an app its picture is that wide, however far away the card is. */
+export const SHOT_W = 1200;
+const FIRST_MS = 1000; const SHARP_MS = 400; // how long a picture may take that is not there yet, and one that is sharper than the last
+const GREY = { w: 160, h: 100 };
 const EASY_MS = 90; // between two pictures while the board or a card moves: that has to be smooth first
 
 /** How large the window of a card is, in its own points. It has nothing to do with how near the board is. */
@@ -20,6 +23,11 @@ export function hangingOn(real, list) {
   if (!(real?.w > 0) || !(real.h > 0) || !Array.isArray(list)) return []; const seen = new Set();
   return list.filter((o) => Number.isInteger(o?.n) && o.n > 0 && !seen.has(o.n) && seen.add(o.n) && [o.x, o.y, o.w, o.h].every(Number.isFinite) && o.w > 0 && o.h > 0).slice(0, 12).map((o) => ({ n: o.n, x: o.x / real.w, y: o.y / real.h, w: o.w / real.w, h: o.h / real.h }));
 }
+/** The same picture as a few grey dots: enough to tell whether anything in a window has changed. */
+function greyOf(sheet) {
+  const small = new OffscreenCanvas(GREY.w, GREY.h); const pen = small.getContext('2d', { willReadFrequently: true }); pen.imageSmoothingQuality = 'high'; pen.drawImage(sheet, 0, 0, GREY.w, GREY.h); const { data } = pen.getImageData(0, 0, GREY.w, GREY.h);
+  let text = ''; for (let i = 0; i < data.length; i += 4) text += String.fromCharCode(Math.round(data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11)); return btoa(text);
+}
 const rest = (ms) => new Promise((done) => { setTimeout(done, ms); });
 /** `busy` tells whether something moves now. */
 export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
@@ -34,7 +42,7 @@ export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
         while (busy() && Date.now() - drawnAt < EASY_MS) await rest(15);
         if (running.get(one.id) !== one) { picture.close(); return; }
         after = Number(got.headers.get('x-picture')) || after + 1; drawnAt = Date.now(); const { width, height } = picture; if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; } // its proportions count on the card
-        one.pen.transferFromImageBitmap(picture); one.seen?.(width, height);
+        one.pen.transferFromImageBitmap(picture); one.drawn = true; one.seen?.(width, height);
       } catch { if (running.get(one.id) !== one) return; await rest(300); }
     }
   }
@@ -45,10 +53,11 @@ export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
     stop(id) { const one = running.get(id); if (!one) return; running.delete(id); one.stop.abort(); },
     runs: (id) => running.has(id),
     /** What a card shows now, with what hangs on its window, as a small JPEG for whoever works in that app, or null. */
-    async shot(id, over = []) {
-      const one = running.get(id); if (!one || !one.canvas.width) return null; const w = Math.min(SHOT_W, one.canvas.width); const h = Math.round((one.canvas.height * w) / one.canvas.width);
+    async shot(id, over = [], sharp = 0) {
+      const from = Date.now(); let one = running.get(id); while (!(one?.drawn && (one.canvas.width >= sharp || Date.now() - from > SHARP_MS)) && Date.now() - from < FIRST_MS) { await rest(25); one = running.get(id); } // an empty card is no picture of anything
+      if (!one?.drawn) return null; const w = Math.min(SHOT_W, one.canvas.width); const h = Math.round((one.canvas.height * w) / one.canvas.width);
       const sheet = new OffscreenCanvas(w, h); const pen = sheet.getContext('2d'); pen.imageSmoothingQuality = 'high'; pen.drawImage(one.canvas, 0, 0, w, h); for (const o of over) if (o.canvas.width > 1 && !o.canvas.hidden) pen.drawImage(o.canvas, o.at.x * w, o.at.y * h, o.at.w * w, o.at.h * h); const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
-      let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return { data: btoa(text), w, h };
+      let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return { data: btoa(text), w, h, grey: greyOf(sheet) };
     },
   };
 }
