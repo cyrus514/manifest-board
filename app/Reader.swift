@@ -1261,6 +1261,8 @@ func isUnseen(_ frame: CGRect, beneath: [CGRect]) -> Bool {
 /// Another document that merely lies there is passed over. The picture on the card does not show it either.
 struct Lies { let number: UInt32, frame: CGRect, hangs: Bool }
 func topmost(_ all: [Lies], card: UInt32, at point: CGPoint) -> Lies? { for one in all where one.frame.contains(point) && (one.hangs || one.number == card) { return one }; return nil }
+/// Whether what lies at a point may count as a part of the window that is on top there. `named`: it says so itself.
+func isPart(_ named: Bool, ofAnother other: Bool, isOnScreen: Bool) -> Bool { return named || (isOnScreen && !other) }
 /// What lies at a point of a window, asked of that window alone, also when another one of the same app lies over it. From the window down to the innermost thing.
 func dig(_ window: AXUIElement, _ point: CGPoint) -> [AXUIElement] {
     var line = [window], asked = 0
@@ -1588,18 +1590,18 @@ final class Reach {
     }
 
     /// Where an event at a point of the window has to go: to this window, or to one that hangs on it and lies over it there.
-    struct Aim { let number: UInt32, frame: CGRect, element: AXUIElement?, isOwn: Bool }
+    struct Aim { let number: UInt32, frame: CGRect, element: AXUIElement?, isOwn: Bool, isOnScreen: Bool }
     private func aim(_ point: CGPoint, _ window: Window) -> Aim? {
         guard let card = seat.number(window.element), let own = frame(window.element) else { return nil }
-        let listed = (value(seat.top, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { w in seat.number(w).map { ($0, w) } }; var all: [Lies] = []
+        let listed = (value(seat.top, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { w in seat.number(w).map { ($0, w) } }; var all: [Lies] = [], isOnScreen = false
         for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] where w[kCGWindowOwnerPID as String] as? Int == Int(seat.pid) && (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 {
-            guard let number = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, let box = (w[kCGWindowBounds as String] as? [String: Any]).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }) else { continue }; if number == card { break } // what lies beneath it hides nothing
+            guard let number = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, let box = (w[kCGWindowBounds as String] as? [String: Any]).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }) else { continue }; if number == card { isOnScreen = true; break } // what lies beneath it hides nothing
             // A document says that it is one. What the app does not even list is a sheet, a list or a hint, and smaller than the window it belongs to.
             let its = listed.first { $0.0 == number }?.1, hangs = its.map { value($0, kAXSubroleAttribute) as? String != kAXStandardWindowSubrole as String } ?? (box.width <= own.width + 40 && box.height <= own.height + 40 && box.intersects(own))
             all.append(Lies(number: number, frame: box, hangs: hangs))
         }
         guard let top = topmost(all + [Lies(number: card, frame: own, hangs: false)], card: card, at: point) else { return nil }
-        return top.number == card ? Aim(number: card, frame: own, element: window.element, isOwn: true) : Aim(number: top.number, frame: top.frame, element: listed.first { $0.0 == top.number }?.1, isOwn: false)
+        return top.number == card ? Aim(number: card, frame: own, element: window.element, isOwn: true, isOnScreen: isOnScreen) : Aim(number: top.number, frame: top.frame, element: listed.first { $0.0 == top.number }?.1, isOwn: false, isOnScreen: true)
     }
 
     // MARK: What must not be touched
@@ -1624,7 +1626,9 @@ final class Reach {
         guard let aim = aim(point, window) else { return "gone" }
         var whose: pid_t = 0; guard let hit = hit(point, window, aim), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return "gone" }
         let line = above(hit), isPage = { (e: AXUIElement) in value(e, kAXRoleAttribute) as? String == "AXWebArea" }
-        guard !aim.isOwn || line.contains(where: { CFEqual($0, window.element) }) else { return "gone" }
+        // Some apps name no way from a thing up to its window. macOS has said that this window is on top there, so only a thing that names another window is in the way.
+        let others = (value(seat.top, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter { w in !(aim.element.map { CFEqual($0, w) } ?? false) }
+        guard isPart(line.contains { it in aim.element.map { CFEqual($0, it) } ?? false }, ofAnother: line.contains { it in others.contains { CFEqual($0, it) } }, isOnScreen: aim.isOnScreen) else { return "gone" }
         if line.contains(where: { seat.hidden.contains(Ref($0)) }) || line.prefix(4).contains(where: isSecret) { return "secret" }
         if seat.hidden.contains(where: { frame($0.element)?.contains(point) ?? false }) { return "secret" }
         return line.contains { isPage($0) && (value($0, kAXURLAttribute) as? URL).map(isSecret(page:)) ?? false } ? "secret" : nil
