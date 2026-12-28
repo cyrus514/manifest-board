@@ -76,7 +76,7 @@ function target(name, ctx, { sure, mac, asApp = false, online = false, opens = f
   const address = addressIn(what); if (address) return ctx.by === 'claude' && !isBareAddress(address.url) ? null : address;
   // Without the Mac app no window can lie on the board, so there a website is worth more than an app outside of it.
   const site = siteCalled(what); const plain = EVERYDAY.test(what); const first = !online && (ctx.holds || asApp) && !(MADE_HERE.test(what) && !(opens && ctx.holds && ctx.macIn !== 'own'));
-  const app = first ? onMac(what, ctx) : null; if (app && (!plain || asApp || (opens && (sure || !isThere(what, ctx))))) return { app, weak: plain };
+  const app = first ? onMac(what, ctx) : null; if (app && (!plain || asApp || (opens && (sure || (ctx.by === 'claude' ? app === what : what.toLowerCase() === app.toLowerCase() && /s$/i.test(what)) || !isThere(what, ctx))))) return { app, weak: plain };
   if (site && (!site.weak || sure || !isThere(what, ctx))) return site; if (online || (MADE_HERE.test(what) && !first)) return null;
   const last = onMac(what, ctx, { slips: opens || asApp }); return last && (sure || !isThere(what, ctx)) ? { app: last, weak: plain } : null;
 }
@@ -137,7 +137,7 @@ function opening(free, ctx) {
     const away = out || named || (browser && chosen !== 'window') || (chosen === 'browser' && !board && first?.url); let here = !mac && !near && !away && appsOn(what, ctx);
     // A card with the website is not the app they ask for now, nor the other way round. "Go to Notion" means the one that is there.
     if (here && (opens || asApp || online) && first && ctx.holds && here.length === 1 && Boolean(here[0].app.url) !== Boolean(first.url)) here = null; if (here && !/\b(?:another|new|second)\b/i.test(cmd)) return here.every((i) => i.app.mac) ? view('app', { do: 'use', ids: here.map((i) => i.id) }, '') : view('zoomTo', { ids: here.map((i) => i.id) }, `${listed(here.map((i) => i.title || i.n))} ${here.length > 1 ? 'are' : 'is'} on the board already`);
-    if (near && !/^(?:it|this|that)$/i.test(what) && isThere(what, ctx) && !sure) continue; let wanted = parts(what).map((name) => target(name, ctx, how)); if (!wanted.length || wanted.length > 8 || wanted.some((t) => !t)) { const whole = target(what, ctx, how); if (!whole) continue; wanted = [whole]; }
+    if (near && !/^(?:it|this|that)$/i.test(what) && !(ctx.by === 'claude' && opens && ctx.macApps?.includes(what)) && isThere(what, ctx) && !sure) continue; let wanted = parts(what).map((name) => target(name, ctx, how)); if (!wanted.length || wanted.length > 8 || wanted.some((t) => !t)) { const whole = target(what, ctx, how); if (!whole) continue; wanted = [whole]; }
     // "Bring up my calendar" may as well be a drawing of what is in it, which Claude can make.
     if (/^(?:bring|pull|load|run|start)/i.test(verb) && /^my /i.test(what) && wanted.some((t) => t.weak) && !sure) return null;
     const hold = ctx.holds && !mac && !out && (board || near || ctx.macIn !== 'own'); const theirs = browserOf(null, ctx);

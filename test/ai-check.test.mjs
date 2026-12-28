@@ -19,7 +19,7 @@ function claude(t, answers) {
   const dir = temp(t); writeFileSync(join(dir, 'answers.json'), JSON.stringify(answers));
   writeFileSync(join(dir, 'claude'), `#!${process.execPath}
 const fs = require('node:fs'); const { join } = require('node:path'); const dir = ${JSON.stringify(dir)}; const early = process.argv.includes('--input-format'); const count = (kind) => fs.readdirSync(dir).filter((f) => f.startsWith(kind)).length;
-fs.writeFileSync(join(dir, 'start-' + process.pid), (early ? 'early' : 'cold') + (process.argv[process.argv.indexOf('--system-prompt') + 1].startsWith('You are the hands') ? ', to move' : ''));
+fs.writeFileSync(join(dir, 'start-' + process.pid), (early ? 'early' : 'cold') + (process.argv[process.argv.indexOf('--system-prompt') + 1].startsWith('You are the mind') ? ', to move' : ''));
 const lines = fs.readFileSync(0, 'utf8'); if (early && !lines.includes('"type":"user"')) process.exit(0);
 const message = early ? lines.split('\\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.type === 'user').message.content : lines;
 const n = count('call-'); fs.writeFileSync(join(dir, 'call-' + n), message);
@@ -102,7 +102,7 @@ test('a source that had no prices is asked elsewhere, in the same drawing and th
   assert.equal(store.undo(job.rev).ok, true); assert.equal(only().length, 0, 'one undo takes all of it off'); store.redo(); assert.match(only()[0].feeds[0].ask, /own shop/, 'and redo brings back the repaired one'); assert.equal(ai.jobs().length, 1);
 });
 test('nothing is repaired when all is well, and the line says what is being read', async (t) => {
-  const real = claude(t, [`<say>Showing your usage.</say>${feed('from="screen" app="T3 Code"', 'the Usage page')}${shows('prices')}`]); const { ask, sent, lines } = board(t, sources(() => good, { after: 350 })); const job = await ask('show what i used in T3 Code');
+  const real = claude(t, [`<say>Showing your usage.</say>${feed('from="screen" app="T3 Code"', 'the Usage page')}${shows('prices')}`]); const { ask, sent, lines } = board(t, sources(() => good, { after: 350 })); const job = await ask('draw what i used in T3 Code');
   assert.deepEqual([job.state, job.say, real.calls()], ['done', 'Showing your usage.', 1]); assert.deepEqual(lines().filter((l) => /T3/.test(l)), ['Working out where that is in T3 Code.', 'Reading that in T3 Code.']);
   assert.ok(sent.some((j) => j.at === null && j.items.length && !j.endedAt), 'the place being drawn on is given back once it is drawn'); assert.ok(job.at);
 });
@@ -113,21 +113,21 @@ test('it tries twice at most, then says why and what would help', async (t) => {
 });
 test('it never says done when what they asked for did not come', async (t) => {
   claude(t, ['one', 'two', 'three'].map((n) => `<say>Took them from page ${n}.</say>${feed('from="web"', `the prices, ${n}`)}${n === 'one' ? shows('prices') : ''}`)); const { ask, only } = board(t, sources(() => none));
-  const job = await ask('the prices of consoles'); assert.deepEqual([job.state, job.error], ['failed', 'The web had no prices. Say which app or site has them.']); assert.equal(only().length, 1);
+  const job = await ask('draw the prices of consoles'); assert.deepEqual([job.state, job.error], ['failed', 'The web had no prices. Say which app or site has them.']); assert.equal(only().length, 1);
 });
 test('a slow source is read once more before Claude is asked, and a limit is only said', async (t) => {
   const real = claude(t, [`<say>One.</say>${feed('from="web"')}${shows('prices')}`, `<say>Two.</say>${feed('from="web"', 'something else')}${shows('prices')}`]);
   const feeds = sources((f, times) => (f.ask === 'something else' ? { error: 'You have reached your Claude usage limit, so it could not be read' } : times === 1 ? { error: 'The web took too long to answer' } : good)); const { ask } = board(t, feeds);
-  assert.equal((await ask('console prices')).state, 'done'); assert.deepEqual([feeds.reads.length, real.calls()], [2, 1]);
-  const job = await ask('other prices of games'); assert.deepEqual([job.state, job.error, real.calls()], ['failed', 'You have reached your Claude usage limit, so it could not be read.', 2]);
+  assert.equal((await ask('draw console prices')).state, 'done'); assert.deepEqual([feeds.reads.length, real.calls()], [2, 1]);
+  const job = await ask('draw other prices of games'); assert.deepEqual([job.state, job.error, real.calls()], ['failed', 'You have reached your Claude usage limit, so it could not be read.', 2]);
 });
 test('when Claude finds nothing to repair, what came is what there is', async (t) => {
   const real = claude(t, [`<say>One.</say>${feed('from="web"')}${shows('prices')}`, '<say>No shop has a price yet. It is not out before spring</say>']); const { ask } = board(t, sources(() => none));
-  const job = await ask('the price of the next console'); assert.deepEqual([job.state, job.say, real.calls()], ['done', 'No shop has a price yet. It is not out before spring.', 2]);
+  const job = await ask('draw the price of the next console'); assert.deepEqual([job.state, job.say, real.calls()], ['done', 'No shop has a price yet. It is not out before spring.', 2]);
 });
 test('a broken script is written again, also when only the page could see it', async (t) => {
   const bad = '<visual title="Clock"><script>const a = ;</script></visual>'; const mended = '<visual replace="9" title="Clock"><script>show(1)</script></visual>';
-  const real = claude(t, [`<say>A clock.</say>${bad}`, `<say>Repaired the script.</say>${mended}`, `<say>Repaired it again.</say>${mended.replace('show(1)', 'show(2)')}`]); const { ai, ask, only, ended, store } = board(t); const { id } = await ask('a clock');
+  const real = claude(t, [`<say>A clock.</say>${bad}`, `<say>Repaired the script.</say>${mended}`, `<say>Repaired it again.</say>${mended.replace('show(1)', 'show(2)')}`]); const { ai, ask, only, ended, store } = board(t); const { id } = await ask('draw a clock');
   assert.match(real.asked(1), /its script stopped: SyntaxError/); assert.deepEqual([only().length, real.calls()], [1, 2]); const [item] = only();
   assert.equal(ai.report({ id: item.id, visualId: 'v_old', message: 'x' }), false); assert.equal(ai.report({ id: item.id, visualId: item.visualId, message: 'show is not a function' }), true);
   const again = await ended(id); assert.deepEqual([again.state, again.say, real.calls()], ['done', 'Repaired it again.', 3]); assert.match(real.asked(2), /show is not a function/);
@@ -145,20 +145,20 @@ test('Undo while Claude is drawing takes that drawing back, not what the person 
   const next = ai.start({ prompt: 'draw two notes' }); await until(() => only().length === 2); add('Newer'); assert.match((await undo()).say, /^Undid: Added Newer/); await ended(next.id); assert.deepEqual(texts(), ['Mine', 'From Claude', 'More']); assert.match((await undo()).say, /^Undid: Claude/); assert.deepEqual([texts(), real.calls()], [['Mine'], 2]);
 });
 test('one answer cannot start any number of look-ups', async (t) => {
-  claude(t, [`<say>One.</say>${Array.from({ length: 40 }, (_, i) => `<feed name="f${i}" from="web">question ${i}\n${PRICES}</feed>`).join('')}${shows('f1')}`]); const feeds = sources(() => good); const job = await board(t, feeds).ask('prices'); assert.equal(feeds.reads.length, 18); assert.match(job.say, /too much to look up at once/);
+  claude(t, [`<say>One.</say>${Array.from({ length: 40 }, (_, i) => `<feed name="f${i}" from="web">question ${i}\n${PRICES}</feed>`).join('')}${shows('f1')}`]); const feeds = sources(() => good); const job = await board(t, feeds).ask('draw prices'); assert.equal(feeds.reads.length, 18); assert.match(job.say, /too much to look up at once/);
 });
 test('a drawing with nothing to read from gets a source', async (t) => {
-  claude(t, [`<say>One.</say>${shows('mine')}`, `<say>Two.</say><feed name="mine" from="screen" app="Shop">my orders ${PRICES}</feed>`]); const { ask, only } = board(t, sources(() => good)); const job = await ask('show my orders');
+  claude(t, [`<say>One.</say>${shows('mine')}`, `<say>Two.</say><feed name="mine" from="screen" app="Shop">my orders ${PRICES}</feed>`]); const { ask, only } = board(t, sources(() => good)); const job = await ask('draw a list of my orders');
   assert.deepEqual([job.state, job.say, only()[0].feeds.map((f) => [f.name, f.app])], ['done', 'Two.', [['mine', 'Shop']]]);
 });
 test('once the person goes on about it, or takes it off, it is left alone', async (t) => {
   const first = `<say>One.</say>${feed('from="web"')}${shows('prices')}`; const real = claude(t, [first, ['@wait 5000', '<say>Late.</say>'], '<say>Made it green.</say>']);
-  const { ai, ended, store, only } = board(t, sources(() => none)); const { id } = ai.start({ prompt: 'the prices of consoles' }); await until(() => real.calls() === 2);
+  const { ai, ended, store, only } = board(t, sources(() => none)); const { id } = ai.start({ prompt: 'draw the prices of consoles' }); await until(() => real.calls() === 2);
   const next = ai.start({ prompt: 'make it a table' }); const job = await ended(id); assert.deepEqual([job.state, job.say], ['done', 'One.']); await ended(next.id); assert.equal(real.calls(), 3); assert.match(real.asked(2), /from the exchange before, if they mean that: 1 HTML visual "Prices"/);
-  const other = claude(t, [first, first]); const two = board(t, sources(() => none, { after: 400 })); const { id: gone } = two.ai.start({ prompt: 'the prices of consoles' }); await until(() => two.only().length); two.store.undo(); assert.equal((await two.ended(gone)).state, 'done'); assert.equal(other.calls(), 1); assert.ok(store && only);
+  const other = claude(t, [first, first]); const two = board(t, sources(() => none, { after: 400 })); const { id: gone } = two.ai.start({ prompt: 'draw the prices of consoles' }); await until(() => two.only().length); two.store.undo(); assert.equal((await two.ended(gone)).state, 'done'); assert.equal(other.calls(), 1); assert.ok(store && only);
 });
 test('a stop during a repair keeps the drawing', async (t) => {
-  const real = claude(t, [`<say>One.</say>${feed('from="web"')}${shows('prices')}`, ['@wait 5000']]); const { ai, ended, only } = board(t, sources(() => none)); const { id } = ai.start({ prompt: 'the prices of consoles' });
+  const real = claude(t, [`<say>One.</say>${feed('from="web"')}${shows('prices')}`, ['@wait 5000']]); const { ai, ended, only } = board(t, sources(() => none)); const { id } = ai.start({ prompt: 'draw the prices of consoles' });
   await until(() => real.calls() === 2); ai.cancel(id); const job = await ended(id); assert.deepEqual([job.state, job.say, only().length], ['cancelled', 'Stopped. What was drawn so far is on the board. Undo takes it off.', 1]);
 });
 
@@ -192,10 +192,10 @@ test('hears when a request leans on the one before, and shows what that was abou
 /* ---- Ready before it is asked ---- */
 test('one claude waits for each instruction, serves one request, and another takes its place', async (t) => {
   const real = claude(t, ['<say>One.</say><note id="a">1</note>', '<say>Two.</say><note id="a">2</note>', '<say>Three.</say><note id="a">3</note>']); let open = true; const { ai, ask } = board(t, null, { watched: () => open });
-  assert.equal((await ask('one')).say, 'One.'); assert.deepEqual(real.started(), ['cold'], 'nobody has the board open');
+  assert.equal((await ask('draw one')).say, 'One.'); assert.deepEqual(real.started(), ['cold'], 'nobody has the board open');
   ai.wake(); ai.wake(); await until(() => real.started().length === 3); assert.deepEqual([real.started().sort(), real.calls()], [['cold', 'early', 'early, to move'], 1], 'they wait and are asked nothing');
-  assert.equal((await ask('two')).say, 'Two.'); await until(() => real.started().length === 4); assert.match(real.asked(1), /^<request>\ntwo\n<\/request>/);
-  open = false; assert.equal((await ask('three')).say, 'Three.'); await new Promise((ok) => setTimeout(ok, 200)); assert.deepEqual(real.started().sort(), ['cold', 'early', 'early', 'early, to move'], 'the board was closed, so none is started again');
+  assert.equal((await ask('draw two')).say, 'Two.'); await until(() => real.started().length === 4); assert.match(real.asked(1), /^<request>\ndraw two\n<\/request>/);
+  open = false; assert.equal((await ask('draw three')).say, 'Three.'); await new Promise((ok) => setTimeout(ok, 200)); assert.deepEqual(real.started().sort(), ['cold', 'early', 'early', 'early, to move'], 'the board was closed, so none is started again');
 });
 test('when the one that waited fails before a word, a new one is asked', async (t) => {
   t.mock.method(console, 'error', () => {}); const real = claude(t, ['@fail 401 token expired', '<say>Here.</say><note id="a">1</note>']); const { ai, ask } = board(t); ai.wake(); await until(() => real.started().length === 2);

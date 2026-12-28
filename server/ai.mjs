@@ -16,15 +16,16 @@ import { appIn } from './screen.mjs';
 import { aboutBoard, ACT, boardAsSeen, buildAct, buildMessage, fitting, goneWished, handles, mentioned, pointsBack, spelled, SYSTEM, wishOf } from './prompt.mjs';
 import { createVisuals, MAX_HTML, scriptProblem, VISUAL_HEAD } from './visuals.mjs';
 
-const FAST = 'claude-haiku-5-5';
+const FAST = 'claude-haiku-5-5'; const BEST = 'claude-opus-5-6';
 // Fast answers without thinking first: measured at 1 s to the first words and 3 s in all, against 14 s with it.
 const NO_THINKING = { MAX_THINKING_TOKENS: '0', CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING: '1' };
-export const MODELS = [{ id: 'claude-haiku-5-5', label: 'Fast' }, { id: 'claude-sonnet-5-5', label: 'Balanced' }, { id: 'claude-opus-5-5', label: 'Best' }];
-const DEFAULT_MODEL = 'claude-sonnet-5-5';
+export const MODELS = [{ id: 'claude-haiku-5-5', label: 'Fast' }, { id: 'claude-sonnet-5-6', label: 'Balanced' }, { id: 'claude-opus-5-6', label: 'Best' }];
+const DEFAULT_MODEL = 'claude-sonnet-5-6';
 // Measured on one wish: 7.6 s to the first line and 12.7 s in all, against 3.6 s and 7.8 s when it thinks briefly. A mistake that costs is repaired afterwards.
-const THINKING = { [FAST]: NO_THINKING, [DEFAULT_MODEL]: { CLAUDE_CODE_EFFORT_LEVEL: 'low' } };
-// Moving, sizing and naming what is there: a short instruction and the quickest answer, whatever model draws.
-const QUICK = FAST;
+const BRIEFLY = { CLAUDE_CODE_EFFORT_LEVEL: 'low' }; const THINKING = { [FAST]: NO_THINKING, [DEFAULT_MODEL]: BRIEFLY };
+// Everything that is no drawing, whatever model draws. Measured on 72 things people say, some of them conversations: Opus thinking briefly got 66 right and
+// answers in 1.5 s, Sonnet 64 in 1.8 s and Haiku 63 in 2.2 s. MANIFEST_QUICK=model:effort is for measuring again.
+const [QUICK, HOW_LONG] = (process.env.MANIFEST_QUICK || `${BEST}:low`).split(':');
 const AT_ONCE = 3;
 const TIMEOUT_MS = 5 * 60_000;
 const KEEP_MS = 10 * 60_000;
@@ -32,18 +33,19 @@ const KEEP_JOBS = 30;
 const SEND_EVERY_MS = 200;
 const GAP = 40;
 const MAX_TAGS = 200;
+const FEW = 2;                        // things that may go without a word for removing in the sentence: "the other chart", "I am done with the music"
 const MOST_FEEDS = 18;                // each one from outside is a run of Claude, on the person's plan
 const MENDS = 2;                      // turns Claude gets to repair what it drew for one request
 const LOOK_EVERY_MS = 250;            // at what a drawing waits for
 const LOOK_MOST_MS = 5 * 60_000;
 const SOON_MS = 3 * 60_000;           // a page that finds a drawing broken says so when it first shows it
 const TALK = 40;                      // exchanges of the conversation Claude is told about, as far as they fit
-const THREAD = { quick: 5000, whole: 14000 }; // characters of them
+const THREAD = { quick: 9000, whole: 14000 }; // characters of them
 const AHEAD_MOST_MS = 30 * 60_000;    // how long a claude started ahead may wait
 
 /* ---------------- Reading the answer: tags, as they stream ---------------- */
 
-const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'resize', 'edit', 'remove', 'do', 'draw', 'swarm', 'remember', 'forget', 'act'];
+const TAGS = ['say', 'feed', 'drawing', 'visual', 'save', 'note', 'text', 'shape', 'arrow', 'frame', 'video', 'move', 'resize', 'edit', 'remove', 'do', 'draw', 'swarm', 'remember', 'forget', 'act', 'then'];
 const NO_BODY = new Set(['drawing', 'video', 'move', 'resize', 'remove', 'draw', 'swarm']);
 const OPEN = new RegExp(`<(${TAGS.join('|')})(?=[\\s/>])`, 'i');
 const CLOSE = new RegExp(`</(?:${TAGS.join('|')})?\\s*>`, 'i');
@@ -273,7 +275,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   const asked = [];               // what this answer wants from other apps
   const without = new Set();      // the names of those that could not be had, which has been said
   const allowed = mayRemove(prompt);
-  const wish = mend ? null : wishOf(prompt); const only = wish === 'change'; // nothing new then, whatever the answer holds
+  const wish = mend || quick ? null : wishOf(prompt); const only = wish === 'change'; // nothing new then, whatever the answer holds
   const unasked = []; const held = [];      // new things that were left out, and the feeds that came with them
   let replacing = false; let firstRev = null; // when its first piece came on the board
   const did = { Removed: new Map(), Moved: new Map(), Resized: new Map(), Changed: new Map(), Connected: new Map(), Drew: new Map() };
@@ -433,6 +435,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   /** Where a new native item goes: beside a plate, at exact board coordinates, or in the drawing's own coordinates. */
   function placed(attrs, size) {
     const w = Math.round(within(numberOr(attrs.w ?? attrs.width, size.w), 40, 4000)); const h = Math.round(within(numberOr(attrs.h ?? attrs.height, size.h), 24, 4000));
+    // Under two of them, or at a side that was named: the same words as for moving, once it is there.
+    if (attrs.beside !== undefined && /[\s,]\S/.test(String(attrs.beside).trim())) { const { beside, ...rest } = attrs; Object.assign(attrs, { to: attrs.to ?? beside }); attrs = { ...rest, beside: refs(beside)[0] }; }
     if (attrs.beside !== undefined) { const at = besideOf(attrs); if (at) return { box: { w, h, ...(spotFor({ w, h }, attrs) || space(w, h, at)) } }; }
     if (attrs.at === 'board') return { box: { w, h, x: numberOr(attrs.x, 0), y: numberOr(attrs.y, 0) } };
     const x = numberOr(attrs.x, 0); const y = numberOr(attrs.y, 0);
@@ -485,6 +489,8 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     const side = attrs.side ?? (rel || !word ? null : word); const way = sideIn(side); let to = whereTo(attrs.to ?? attrs.beside); let how = rel || (as === 'circle' ? 'around' : 'beside');
     // "Off to the side" is past everything there, and "in the corner of 3" is within it, unless it would cover most of 3.
     if (as === 'spread' && to === 'board' && way) as = /left|right/.test(way) ? 'column' : 'row'; // the board has no end to spread along
+    // Left of everything is outside of it, where the edge of the board is not.
+    if (rel === 'beside' && way && to === 'board') { const others = [...numbers.values()].filter((id) => board().items[id] && isDrawn(board().items[id].type) && !about.includes(id)); if (others.length) to = others; }
     if (how === 'away' && way && (!to || to === 'view' || to === 'board')) { how = 'touch'; to ||= 'board'; }
     const [it, on] = [about, [to].flat()].map((ids) => (ids.length === 1 ? board().items[ids[0]] : null)); if (how === 'touch' && (way === 'corner' || way?.includes('-')) && it?.w && on?.w && (on.type === 'frame' || it.w * it.h < (on.w * on.h) / 2)) how = 'in';
     return { rel: how, to, side, align: pick(attrs.align, ['start', 'middle', 'end'], { center: 'middle', centre: 'middle', top: 'start', left: 'start', bottom: 'end', right: 'end' }) || null, ...(Number.isFinite(gap) && { gap: within(gap, 0, 2000) }), ...(as && { as }) };
@@ -568,6 +574,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
    * What that grammar would hand to Claude ends here, so it never goes round in a circle, and only what is listed above is done at all.
    */
   function plain(text) {
+    if (/^(?:go )?back to (?:the|my) (?:last|earlier|previous|old) view$/i.test(String(text ?? '').trim())) { shown.push({ action: 'lookBack', args: {} }); return; }
     const said = words(String(text ?? '')).replace(/\s+/g, ' ').slice(0, 300)
       // Claude knows the colours by the board's names, and the grammar by what people call them.
       .replace(/\bink(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )ink$/i, 'black').replace(/\bpaper(?= (?:frame|box|circle|note|arrow)\b)|(?<=^(?:make|turn|colou?r|paint) .+ )paper$/i, 'white'); if (!said) return;
@@ -583,7 +590,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     }
   }
   function carryOut(step) {
-    const gone = step.ops.filter((op) => op.op === 'remove').flatMap((op) => op.ids); const kept = gone.filter((id) => board().items[id] && !mayGo(id)); if (kept.length) { kept.forEach((id) => refused.add(id)); return; }
+    const gone = step.ops.filter((op) => op.op === 'remove').flatMap((op) => op.ids); const kept = quick && gone.length <= FEW ? [] : gone.filter((id) => board().items[id] && !mayGo(id)); if (kept.length) { kept.forEach((id) => refused.add(id)); return; }
     const was = new Map(gone.map((id) => [id, board().items[id]])); const about = new Set(aboutOf(step)); const applied = commit(step.ops);
     for (const op of applied) {
       if (op.op === 'add') { if (op.item.type !== 'scene') touch(op.item.id, op.item.type === 'arrow' ? 'Connected' : 'Drew'); } else if (op.op === 'remove') { for (const id of op.ids) if (was.get(id)?.by !== 'board') did.Removed.set(id, was.get(id) || null); }
@@ -632,7 +639,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       items = [...numbers.values()].map((id) => board().items[id]).filter((i) => i && !keep.has(i.id) && !(i.type === 'arrow' && keep.has(i.from.id) && keep.has(i.to.id)));
     } else items = [...new Set(wanted.map(onBoard).filter(Boolean))];
     if (!items.length) return;
-    if (!allowed) { items.forEach((i) => refused.add(i.id)); return; }
+    if (!allowed && !(quick && items.length <= FEW)) { items.forEach((i) => refused.add(i.id)); return; }
     // All in one change, so the numbers close up once and not step by step.
     const applied = commit([{ op: 'remove', ids: items.map((i) => i.id) }]);
     for (const id of applied.find((o) => o.op === 'remove').ids) did.Removed.set(id, items.find((i) => i.id === id) || null);
@@ -715,6 +722,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       case 'move': move(attrs); return;
       case 'resize': resize(attrs); return;
       case 'do': plain(body || attrs.text); return;
+      case 'then': { const work = shown.findLast((one) => one.action === 'hands'); const rest = words(body || attrs.text || '').slice(0, 600); if (work && rest) work.args.then = rest; return; }
       case 'act': inside(attrs, words(body || attrs.text || attrs.task || '')); return;
       case 'edit': edit(attrs, body); return;
       case 'remove': remove(attrs); return;
@@ -925,7 +933,7 @@ const stillSo = (say, then, board) => (say.match(/\d+/g) || []).every((n) => !th
 /** What only the full instruction can make. In a short answer it means that the request was more than a change. */
 const DRAWS = new Set(['draw', 'visual', 'drawing', 'feed', 'video', 'save', 'swarm', 'text', 'shape']);
 
-export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {}, memory = null, sites = () => 'board', opens = () => ({}) }) {
+export function createAI({ store, sessions, dataDir, broadcast = () => {}, port, timeoutMs = TIMEOUT_MS, feeds = null, watched = () => true, needs = () => {}, memory = null, sites = () => 'board', opens = () => ({}), glances = () => new Map() }) {
   const visuals = createVisuals({ dataDir, port });
   const room = join(dataDir, 'claude-runs-here'); // an empty folder, so no project instructions are read
   mkdirSync(room, { recursive: true });
@@ -965,9 +973,12 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
       targets: ids(request.targets), selection: ids(request.selection), viewport: isBox ? { x: box.x, y: box.y, w: box.w, h: box.h, ...(box.scale > 0 && { scale: box.scale }), ...(['x', 'y', 'w', 'h'].every((key) => Number.isFinite(box.clear?.[key])) && { clear: { x: box.clear.x, y: box.clear.y, w: box.clear.w, h: box.clear.h } }) } : null,
       model: MODELS.some((m) => m.id === request.model) ? request.model : DEFAULT_MODEL,
       numbers: Object.fromEntries(Object.values(store.board.items).filter((i) => i.n).map((i) => [i.id, i.n])),
+      found: request.found && typeof request.found.text === 'string' ? { app: String(request.found.app || 'the app').slice(0, 60), text: request.found.text.slice(0, 6000) } : null,
       heard: Array.isArray(request.heard) ? request.heard.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim().slice(0, 400)).slice(0, 5) : null, made: new Map(), mends: 0, line: '', notes: [], deeds: [],
     };
-    const last = talk.at(-1); job.short = aboutBoard(job.prompt, { board: store.board, targets: job.targets, unclear: request.unclear === true, heard: job.heard || [], quickly: Boolean(last && (!last.job || (over(last.job) && !last.job.made.size))) });
+    job.short = aboutBoard(job.prompt, { board: store.board, targets: job.targets });
+    // What the page did by itself since, such as going to a chart: "make it easier to read" is about that.
+    for (const one of Array.isArray(request.since) ? request.since.slice(-4) : []) if (typeof one?.said === 'string') heard({ said: one.said, did: String(one.did || 'done'), ids: ids(one.ids) });
     jobs.set(job.id, job);
     if (!job.prompt) end(job, 'failed', { error: 'Say what to draw.' });
     else if (!findClaude()) { needs('claude'); end(job, 'failed', { error: info().reason }); }
@@ -993,11 +1004,11 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   /* ---- What was said before: "do the same for Discord" ---- */
   function remember(entry) { talk.push({ at: Date.now(), ...entry }); if (talk.length > TALK + 1) talk.shift(); talked(); } // the newest is the request itself
   /** Something said and done without Claude. One sentence can come in several changes. */
-  function heard({ said, did = '', ops = [] } = {}) {
+  function heard({ said, did = '', ops = [], ids: seen = null } = {}) {
     const asked = String(said || '').trim().slice(0, 400); if (!asked) return; const last = talk.at(-1);
     // What only made room for it is not what they were talking about.
     const meant = ops.filter((o) => o.op !== 'update' || Object.keys(o.patch).some((key) => key !== 'x' && key !== 'y')); const all = (meant.length ? meant : ops).flatMap((o) => o.id || o.item?.id || []);
-    const now = String(did).slice(0, 300).trim(); const said_ = new Set(now.match(/\d+/g)?.map(Number)); const by = all.filter((id) => said_.has(store.board.items[id]?.n)); const ids = meant.length || !by.length ? all : by;
+    const now = String(did).slice(0, 300).trim(); const said_ = new Set(now.match(/\d+/g)?.map(Number)); const by = all.filter((id) => said_.has(store.board.items[id]?.n)); const ids = seen ? seen.filter((id) => store.board.items[id]) : meant.length || !by.length ? all : by;
     if (last && !last.job && last.asked === asked && Date.now() - last.at < 5000) { last.items = [...new Set([...last.items, ...ids])]; if (now) last.told.push(now); } else remember({ asked, did: now, items: ids, told: now ? [now] : [] }); talk.at(-1).then = numbersOf(store.board); keep(talk.at(-1));
   }
   /** For another day: their words, and what came of it by name, since the numbers will be others then. */
@@ -1042,7 +1053,7 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
   }
   const laneOf = (job) => (job.short ? 'act' : 'draw'); const modelIn = (lane, own = model) => (lane === 'act' ? QUICK : own);
   function begin(lane, which, early) {
-    const child = spawn(findClaude(), ['-p', ...(early ? ['--input-format', 'stream-json'] : []), '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', lane === 'act' ? ACT : SYSTEM, '--model', which], { cwd: room, env: { ...cleanEnv(), ...THINKING[which] }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(findClaude(), ['-p', ...(early ? ['--input-format', 'stream-json'] : []), '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', lane === 'act' ? ACT : SYSTEM, '--model', which], { cwd: room, env: { ...cleanEnv(), ...(lane !== 'act' ? THINKING[which] : HOW_LONG === '0' ? NO_THINKING : { CLAUDE_CODE_EFFORT_LEVEL: HOW_LONG }) }, stdio: ['pipe', 'pipe', 'pipe'] });
     children.add(child); child.on('close', () => children.delete(child)); child.stdin.on('error', () => {}); // it may already be gone; its exit says why
     return child;
   }
@@ -1155,8 +1166,8 @@ export function createAI({ store, sessions, dataDir, broadcast = () => {}, port,
         tell(job);
       });
       const known = memory?.forRequest([job.prompt, ...(job.heard || [])].join(' '), { since: said[0]?.at ?? talk.find((e) => e.job === job)?.at, most: quick ? 3 : 6 });
-      const common = { memory: known, prompt: job.prompt, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said, macApps: opens().macApps || [], hands: opens().hands };
-      const message = quick ? buildAct(common) : buildMessage({ ...common, stats: sessions.stats(), apps: apps(), readVisual: visuals.read, ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
+      const common = { memory: known, prompt: job.prompt, found: job.found, readVisual: visuals.read, glances: glances(), values: feeds?.values?.() || {}, heard: job.heard, targets: of ? [...of.keys()] : job.targets, selection: of ? [] : job.selection, viewport: job.viewport, board: seen, sessions: sessions.list(), before: said, macApps: opens().macApps || [], hands: opens().hands };
+      const message = quick ? buildAct(common) : buildMessage({ ...common, stats: sessions.stats(), apps: apps(), ...(faults && { mend: { faults, last: job.mends >= MENDS } }) });
       const onText = (text) => { job.written += text.length; parser.push(text); if (!wider) tell(job); };
       if (!quick) model = job.model; const first = hire(job);
       let run = await listen(job, first, message, onText);

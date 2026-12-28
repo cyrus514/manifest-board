@@ -339,7 +339,7 @@ test('runs a whole job: streamed, broadcast, drawn, undone in one step', async (
   const told = sent.filter((s) => s.name !== 'talk'); assert.ok(told.every((s) => s.name === 'job') && told.at(-1).job.state === 'done');
   const seen = claude.seen();
   assert.equal(seen.nested, null); assert.match(seen.cwd, /claude-runs-here$/); assert.match(seen.input, /<request>\ndraw two notes\n<\/request>/);
-  assert.equal(seen.args[seen.args.indexOf('--tools') + 1], ''); assert.equal(seen.args[seen.args.indexOf('--model') + 1], 'claude-sonnet-5-5');
+  assert.equal(seen.args[seen.args.indexOf('--tools') + 1], ''); assert.equal(seen.args[seen.args.indexOf('--model') + 1], 'claude-sonnet-5-6');
   for (const flag of ['-p', '--strict-mcp-config', '--no-session-persistence', '--include-partial-messages']) assert.ok(seen.args.includes(flag), flag);
 });
 
@@ -370,7 +370,7 @@ test('failures: signed out, a crash, prose only, nothing at all', async (t) => {
 test('stops when asked, stops when it takes too long, and queues past three', async (t) => {
   fakeClaude(t, "say('<say>Slow one</say><note id=\"a\">first</note>'); await wait(60000);");
   const { ai, store, ended } = artist(t);
-  const jobs = [1, 2, 3, 4].map((i) => ai.start({ prompt: `job ${i}` }));
+  const jobs = [1, 2, 3, 4].map((i) => ai.start({ prompt: `draw job ${i}` }));
   assert.match(jobs[3].say, /Waiting for another drawing/);
   assert.equal(ai.cancel(jobs[3].id).ok, true);
   while (kinds(store).length < 3) await new Promise((ok) => setTimeout(ok, 20));
@@ -389,7 +389,7 @@ test('says when Claude is not installed', (t) => {
   assert.equal(findClaude({ PATH: '/nowhere', HOME: temp(t) })?.startsWith('/opt/homebrew') || findClaude({ PATH: '/nowhere', HOME: temp(t) })?.startsWith('/usr/local') || false, Boolean(findClaude({ PATH: '/nowhere', HOME: temp(t) })));
   const { ai } = artist(t);
   assert.deepEqual(ai.info().models.map((m) => m.label), ['Fast', 'Balanced', 'Best']);
-  assert.equal(ai.info().defaultModel, 'claude-sonnet-5-5');
+  assert.equal(ai.info().defaultModel, 'claude-sonnet-5-6');
 });
 
 /* ---- Mini-apps ---- */

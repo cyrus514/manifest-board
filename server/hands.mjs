@@ -107,7 +107,7 @@ const none = (why) => ({ do: 'none', why });
 export function lineStep(line, thingAt, picture = null) {
   let words = line.trim().replace(/^(?:[-*•>]|\d+[.)])\s+/, '').replace(/^`+|`+$/g, '').trim(); if (!words || /^(?:`|#|\/\/)/.test(words)) return null;
   const final = /^final\s+/i.test(words) && { final: true }; if (final) words = words.replace(/^final\s+/i, ''); const [, verb, rest = ''] = words.match(/^([a-z]+)\b[:\s]*(.*)$/is) || []; const what = verb?.toLowerCase();
-  if (['say', 'done', 'ask', 'error'].includes(what)) { const text = tidy(textIn(rest), 300); return text ? { [what]: text } : null; }
+  if (['say', 'done', 'ask', 'error'].includes(what)) { const text = tidy(textIn(rest), what === 'done' ? 2000 : 300); return text ? { [what]: text } : null; }
   if (what === 'wait' || what === 'picture') return { do: what };
   if (what === 'key') {
     const parts = rest.replace(/["']/g, '').toLowerCase().split(/\s*\+\s*/).map((p) => p.trim()); const last = parts.pop(); const key = SAME[last] || last; const held = [...new Set(parts.map((w) => HOLDS[w]).filter(Boolean))];
@@ -159,8 +159,8 @@ const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 40
 /** `mind.open(spec)` is a Claude that stays (mind.mjs). `mode()` is 'ask' or 'free'. `cardOf` finds the card of an app on the board, `about(job)` gives what was
     said before and what else is on the board, `picture(card)` the picture its card shows as { data, w, h } or null. `onHand` hears where on the card the hand is. */
 export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, onChange = () => {}, onHand = () => {}, onEnd = () => {}, clock = Date.now, waits = { ask: ASK_MS, look: 500, settle: SETTLE }, quick = QUICK, strong = STRONG, log = null }) {
-  let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
-  const view = ({ id, app, task, item, said, state, say: words, question, needs, startedAt, endedAt }) => ({ id, app, task, item, said, state, say: words, ...(question && { question }), ...(needs && { needs }), startedAt, ...(endedAt && { endedAt }) });
+  const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
+  const view = ({ id, app, task, item, said, then, state, say: words, question, needs, startedAt, endedAt }) => ({ id, app, task, item, said, ...(then && { then }), state, say: words, ...(question && { question }), ...(needs && { needs }), startedAt, ...(endedAt && { endedAt }) });
   const list = () => jobs.map(view); const tell = (job, patch) => { Object.assign(job, patch); onChange(list()); };
   const running = (job) => ['waiting', 'working', 'asking'].includes(job.state);
   const end = (job, state, words, more = {}) => { if (!running(job)) return; tell(job, { state, say: words, question: null, endedAt: clock(), ...more }); try { onEnd(view(job)); } catch (error) { console.error(error); } };
@@ -205,7 +205,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     let seen;
     try {
       seen = await body.see(); let shown = linesSeen(seen); let input = null; let odd = 0; let unsure = 0;
-      const start = (more = '') => `<task>\n${job.task}${job.added.length ? `\nThen they added: ${job.added.map((m) => JSON.stringify(m)).join(', then ')}` : ''}${job.said && job.said !== job.task ? `\nIn the person's own words: ${job.said}` : ''}\n</task>\n${job.about ? `\n<about>\nWhat was said before and what else is on their board, only to understand the task:\n${job.about}\n</about>\n` : ''}\nNow: ${new Date(clock()).toString()}\n${more}\n${partOf(seen)}`;
+      const start = (more = '') => `<task>\n${job.task}${job.added.length ? `\nThen they added: ${job.added.map((m) => JSON.stringify(m)).join(', then ')}` : ''}${job.said && job.said !== job.task ? `\nIn the person's own words: ${job.said}` : ''}${job.then ? `\nWhat you say with done is used right after for this, by somebody who does not see the window: ${job.then}\nSo put all of it that is needed into done, on one line of up to 1500 characters. Do not do that part yourself.` : ''}\n</task>\n${job.about ? `\n<about>\nWhat was said before and what else is on their board, only to understand the task:\n${job.about}\n</about>\n` : ''}\nNow: ${new Date(clock()).toString()}\n${more}\n${partOf(seen)}`;
       const lookAtIt = async () => { const p = job.item || screen.shows ? await picture(job.item).catch(() => null) : null; sized = p && { w: p.w, h: p.h }; return p; };
       for (let round = 0; round < ROUNDS; round += 1) {
         check(job); if (clock() > until()) throw say(`${job.app} took too long, so the board stopped. ${what(steps)}`);
@@ -225,19 +225,21 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
         input = `${more.length ? `They just said, while you worked: ${more.map((m) => JSON.stringify(m)).join(', then ')}. That is part of the task now, and counts more than what they said before.\n\n` : ''}${wentOf(mine) || (more.length ? 'Nothing was done since.' : 'You wrote no step.')}\n\n${out?.done ? 'You wrote "done" before you saw the result. ' : ''}${news === '' ? `The window shows nothing new.${idle ? ' Perhaps it needs another way.' : ''}` : news === null ? `The window now:\n${partOf(seen)}` : `What changed in the window:\n${inside(news)}`}`;
       }
       throw say(`That was too much for one go in ${job.app}. ${what(steps)} Say "go on" to continue`);
-    } finally { brain?.close(); job.body = null; onHand({ id: job.id, item: job.item, at: null }); mind.ready(spec(quick)); }
+    } finally { if (seen) { glances.delete(job.item || job.app); glances.set(job.item || job.app, { at: clock(), text: linesSeen(seen).join('\n').slice(0, 6000) }); if (glances.size > 8) glances.delete(glances.keys().next().value); } brain?.close(); job.body = null; onHand({ id: job.id, item: job.item, at: null }); mind.ready(spec(quick)); }
   }
   /** What was done when it ends early. Nobody may believe that nothing happened. */
   const what = (steps) => { const all = steps.filter((s) => !s.problem && (['press', 'type', 'drag'].includes(s.do))); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key'].includes(s.do)) ? 'Before that it typed or clicked in it' : 'Nothing was changed'; };
 
   return {
+    /** What the windows showed when the board last worked in them, by card. */
+    glances: () => glances,
     list, busy: () => jobs.some(running),
     /** Has a Claude waiting, once an app is on the board. */
     ready: () => mind.ready(spec(quick)),
     /** `said` is what the person said, word for word: it decides what may be done without asking. */
-    start({ app, task, item = null, said = '' }) {
+    start({ app, task, item = null, said = '', then = '' }) {
       const card = cardOf(item, app); const wish = tidy(task, 1000); const name = tidy(card?.title || app, 60); if (!wish || !name) throw say('Say what to do, and in which app');
-      const job = { id: randomUUID(), app: name, mac: card?.mac || null, site: card?.site || null, item: card?.id || null, task: wish, said: tidy(said, 1000), state: 'waiting', say: `Working in ${name}`, question: null, needs: null, asked: 0, idle: null, body: null, more: [], added: [], about: '', startedAt: clock(), stopping: false, answer: null }; try { job.about = tidyLines(about(job)); } catch (error) { console.error(error); }
+      const job = { id: randomUUID(), app: name, mac: card?.mac || null, site: card?.site || null, item: card?.id || null, task: wish, said: tidy(said, 1000), then: tidy(then, 600), state: 'waiting', say: `Working in ${name}`, question: null, needs: null, asked: 0, idle: null, body: null, more: [], added: [], about: '', startedAt: clock(), stopping: false, answer: null }; try { job.about = tidyLines(about(job)); } catch (error) { console.error(error); }
       const { there, on, allowed, asking } = screen.state(); jobs = [...jobs.filter(running), ...jobs.filter((j) => !running(j)).slice(-KEPT)]; jobs.push(job);
       if (!there) { end(job, 'failed', 'Doing things in your apps works in the Manifest app on a Mac'); return view(job); }
       if (!on || asking || allowed === false) { end(job, 'failed', `Your Mac has to allow that once. Press Turn on, and it goes on by itself`, { needs: 'screen' }); return view(job); }

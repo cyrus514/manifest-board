@@ -3,6 +3,7 @@ import { icon } from '../shared/icons.js';
 import { boundsOf, numbered, sayMoved } from '../shared/ops.js';
 import { listed, nameOf } from './words.js';
 import { boxesOf, parseAll, remember, touched } from './parse.js';
+import { plainly } from './sure.js';
 import { put } from './open.js';
 import { yesOrNo } from './hands.js';
 import { suggest } from './suggest.js';
@@ -104,8 +105,11 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   /* ---- Working in another app ---- */
   const followed = new Set(); // what is being done there and has not been said to be over
   /** Says how it ended, once. Also in a page that was loaded while it ran. */
+  let alone = []; // what this page did by itself and the board has not heard of: { said, did, ids }
+  const goesOn = new Set(); // work of this page that is one part of what was asked
   function follow() {
     for (const w of client.working) {
+      if (w.endedAt && goesOn.delete(w.id) && w.state === 'done') { followed.delete(w.id); ask({ kind: 'ai', prompt: w.then, targets: [], found: { app: w.app, text: w.say } }); continue; }
       // A page that was not there when it began follows it too, and so does one whose words are only that Claude began it.
       if (atWork(w)) { followed.add(w.id); if (!shown.job && !shown.work && !shown.text) shown.work = w.id; continue; }
       if (!followed.delete(w.id) && shown.work !== w.id) continue;
@@ -121,7 +125,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   /** The Mac has to allow it once. The panel says how, and the work goes on by itself once they did. */
   function allow(w, quiet = false) {
     const able = () => client.sources.screen?.on && client.sources.screen.allowed; openPanel('apps'); if (!quiet) client.screen('on').catch((error) => show(error.message, { tone: 'problem' })); goOn?.();
-    const off = client.on('sources', () => { if (!able()) return; goOn(); VIEW.hands({ app: w.app, task: w.task, id: w.item, said: w.said }).then((done) => show(done.say, done)); }); const late = setTimeout(() => goOn?.(), 600000);
+    const off = client.on('sources', () => { if (!able()) return; goOn(); VIEW.hands({ app: w.app, task: w.task, id: w.item, said: w.said, then: w.then }).then((done) => show(done.say, done)); }); const late = setTimeout(() => goOn?.(), 600000);
     goOn = () => { off(); clearTimeout(late); goOn = null; };
   }
   /** What another part of the page wants said. The change it names, or one made a moment ago, can be taken back from here. */
@@ -155,13 +159,14 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     for (let i = 0; i < 40 && back.some((rev) => !seen.has(rev)); i += 1) await new Promise((ok) => setTimeout(ok, 25)); // the numbers are right again once the news of it is there
     off(); recent = about.filter((id) => client.board.items[id]); return run(text, options);
   }
+  let stoodAt = null; // what was in view before that changed the last time
   const LOOKS = ['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'pan', 'zoomTo', 'scene']; // after these, "back" is the view from before
   const VIEW = {
     /** `more`: they asked for everything back. How much that is only they know, so it goes one at a time. */
     async undo({ times, more }) { const done = await step('undo', times); return more && done.buttons.length ? { ...done, say: `${ended(done.say)} Undo takes back the one before it` } : done; }, redo: ({ times }) => step('redo', times),
     zoomIn({ times }) { for (let i = 0; i < times; i += 1) board.zoomIn(); }, zoomOut({ times }) { for (let i = 0; i < times; i += 1) board.zoomOut(); },
     zoomScale: ({ scale }) => board.zoomTo(scale), fit: () => board.fit(), pan({ x, y }) { const v = board.viewport(); board.showBox({ x: v.x + v.w * x, y: v.y + v.h * y, w: v.w, h: v.h }); }, zoomTo: ({ ids }) => board.fit(ids), lookAt: ({ box }) => board.showBox(box),
-    scene({ id, box }) { scene = id; board.showBox(box); },
+    scene({ id, box }) { scene = id; board.showBox(box); }, lookBack() { if (!stoodAt) return { say: 'The view has not changed yet' }; const was = stoodAt; stoodAt = board.viewport(); board.showBox(was); return null; },
     state({ state, ids }) { if (ids.length) board.fit(ids); else openPanel('sessions', { filter: state }); },
     openSession({ sessionId }) { openSession(sessionId); },
     async swarm({ id }) { await onSwarm(client.board.items[id]); return { say: line.textContent, buttons: shown.buttons }; },
@@ -186,9 +191,9 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     model({ model }) { const found = choices().find((m) => m.label.toLowerCase() === model); if (!found?.id) return { say: 'The model cannot be changed until the board has loaded', tone: 'problem' }; choose(found.id); return null; },
     select: ({ ids }) => board.select(ids), edit: ({ id }) => { board.editText(id); return { focus: false }; },
     /** Does something in an app or a website that is on the board, or in any other app of this Mac. */
-    async hands({ app, task, id = null, said = '' }) {
+    async hands({ app, task, id = null, said = '', then = '' }) {
       if (id && !client.board.items[id]) id = null;
-      try { const w = await client.hands({ do: 'start', app, task, item: id, said }); if (!client.working.some((one) => one.id === w.id)) client.working.push(w); return { say: w.say, work: w.id }; } catch (error) { return { say: sentence(error.message), tone: 'problem' }; }
+      try { const w = await client.hands({ do: 'start', app, task, item: id, said, then }); if (then) goesOn.add(w.id); if (!client.working.some((one) => one.id === w.id)) client.working.push(w); return { say: w.say, work: w.id }; } catch (error) { return { say: sentence(error.message), tone: 'problem' }; }
     },
     async stop() {
       const jobs = client.jobs.filter(running); const works = client.working.filter(atWork);
@@ -275,8 +280,11 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const apps = ops.filter((o) => (o.op === 'add' && o.item.type === 'app') || (o.op === 'update' && o.patch.app)).map((o) => client.board.items[o.id || o.item.id]).filter(Boolean); const windows = apps.filter((i) => i.app.mac).map((i) => i.id); if (!board.apps.runs || (!windows.length && apps.length !== 1)) return false;
     if (windows.length) reach(windows); for (const id of windows.length ? windows : [apps[0].id]) board.apps.use(id); return true;
   }
-  /** Runs what was said. Resolves to { ok, say } once it is done, or once Claude has started. `keep` leaves what is being typed alone. `heard`: it was spoken, and this is what else it could have been. */
-  async function run(text, { fromBar = false, keep = false, heard = null } = {}) {
+  /**
+   * Runs what was said. Resolves to { ok, say } once it is done, or once Claude has started. `keep` leaves what is being typed alone. `heard`: it was spoken, and
+   * this is what else it could have been. `sure`: the board's own words, from a button, or what Claude could not be asked about: the quick grammar does it.
+   */
+  async function run(text, { fromBar = false, keep = false, heard = null, sure = false } = {}) {
     const words = String(text || '').trim();
     suggesting(false);
     if (!keep) {
@@ -287,6 +295,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const answered = client.working.some((w) => w.state === 'asking') ? yesOrNo(words) : null; if (answered !== null && await reply(answered)) { if (fromBar) refocus(); return { ok: true, say: line.textContent }; }
     const steps = parseAll(words, context());
     if (steps[0].kind === 'ai') { if (fromBar) refocus(); return ask(steps[0], null, undefined, heard); }
+    if (words && !sure && !away() && client.online && !plainly(words, steps, context())) { if (fromBar) refocus(); return ask({ kind: 'ai', prompt: words, targets: [], plain: true }, null, undefined, heard); }
     const said = []; const changes = []; const of = []; let tone = 'info'; let buttons = []; let focus = true; let work = null;
     for (const part of steps) {
       let done = null;
@@ -301,8 +310,9 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
           if (part.scene) scene = part.scene;
           if (part.fit) board.fit(); else if (part.reveal?.length) board.reveal(part.reveal);
           if (bring(part.ops)) focus = false;
-        } else { done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
+        } else { if (LOOKS.includes(part.action)) stoodAt = view; done = await VIEW[part.action](part.args); buttons = done?.buttons || (buttons[0]?.[0] === 'Undo' ? buttons : []); }
         const about = touched(part); if (about.length) recent = about;
+        if (part.kind === 'view' && !['hands', 'instead', 'undo', 'redo'].includes(part.action)) alone = [...alone, { said: words, did: done?.say || part.say || 'Done', ids: about.slice(0, 20) }].slice(-4);
         if (!['say', 'instead'].includes(part.action)) last = { ...remember(part, words, was, client.board), changes: changes.slice(count), ...(LOOKS.includes(part.action) && { view }) };
         if (done?.work) work = done.work; if (done?.tone) tone = done.tone; if (done?.of) of.push(...done.of);
         if (done?.focus === false) focus = false;
@@ -314,7 +324,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     if (fromBar && focus) refocus();
     return { ok: tone !== 'problem', say, changes: buttons.flatMap((b) => b[3] || []) };
   }
-  const press = (text) => run(text, { keep: true });
+  const press = (text) => run(text, { keep: true, sure: true });
 
   /* ---- Asking Claude ---- */
   const asked = new Map(); // job id to { request, camera } for what this page asked for
@@ -332,12 +342,12 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const { x, y, w, h, scale, clear } = board.viewport();
     // Trying again later: what was 4 then may be 3 now.
     if (again) for (const [id, n] of again.plates) { const now = client.board.items[id]?.n; if (now && now !== n) again = { ...again, prompt: again.prompt.replace(new RegExp(`(?<![\\w.])${n}(?![\\w%])`), `\u0000${now}`) }; }
-    const { plates, ...request } = again ? { ...again, prompt: again.prompt.replaceAll('\u0000', ''), ...(again.heard && { heard: [] }) } : { plates: part.targets.map((id) => [id, client.board.items[id].n]).filter(([, n]) => n), prompt: part.prompt, targets: part.targets, selection: board.selection, viewport: { x, y, w, h, scale, clear }, ...(board.apps.holds && { holds: true }), ...(part.otherwise && { unclear: true }), ...(heard && { heard }), ...(chosen()?.id && { model: chosen().id }) };
-    show('Asking Claude');
+    const { plates, ...request } = again ? { ...again, prompt: again.prompt.replaceAll('\u0000', ''), ...(again.heard && { heard: [] }) } : { plates: part.targets.map((id) => [id, client.board.items[id].n]).filter(([, n]) => n), prompt: part.prompt, targets: part.targets, selection: board.selection, viewport: { x, y, w, h, scale, clear }, ...(board.apps.holds && { holds: true }), ...(part.found && { found: part.found }), ...(alone.length && { since: alone }), ...(heard && { heard }), ...(chosen()?.id && { model: chosen().id }) };
+    show('Asking Claude'); alone = [];
     try {
       const job = await client.draw(request);
       if (!client.jobs.some((j) => j.id === job.id)) client.jobs.push(job);
-      asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera(), first, otherwise: part?.otherwise }); last = { kind: 'ai', job: job.id, text: request.prompt, ids: [], changes: [] };
+      asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera(), first, otherwise: part?.otherwise, plain: part?.plain }); last = { kind: 'ai', job: job.id, text: request.prompt, ids: [], changes: [] };
       const latest = client.jobs.find((j) => j.id === job.id); watching.add(job.id);
       if (running(latest)) show('', { job: job.id }); else finish(latest);
       return { ok: true, say: line.textContent, job: job.id };
@@ -355,6 +365,8 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     const own = job.items?.length || job.changed; const { changes: before = [], said = '' } = mine?.first || {}; const own_ = own && job.rev ? [{ rev: job.rev }] : []; const buttons = own || before.length ? [UNDO(...before, ...own_)] : [];
     if (last?.job === job.id) last = { ...last, ids: made, changes: own_ };
     const helps = mine?.otherwise && /usage limit|used up|sign(?:ed)? in/i.test(job.error || '') ? `${ended(mine.otherwise)} ` : '';
+    // Claude did not answer, and the quick grammar knows something to do with it.
+    if (job.state === 'failed' && mine?.plain && !own) { run(mine.request.prompt, { keep: true, sure: true }); return; }
     if (job.state === 'failed') { show(`${helps}${job.error || 'Claude could not draw that'}`, { tone: 'problem', buttons: [...buttons, ...(mine ? [['Try again', 'refresh-cw', () => ask(null, mine.request, mine.first)]] : [])] }); return; }
     if (job.state === 'cancelled') { show(job.say || 'Stopped', { buttons }); return; }
     // What it only showed or opened is what "delete it" means next, as after any other command.
@@ -367,6 +379,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     if (mine && made.length) { if (still(mine.camera) || inView(made)) board.reveal(made); else buttons.push(['Show it', 'eye', () => board.fit(made)]); }
     // An answer with nothing drawn is said as it is: "Done" would be wrong.
     // What Claude did to the view and not to the board: "zoom to 3", "open Gmail". Only the page that asked does it.
+    if (mine && job.acts?.some((a) => LOOKS.includes(a.action))) stoodAt = board.viewport();
     if (mine) for (const { action, args } of job.acts || []) Promise.resolve(VIEW[action]?.({ ...args, unasked: true })).then((done) => { if (done?.tone === 'problem' || done?.work) show(done.say, { ...done, buttons: done.buttons || buttons }); }).catch((error) => console.error(error));
     show([said, ...(made.length || !about ? [said ? '' : 'Done.', where, about] : [job.say])].filter(Boolean).join(' ') || 'Done.', { buttons });
   }
