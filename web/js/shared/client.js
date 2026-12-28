@@ -35,7 +35,7 @@ export function createClient() {
     choose: async (patch) => { client.settings = await api('POST', '/api/settings', patch); emit('settings'); },
     lookAtSettings: async () => { client.settings = await api('GET', '/api/settings'); emit('settings'); },
     /** Doing something in an app of theirs: { do: 'start', app, task, item, said }, { do: 'yes' | 'no' | 'stop', id }. How it goes comes in `working`. */
-    hands: (what) => api('POST', '/api/hands', what), shot: (what) => api('POST', '/api/hands/shot', what),
+    hands: (what) => api('POST', '/api/hands', what), shot: (what) => api('POST', '/api/hands/shot', what), place: (what) => api('POST', '/api/hands/place', what),
     /** What the board remembers: { do: 'add' | 'forget', text }, { do: 'remove', id }, { do: 'clear' | 'fresh' | 'on' | 'off' }. Gives back what to say. */
     /** Starts an app of this Mac in its own window. */
     openMacApp: (name, said) => api('POST', '/api/apps/open', { name, said }),
@@ -183,7 +183,7 @@ export function createClient() {
     events.addEventListener('sources', (event) => { client.sources = JSON.parse(event.data); emit('sources'); });
     for (const name of ['ai', 'settings', 'setup', 'update', 'ear', 'memory']) events.addEventListener(name, (event) => { client[name] = JSON.parse(event.data); emit(name); });
     events.addEventListener('hands', (event) => { client.working = JSON.parse(event.data); emit('hands'); });
-    for (const name of ['hand', 'shot']) events.addEventListener(name, (event) => emit(name, JSON.parse(event.data)));
+    for (const name of ['hand', 'shot', 'place']) events.addEventListener(name, (event) => emit(name, JSON.parse(event.data)));
     events.addEventListener('talk', () => emit('talk'));
     events.addEventListener('job', (event) => {
       const job = JSON.parse(event.data);

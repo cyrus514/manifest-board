@@ -202,8 +202,11 @@ const list = async (reader) => { const { apps, others } = JSON.parse(await start
 /** Takes away the reader's own old permission, never anybody else's. A switch that belongs to an older build looks on and does nothing. */
 const clearOld = () => started('/usr/bin/tccutil', ['reset', 'Accessibility', 'local.manifest.reader'], 8000);
 
+/** As a press in the Dock does it, only behind the other windows: it starts, or it is asked for a window if it runs without one. */
+const pressed = (id) => started('/usr/bin/open', ['-g', '-b', id], 20_000);
+
 const TYPED_MOST = 80; export const typedAs = (text) => tidy(text).slice(0, TYPED_MOST);
-export function createScreen({ dataDir, reader = findReader(), ask = launch, begin = launchWatch, pace = { look: 250, lease: 3000 }, apps = list, forget = ask === launch ? clearOld : async () => {}, onChange = () => {}, again = 5000, prefer = () => null, link = null }) {
+export function createScreen({ dataDir, reader = findReader(), ask = launch, begin = launchWatch, pace = { look: 250, lease: 3000 }, apps = list, forget = ask === launch ? clearOld : async () => {}, press = pressed, onChange = () => {}, again = 5000, prefer = () => null, link = null }) {
   // "My browser" is the one websites are opened in, when that is another one than the Mac has set.
   const given = apps; apps = async (at) => { const all = await given(at); const name = prefer(); const one = name && all.find((a) => a.name === name); if (one) for (const a of all) a.usual = a === one; return all; };
   const file = join(dataDir, 'screen.json'); const room = join(dataDir, 'reads'); mkdirSync(room, { recursive: true, mode: 0o700 });
@@ -278,14 +281,14 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
   const failed = (got, at) => { if (got.problem === 'not allowed') change({ allowed: false }); return Object.assign(say(whyNot(got.problem, got.app || at.app)), { problem: got.problem }); };
   /** The window of an app, for one task. Everything in it that can be used has a number, which stays the same for as long as the task goes on. */
   function bodyOf(at) {
-    const ids = new Map(); const known = []; const about = { app: at.id, site: at.site || null, card: Boolean(at.card) }; let spot = '';
+    const ids = new Map(); const known = []; const about = { app: at.id, site: at.site || null, card: Boolean(at.card), ...(at.window && { window: at.window }) }; let spot = ''; let begin = true;
     const numbers = () => ({ hands: true, now: [], numbers: [], push(t) { const key = `${t.role}\n${t.name}\n${t.nth}`; let no = ids.get(key); if (!no) { no = known.push(t); ids.set(key, no); } else known[no - 1] = t; this.numbers.push(no); return no; } });
     return {
       thing: (no) => known[no - 1] || null,
       /** What the window shows, once it has stopped changing or after `settle` ms. */
       async see(settle = 0) {
-        may(); let got = await stay().ask({ do: 'see', ...about, ...(settle && { settle }) }); for (let i = 0; i < 2 && !got.ok && ['ended', 'slow'].includes(got.problem); i += 1) got = await stay().ask({ do: 'see', ...about, settle: 400 });
-        if (!got.ok) throw failed(got, at); const look = lookOf(at, got, true, numbers()); last = { app: look.app, at: Date.now() }; change({ allowed: true }); spot = look.spot; if (!look.windows.length) { if (!got.windows?.length) throw failed({ problem: 'no window' }, at); look.windows = [{ title: tidy(got.windows[0].title), page: null, text: '(no words the board can read)', cut: false }]; } return look;
+        may(); const asks = { do: 'see', ...about, ...(begin && { begin }) }; let got = await stay().ask({ ...asks, ...(settle && { settle }) }); for (let i = 0; i < 2 && !got.ok && ['ended', 'slow'].includes(got.problem); i += 1) got = await stay().ask({ ...asks, settle: 400 });
+        if (!got.ok) throw failed(got, at); begin = false; const look = lookOf(at, got, true, numbers()); last = { app: look.app, at: Date.now() }; change({ allowed: true }); spot = look.spot; if (!look.windows.length) { if (!got.windows?.length) throw failed({ problem: 'no window' }, at); look.windows = [{ title: tidy(got.windows[0].title), page: null, text: '(no words the board can read)', cut: false }]; } return look;
       },
       /** One step. `onAt` hears where in the window it is about to happen, as parts of it. */
       async act(step, onAt = () => {}) { may(); const got = await stay().ask({ do: 'act', ...about, ...(isAddress(spot) && { still: spot }), step }, { at: onAt }); if (!got.ok && ['not allowed', 'not open', 'locked'].includes(got.problem)) throw failed(got, at); return got; },
@@ -309,6 +312,8 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     turnOff() { clearTimeout(later); change({ on: false }); endWatches('not allowed'); return state(); },
     stop() { clearTimeout(later); endWatches(); stays?.stop(); },
     body: async (at) => { may(); return bodyOf(at); },
+    /** Starts an app, or asks one that runs without a window for one. */
+    async open(at) { may(); openAt = 0; try { await press(at.id); } catch (error) { console.error('Could not open an app:', error.message); throw say(`${at.app} did not open`); } },
     /** An app came onto the board. One made like a browser needs a few seconds until it can say what it shows, so it is asked to now. */
     async warm(name) { if (!state().ready) return; const all = await openApps(true); const one = appNamed(name, all, true); if (one) await stay().ask({ do: 'warm', app: one.id }); },
     watch,

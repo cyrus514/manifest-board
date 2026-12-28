@@ -52,6 +52,11 @@ export function createApps(ctx) {
   });
   // Whoever works in an app wants to see it. A page without the picture says so at once.
   client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; client.shot({ key, ...(await live.shot(id).catch(() => null)) }).catch(() => {}); });
+  // The board works in exactly the window that lies on the card, never in another one of the same app. Is there none, it is fetched: they want something done in it.
+  client.on('place', ({ key, id, bring }) => {
+    const view = views.get(id); if (!mac || !view || !isWindow(id)) return; if (bring) fetch(view);
+    client.place({ key, state: !held.has(id) ? 'away' : view.state || 'opening', number: view.number || null, why: view.why }).catch(() => {});
+  });
   client.on('hands', () => { if (using && isWindow(using) && client.working.some((w) => w.item === using && !w.endedAt)) use(using, false); for (const w of client.working) { const view = views.get(w.item); if (!view || !saved(w.item)) continue; face(view); if (w.endedAt) setTimeout(() => { if (views.get(w.item) === view && saved(w.item)) face(view); }, SAID_MS + 100); } });
   const isWindow = (id) => Boolean(saved(id)?.app.mac); const live = createLive({ busy: () => Date.now() - movedAt < STILL_MS });
   for (const [name, on] of [['pointerdown', true], ['pointermove', null], ['pointerup', false], ['pointercancel', false]]) if (mac) addEventListener(name, (event) => { const now = on ?? event.buttons > 0; if (now === Boolean(down)) return; down = now ? Date.now() : 0; if (!now) lay(); }, { capture: true, passive: true });
@@ -96,6 +101,8 @@ export function createApps(ctx) {
   }
   /** Asks for the window of a card. The rest goes by where the card lies. */
   function hold(id) { if (held.has(id)) return; const view = views.get(id); if (!view) return; held.add(id); view.state = 'opening'; view.why = ''; face(view); lay(); }
+  /** The window of a card that was closed or did not come is asked for once more. */
+  function fetch(view) { if (!held.has(view.id)) hold(view.id); else if (['gone', 'failed'].includes(view.state)) { view.state = 'opening'; view.why = ''; face(view); send({ do: 'reload', id: view.id }); } }
   function paint(view, it) {
     if (it.app.mac) {
       const what = `${it.app.mac} ${it.app.url || ''}`; if (view.what !== what) { if (view.what) { held.delete(view.id); view.state = ''; if (using === view.id) using = null; } view.what = what; bare(view); } // "no, the app": another window belongs here now
@@ -128,7 +135,7 @@ export function createApps(ctx) {
   document.addEventListener('pointerdown', (event) => { if (using && !views.get(using)?.el.contains(event.target)) use(using, false); }, true);
 
   /** Nothing is known about its window any more. */
-  function bare(view) { live.stop(view.id); view.real = null; view.size = null; view.frames = 0; view.px = 0; }
+  function bare(view) { live.stop(view.id); view.number = null; view.real = null; view.size = null; view.frames = 0; view.px = 0; }
   /** The size a card has on the board: exactly that of its window, also when the app did not get as small as the card. While its size is being changed it is the person's. */
   function fitOf(view, it) { const { real } = view; if (!real || !it.app.mac) return null; const size = insideOf(it); return size.w === real.for.w && size.h === real.for.h ? cardOf(it, real) : null; }
   /** The window is this large now. */
@@ -194,7 +201,7 @@ export function createApps(ctx) {
     if (news.type === 'left') { if (using === view.id) { using = null; view.leftAt = Date.now(); face(view); lay(); } return; }
     if (news.type === 'moved') { if (held.has(view.id)) follow(view, news, news.done === true); return; }
     if (news.type === 'window') {
-      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); if (view.state !== 'there') { view.frames = 0; if (using === view.id) using = null; } lay(); }
+      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); view.number = view.state === 'there' && news.number > 0 ? Math.round(news.number) : null; if (view.state !== 'there') { view.frames = 0; if (using === view.id) using = null; } lay(); }
       if (/^data:image\/png;base64,[\w+/=]+$/.test(news.icon || '')) { const img = make('img', 'app-icon'); img.src = news.icon; img.alt = ''; view.globe.replaceChildren(img); } face(view); return;
     }
     if (news.type === 'page') { view.page = { title: String(news.title || '').slice(0, 200), url: String(news.url || ''), back: news.back === true }; view.failed = null; }

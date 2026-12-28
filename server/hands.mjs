@@ -10,6 +10,8 @@ const say = (message, more = {}) => Object.assign(new Error(message), { plain: t
 const tidy = (text, most = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, most);
 const pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
 const ROUNDS = 40; const AT_ONCE = 30; const WORK_MS = 6 * 60_000; const ASK_MS = 5 * 60_000; const KEPT = 6; const SETTLE = 1200; const STUCK = 2;
+/** How long an app may take until it has a window, and after how long it is asked for one again. */
+const OPEN_MS = 45_000; const AGAIN_MS = 8000; const NO_WINDOW = ['no window', 'not open'];
 export const TYPED_AT_ONCE = 4000;
 // Measured on 18 tasks in made-up apps: Sonnet without thinking got all of them right in 4 to 7 s each. Haiku was no faster in the end, because it went wrong more often.
 /** The quick one does it. When it gets stuck, the strong one takes over with everything known so far. */
@@ -160,9 +162,10 @@ const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 40
 
 /** `mind.open(spec)` is a Claude that stays (mind.mjs). `mode()` is 'ask' or 'free'. `cardOf` finds the card of an app on the board, `about(job)` gives what was
     said before and what else is on the board, `picture(card)` the picture its card shows as { data, w, h } or null. `onHand` hears where on the card the hand is,
+    `placeOf(card, bring)` tells which window lies on a card as { state, number, why }, and with `bring` it fetches it if it is not there,
     and `onWork` everything that happens to a task: with the person's words once, when it begins. */
-export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits = { ask: ASK_MS, look: 500, settle: SETTLE }, quick = QUICK, strong = STRONG, log = null }) {
-  const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
+export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, placeOf = async () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits: given = {}, quick = QUICK, strong = STRONG, log = null }) {
+  const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, ...given }; const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
   const view = ({ id, app, task, item, said, then, state, say: words, question, needs, startedAt, endedAt }) => ({ id, app, task, item, said, ...(then && { then }), state, say: words, ...(question && { question }), ...(needs && { needs }), startedAt, ...(endedAt && { endedAt }) });
   const list = () => jobs.map(view); const heard = (...news) => { try { onWork(...news); } catch (error) { console.error(error); } }; const tell = (job, patch) => { Object.assign(job, patch); onChange(list()); heard(view(job)); };
   const running = (job) => ['waiting', 'working', 'asking'].includes(job.state);
@@ -176,10 +179,30 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     clearTimeout(job.late); job.answer = null; job.asked += clock() - from; check(job); tell(job, { state: 'working', question: null }); return yes;
   }
 
+  /** The window to work in: the one that lies on the card. An app that is closed, still starts, lies in the Dock or runs without a window gets one, and it is
+      waited for: nobody should have to say "open it first" to somebody who can open it. A card fetches its window itself, any other app is opened here. */
+  async function reach(job) {
+    const from = clock(); let opened = 0; let waited = false; let last = null; let place = null;
+    for (let first = true; ; first = false) {
+      place = job.item ? await Promise.resolve(placeOf(job.item, first)).catch(() => null) : null; check(job);
+      if (place?.state !== 'opening') {
+        const found = await screen.find({ app: job.mac || job.app, open: null }); check(job);
+        if (!found.closed) try {
+          const body = await screen.body({ id: found.id, app: found.app, site: job.site || null, card: Boolean(job.item), window: (place?.state === 'there' && place.number) || null }); job.body = body; let seen = await body.see();
+          // One that has just come still fills itself.
+          for (let i = 0; waited && i < 12 && (isLoading(seen) || seen.things.numbers.length < 5); i += 1) { await pause(waits.look); check(job); seen = await body.see(waits.settle); } return { body, seen };
+        } catch (error) { job.body = null; if (!NO_WINDOW.includes(error.problem)) throw error; last = error; }
+        // The window of a website is made by its card alone.
+        if (job.site && !['there', 'opening'].includes(place?.state)) throw say(place?.why || last?.message || `${job.app} did not open`);
+        if (place?.state !== 'there' && clock() - opened >= waits.again) { opened = clock(); await screen.open(found); }
+      }
+      if (clock() - from > waits.open) throw say(place?.why || `${job.app} did not show a window, although the board opened it`); waited = true;
+      tell(job, { say: `Opening ${job.app}` }); await pause(waits.look); check(job);
+    }
+  }
+
   async function work(job) {
-    check(job); tell(job, { state: 'working', say: `Looking at ${job.app}` });
-    const found = await screen.find({ app: job.mac || job.app, open: null }); if (found.closed) { tell(job, { say: `Opening ${job.app}` }); await screen.read({ id: found.id, app: found.app, site: job.site || null }); }
-    const body = await screen.body({ id: found.id, app: found.app, site: job.site || null, card: Boolean(job.item) }); job.body = body; const until = () => job.startedAt + WORK_MS + job.asked;
+    check(job); tell(job, { state: 'working', say: `Looking at ${job.app}` }); const { body, seen: first } = await reach(job); const began = clock(); const until = () => began + WORK_MS + job.asked;
     const steps = []; let brain = null; let level = quick; const granted = new Set(); let last = null; let sized = null; let wantsPicture = false; let bare = false;
     /** Does one line after the other while Claude is still writing. After one that did not work the rest is left: it was meant for another window. */
     function doer() {
@@ -205,9 +228,9 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
       const add = (text) => { chain = chain.then(() => one(text)).catch((e) => { error ||= e; }); };
       return { on: (more) => { const lines = (rest + more).split('\n'); rest = lines.pop(); lines.forEach(add); }, async end() { if (rest.trim()) add(rest); rest = ''; await chain; if (error) throw error; return { steps: mine, out }; } };
     }
-    let seen;
+    let seen = first;
     try {
-      seen = await body.see(); let shown = linesSeen(seen); let input = null; let odd = 0; let unsure = 0;
+      let shown = linesSeen(seen); let input = null; let odd = 0; let unsure = 0;
       const start = (more = '') => `<task>\n${job.task}${job.added.length ? `\nThen they added: ${job.added.map((m) => JSON.stringify(m)).join(', then ')}` : ''}${job.said && job.said !== job.task ? `\nIn the person's own words: ${job.said}` : ''}${job.then ? `\nWhat you say with done is used right after for this, by somebody who does not see the window: ${job.then}\nSo put all of it that is needed into done, on one line of up to 1500 characters. Do not do that part yourself.` : ''}\n</task>\n${job.about ? `\n<about>\nWhat was said before and what else is on their board, only to understand the task:\n${job.about}\n</about>\n` : ''}\nNow: ${new Date(clock()).toString()}\n${more}\n${partOf(seen)}`;
       const lookAtIt = async () => { const p = job.item || screen.shows ? await picture(job.item).catch(() => null) : null; sized = p && { w: p.w, h: p.h }; return p; };
       for (let round = 0; round < ROUNDS; round += 1) {

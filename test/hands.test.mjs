@@ -12,8 +12,8 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
-function madeUp({ allowed = true, refuses = () => null } = {}) {
-  const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed };
+function madeUp({ allowed = true, refuses = () => null, shut = null } = {}) {
+  const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, opened: 0 };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
   const tree = () => ({ r: 'Window', t: 'Home', k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
   const carry = (s) => {
@@ -23,15 +23,15 @@ function madeUp({ allowed = true, refuses = () => null } = {}) {
   };
   const room = mkdtempSync(join(tmpdir(), 'manifest-hands-')); let open = true;
   // The reader that stays: it is asked over a line, one thing after the other.
-  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree() }] }; } };
-  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
+  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree() }] }; } };
+  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS.map((a) => ({ ...a, closed: app.shut === 'not open' })), press: async () => { app.opened += 1; app.onOpen?.(); }, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
   return { app, screen, room };
 }
 /** `answers`: the lines Claude writes each time, or a function of what it was told. They come in small pieces, as they do from the real one. */
-async function doing(answers, { said = '', task = said, mode = 'ask', card = null, reply = null, picture = async () => null, about = () => '', ...more } = {}) {
-  const made = madeUp(more); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const news = []; const at = []; let n = 0;
+async function doing(answers, { said = '', task = said, mode = 'ask', card = null, place, wait = {}, onOpen = null, reply = null, picture = async () => null, about = () => '', ...more } = {}) {
+  const made = madeUp(more); made.app.onOpen = () => onOpen?.(made.app); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const news = []; const at = []; let n = 0;
   const mind = { ready() {}, open(spec) { const one = { ...spec, closed: false }; minds.push(one); return { close() { one.closed = true; }, async say(text, { on, picture: shown }) { seen.push(text); one.shown = shown; const next = answers[Math.min(n, answers.length - 1)]; n += 1; const words = typeof next === 'function' ? await next(text, hands, made.app) : next; for (let i = 0; i < words.length; i += 7) { on(words.slice(i, i + 7)); await null; } return { text: words, first: 1, took: 1 }; } }; } };
-  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), onWork: (work, words = null) => news.push([work.state, words]), mode: () => mode, cardOf: () => card, waits: { ask: 60, look: 1, settle: 1 }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
+  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), onWork: (work, words = null) => news.push([work.state, words]), mode: () => mode, cardOf: () => card, ...(place && { placeOf: (id, bring) => place(made.app, bring, id) }), waits: { ask: 60, look: 1, settle: 1, ...wait }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
   const first = hands.start({ app: 'Notion', task, said, then: more.then }); for (let i = 0; i < 400 && hands.busy(); i += 1) await new Promise((ok) => setTimeout(ok, 5)); await new Promise((ok) => setImmediate(ok));
   rmSync(made.room, { recursive: true, force: true }); return { ...made.app, glances: hands.glances(), seen, states, minds, at, news, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
 }
@@ -123,6 +123,21 @@ test('what comes of it can be used for the next part, and the board knows later 
 test('stop ends it at once, also while it asks and while Claude thinks', async () => {
   const r = await doing([(i, hands) => { hands.stop(); return `press ${no(i, 'Buy milk')}`; }], { said: 'mark milk as done' }); assert.deepEqual([r.end.state, r.steps.length, r.end.say], ['stopped', 0, 'Stopped working in Notion']);
   let hands = null; const s = await doing([(i, h) => { hands = h; setTimeout(() => h.stop(), 10); return `press ${no(i, 'Delete list')}`; }], { said: 'tidy up' }); assert.deepEqual([s.end.state, s.gone.length, hands.stop()], ['stopped', 0, 0]);
+});
+
+test('an app that is closed, still starts or has no window is opened and waited for, and nobody has to say it twice', async () => {
+  const ticks = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const said = 'tick buy milk'; const words = (r) => [...new Set(r.states.map((s) => s.say))].slice(0, 3);
+  const quit = await doing(ticks, { said, shut: 'not open', onOpen: (app) => { app.shut = 'no window'; setTimeout(() => { app.shut = null; }, 30); } }); assert.deepEqual([quit.end.state, quit.end.say, quit.opened, quit.tasks[0]], ['done', 'Ticked it', 1, ['Buy milk', true]]); assert.deepEqual(words(quit).slice(1, 3), ['Looking at Notion', 'Opening Notion']);
+  const bare = await doing(ticks, { said, shut: 'no window', wait: { again: 5 }, onOpen: (app) => { if (app.opened === 2) app.shut = null; } }); assert.deepEqual([bare.end.state, bare.opened], ['done', 2], 'asked once more when nothing came');
+  const never = await doing(ticks, { said, shut: 'no window', wait: { open: 20 } }); assert.deepEqual([never.end.state, never.end.say, never.seen.length], ['failed', 'Notion did not show a window, although the board opened it', 0]);
+});
+
+test('it works in the window that lies on the card, which the card fetches itself', async () => {
+  const ticks = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const brought = []; let n = 0;
+  const r = await doing(ticks, { said: 'tick buy milk', card, shut: 'no window', place: async (app, bring, id) => { brought.push([id, bring]); n += 1; if (n < 4) return { state: 'opening', number: null }; app.shut = null; return { state: 'there', number: 77 }; } });
+  assert.deepEqual([r.end.state, r.opened], ['done', 0], 'nothing else opens it'); assert.deepEqual(brought.slice(0, 2), [['c', true], ['c', false]]); assert.equal(r.calls.filter((c) => c.do === 'see')[0].window, 77); assert.ok(r.calls.filter((c) => ['see', 'act'].includes(c.do)).every((c) => c.window === 77));
+  assert.deepEqual(r.calls.filter((c) => c.do === 'see').map((c) => c.begin), [true, undefined], 'the reader hears where a task begins');
+  const site = await doing(ticks, { said: 'archive it', card: { ...card, title: 'Gmail', mac: 'Notion', site: 'mail.google.com' }, shut: 'no window', place: async () => ({ state: 'failed', number: null, why: 'Gmail did not show a window' }) }); assert.deepEqual([site.end.state, site.end.say, site.opened], ['failed', 'Gmail did not show a window', 0], 'a browser without that page is no help');
 });
 
 test('without permission it says what to press, and a website inside the board itself is not touched', async () => {

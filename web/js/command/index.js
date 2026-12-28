@@ -380,7 +380,8 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     // An answer with nothing drawn is said as it is: "Done" would be wrong.
     // What Claude did to the view and not to the board: "zoom to 3", "open Gmail". Only the page that asked does it.
     if (mine && job.acts?.some((a) => LOOKS.includes(a.action))) stoodAt = board.viewport();
-    if (mine) for (const { action, args } of job.acts || []) Promise.resolve(VIEW[action]?.({ ...args, unasked: true })).then((done) => { if (done?.tone === 'problem' || done?.work) show(done.say, { ...done, buttons: done.buttons || buttons }); }).catch((error) => console.error(error));
+    // One after the other, as they were meant: an app is on the board before something is done in it.
+    if (mine) (async () => { for (const { action, args } of job.acts || []) try { const done = await VIEW[action]?.({ ...args, unasked: true }); if (done?.tone === 'problem' || done?.work) show(done.say, { ...done, buttons: done.buttons || buttons }); } catch (error) { console.error(error); } })();
     show([said, ...(made.length || !about ? [said ? '' : 'Done.', where, about] : [job.say])].filter(Boolean).join(' ') || 'Done.', { buttons });
   }
   client.on('jobs', (job) => {
