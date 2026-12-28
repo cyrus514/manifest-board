@@ -119,6 +119,8 @@ test('nobody says "done" when nothing has changed that anybody could see', async
   const blind = await doing([press, 'done "The calendar is open"'], { said: 'open the calendar' }); assert.deepEqual([blind.end.state, blind.end.say], ['failed', 'Notion took “Open the calendar”, but nothing in its window changed. So the board cannot say that it worked']); assert.match(blind.seen[2], /You wrote "done", but nothing in the window changed after this:\nDone: pressed "Open the calendar"/);
   // With one it can look, and its word counts.
   const seen = await doing([press, 'done "The calendar is open"'], { said: 'open the calendar', picture, card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.deepEqual([seen.end.state, seen.seen.length, seen.minds[0].shown], ['done', 2, 'abc']); assert.match(seen.seen[1], /shows nothing new[^]*The picture shows the window now/);
+  // The reader noticed something, such as where the keyboard is now: the picture goes along, and without one that is enough. Nobody shall send a message twice.
+  const send = [(i) => `type ${no(i, 'Write a message')} "Hello"\nfinal press ${no(i, 'Send')}`, 'done "Sent it"']; const sent = await doing(send, { said: 'send hello', picture, card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.deepEqual([sent.end.state, sent.minds[0].shown, sent.sent], ['done', 'abc', ['Hello']]); assert.equal((await doing(send, { said: 'send hello' })).end.state, 'done');
   // Only looking something up changes nothing, and that is all right.
   assert.equal((await doing(['scroll down', 'done "There are three"'], { said: 'how many are there' })).end.state, 'done');
 });
