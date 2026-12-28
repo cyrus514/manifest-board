@@ -138,6 +138,13 @@ test('what stood in the way is said, not only that it did not work', async () =>
   assert.equal(whyStuck([], 'Notion'), 'The board found no way to do that in Notion'); assert.match((await doing(['done "x"'], { said: 'x', secret: true })).seen[0], /holds passwords or the like/);
 });
 
+test('a terminal inside an editor asks before anything runs as well', async () => {
+  // The reader sees where the keyboard is, and presses nothing there that was not asked for.
+  const refuses = (s) => (s.do === 'key' && s.key === 'return' && !s.asked ? 'runs' : null); const run = ['pick "Terminal > New Terminal"\nwrite "ls"\nkey return', 'done "Listed it"']; const keys = (r) => r.steps.filter((s) => s.do === 'key');
+  for (const mode of ['ask', 'free']) { const yes = await doing(run, { said: 'open the terminal and list my files', mode, reply: true, refuses }); assert.deepEqual(yes.asked, ['Run “ls” in Notion?']); assert.equal(yes.end.state, 'done'); assert.deepEqual(keys(yes), [{ do: 'key', key: 'return', asked: true }]); }
+  const left = await doing(run, { said: 'list my files', reply: false, refuses }); assert.deepEqual(keys(left), []); assert.match(left.end.say, /Left it there/);
+  const again = await doing(['key up\nkey return', 'done "Ran it"'], { said: 'do that again', reply: true, refuses }); assert.deepEqual(again.asked, ['Press Return in the terminal of Notion? That runs what stands there']);
+});
 test('in a terminal it asks before anything runs, also when it may work freely, and settings that guard the Mac stay as they are', async () => {
   const run = [(i) => `type ${no(i, 'Write a message')} "ls"\nkey return`, 'done "Listed it"']; for (const mode of ['ask', 'free']) assert.deepEqual((await doing(run, { said: 'list my files', mode, reply: true, id: 'com.apple.Terminal' })).asked, ['Run “ls” in Notion?']);
   assert.match(keepsOut({ do: 'write', text: 'ls\nrm x' }, 'com.apple.Terminal', ''), /several commands/); assert.equal(keepsOut({ do: 'write', text: 'a\nb' }, 'x.notion', ''), null);

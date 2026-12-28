@@ -63,6 +63,8 @@ if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(pa
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
+out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
+out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["greyed"] = [isGreyed("AXButton", enabled: false), isGreyed("AXButton", enabled: true), isGreyed("AXButton", enabled: nil), isGreyed("AXStaticText", enabled: false)]
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
@@ -196,6 +198,11 @@ test('with the number of a window, only that one, what a step opened and the dia
 test('nothing is written while a button or a tick box has the keyboard, because a space would press it', { skip }, () => {
   assert.deepEqual(run({ roles: ['AXButton', 'AXCheckBox', 'AXLink', 'AXTextField', 'AXTextArea', 'AXGroup', 'AXWebArea', 'AXOutline'] }).roles, [true, true, true, false, false, false, false, false]);
   const write = code.slice(code.lastIndexOf('func write('), code.lastIndexOf('private func unseen(')); assert.ok(write.indexOf('isPressed(bySpace') > 0 && write.indexOf('isPressed(bySpace') < write.indexOf('keys(text'));
+});
+test('the terminal inside another app is known, and Return there waits for a yes', { skip }, () => {
+  assert.deepEqual(run({}).terminal, [true, false, false]); assert.deepEqual(run({}).runs, [true, true, true, false, false, false], 'every way to end a line, only there, and not once it was allowed');
+  for (const [from, to] of [['final class Hands', '// MARK: Staying'], ['// MARK: Staying', '// MARK: Starting']]) { const part = code.slice(code.indexOf(from), code.indexOf(to)); const key = part.slice(part.search(/func key\(_ step: Step/)); assert.ok(key.indexOf('return "runs"') > 0 && key.indexOf('return "runs"') < key.indexOf('flags(step.with)'), from); }
+  assert.equal(code.split('return "one line"').length, 3, 'and several lines at once are never written there');
 });
 test('letters wait for the box in which something new gets its name, and never go to the list around it', { skip }, () => {
   assert.deepEqual(run({}).listing, [true, true, true, false, false, false]);
