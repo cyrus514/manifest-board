@@ -1927,9 +1927,12 @@ final class Reach {
         guard let whole = frame(window.element) else { return "gone" }; at(whole, window); if isStopped() { return "stopped" }
         if hand.slideBar(up: up, window) { moved = true; return nil }
         // A page gives no place to what is out of view, only its order. So what comes a little after the last thing in view is asked to come into the middle.
-        let all = window.all, step = max(1, all.count / 400), place = { (e: AXUIElement) -> CGFloat? in guard let box = frame(e), box.minX <= whole.midX, box.maxX >= whole.midX, box.height < whole.height / 2, whole.intersects(box) else { return nil }; return box.minY }
-        let seen = stride(from: 0, to: all.count, by: step).filter { place(all[$0]) != nil }, marks = seen.isEmpty ? window.things.filter { $0.web }.prefix(60).compactMap { thing in frame(thing.element).map { (thing.element, $0.minY) } } : seen.map { (all[$0], place(all[$0]) ?? 0) }
-        let hasMoved = { () -> Bool in nudge(self.seat.top, window.element); return marks.filter { mark, was in guard let now = seen.isEmpty ? frame(mark)?.minY : place(mark) else { return true }; return up ? now > was + 4 : now < was - 4 }.count * 2 > marks.count }
+        // Only the part of the window where the page shows counts: the bars around it stay where they are.
+        let view = window.pageElement.map { [$0, parent($0)].compactMap { $0.flatMap(frame) }.reduce(whole) { $0.intersection($1) } }.flatMap { $0.isEmpty ? nil : $0 } ?? whole
+        let all = window.all, step = max(1, all.count / 400), place = { (e: AXUIElement) -> CGFloat? in guard let box = frame(e), box.minX <= whole.midX, box.maxX >= whole.midX, box.height < whole.height / 2, view.intersects(box) else { return nil }; return box.minY }
+        let seen = stride(from: 0, to: all.count, by: step).filter { place(all[$0]) != nil }, few = seen.count < 4 // too little lies in the middle: then all that can be used in the page tells
+        let marks = few ? window.things.filter { $0.web }.prefix(60).compactMap { thing in frame(thing.element).map { (thing.element, $0.minY) } } : seen.map { (all[$0], place(all[$0]) ?? 0) }
+        let hasMoved = { () -> Bool in nudge(self.seat.top, window.element); return marks.filter { mark, was in guard let now = few ? frame(mark)?.minY : place(mark) else { return true }; return up ? now > was + 4 : now < was - 4 }.count * 2 > marks.count }
         if window.pageElement != nil, let first = seen.first, let last = seen.last {
             let far = max(step, (last - first) / 3), aim = up ? first - far : last + far
             for i in [aim, aim + 1, aim - 1, aim + 2, aim - 2] where all.indices.contains(i) { if AXUIElementPerformAction(all[i], "AXScrollToVisible" as CFString) == .success { if soon(0.3, hasMoved) { moved = true; return nil }; break } }
@@ -1950,7 +1953,15 @@ struct Trace: Equatable {
         func add(_ it: AXUIElement, _ names: [String]) { var found: CFArray?; if AXUIElementCopyMultipleAttributeValues(it, names as CFArray, AXCopyMultipleAttributeOptions(), &found) == .success, let v = found as? [AnyObject] { for (i, one) in v.enumerated() { all.append(CFGetTypeID(one) == AXValueGetTypeID() ? 0 : (names[i] == kAXChildrenAttribute as String ? "\((one as? [AnyObject])?.count ?? -1)" : "\(one)").hashValue) } } else { all.append(-1) } }
         all.append((value(seat.top, kAXWindowsAttribute) as? [AXUIElement])?.count ?? -1); all.append(seat.opened)
         add(window.element, [kAXTitleAttribute, kAXChildrenAttribute]); if let page = window.pageElement { add(page, [kAXURLAttribute, kAXTitleAttribute, kAXChildrenAttribute]) }
-        if let now = element(seat.top, kAXFocusedUIElementAttribute), isIn(now, window.element) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) } } else { all.append(0) }
+        if let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) } } else { all.append(0) }
+        if !seat.web && window.all.count <= 160 { for it in window.all { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue) } } // a small window, such as a calculator: all that it says
+        // Of a page, what lies around the thing and a few places all over it: what they say, and where they lie, which tells of scrolling and of another size.
+        if seat.web, !window.all.isEmpty {
+            let many = window.all.count, at = thing.flatMap { it in window.all.firstIndex { CFEqual($0, it) } }, corner = frame(window.element)?.origin ?? .zero
+            for i in Set(stride(from: 0, to: many, by: max(1, many / 40))).union(at.map { max(0, $0 - 12)..<min(many, $0 + 13) } ?? 0..<0).sorted() where !window.hidden.contains(where: { CFEqual($0, window.all[i]) }) {
+                add(window.all[i], [kAXTitleAttribute, kAXValueAttribute]); all.append(frame(window.all[i]).map { Int($0.minX - corner.x) &* 100_000 &+ Int($0.minY - corner.y) } ?? -1)
+            }
+        }
         var line = thing, steps = 0; while let it = line, steps < 5 { add(it, steps == 0 ? [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXEnabledAttribute, kAXSelectedAttribute, "AXExpanded", kAXChildrenAttribute] : [kAXRoleAttribute, kAXChildrenAttribute]); if value(it, kAXRoleAttribute) as? String == "AXWebArea" { break }; line = parent(it); steps += 1 }
     }
 }
@@ -2121,7 +2132,7 @@ final class Desk {
         } else { bad2 = "moved on" }
         var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }; if reach.isBlind { out["blind"] = true }
         let hasChanged = { () -> Bool in guard let (was, window, thing) = before else { return false }; if seat.web { nudge(seat.top, window.element) }; return Trace(seat, window, thing) != was }
-        out["changed"] = bad2 == nil && reach.moved != nil ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(0.3, hasChanged) : hasChanged()
+        out["changed"] = bad2 == nil && reach.moved != nil ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
         return out
     }
     /// The sign that it works in an app whose window is no card on the board. It takes no click and no key.
