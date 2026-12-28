@@ -27,7 +27,7 @@ press 12 — a button, link, row, tab, menu item, tick box or text line
 type 13 "Buy milk" — puts the text into that box in place of what is in it. add 13 "…" goes after what is there
 write "Buy milk" — types where the cursor is now, for example after Return made a new line
 key return — or escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or a shortcut such as cmd+a
-go example.com — in a browser: opens that page in this window. go "hiking boots" searches the web for it, and go new example.com does it in a new tab. Never type into the address bar yourself
+go example.com — in a browser: opens that page in this window. go "hiking boots" searches the web for it, and go new example.com does it in a new tab. Never type into the address bar yourself, unless they only want something typed there and say nothing of searching or opening it: key cmd+l, write "…", and leave out key return
 pick "File > New Folder" — a command from the app's own menu bar at the top of the Mac. It works in every app, also for what has no button. pick "File" lists what is in that menu
 press "Send" — the same by its name, for what will only be there after the step before, such as a button in a dialog or a line of a menu that opens. menu and open can do that too
 open 12 — a double click: opens a file, plays a song. menu 12 — its right-click menu. drag 12 15 — takes one onto the other. A line of text cannot be dragged: write it at its new place, ticked if it was, and then remove the old one, only that one

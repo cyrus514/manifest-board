@@ -196,6 +196,9 @@ test('an app that puts another window in place of the one on its card is worked 
 test('what is greyed out is shown as that, before anybody presses it', () => {
   const things = { hands: true, now: [], numbers: [], push() { return 1; } }; const lines = linesOf({ r: 'Window', k: [{ r: 'Button', t: 'Order', p: 'Order', n: 0, off: true }, { r: 'Button', t: 'Keep', p: 'Keep', n: 0 }] }, things).join('\n'); assert.match(lines, /Order, greyed out\)/); assert.doesNotMatch(lines, /Keep, greyed/);
 });
+test('an address bar is typed in without going anywhere when that is all they want', async () => {
+  const r = await doing(['done "ok"'], { said: 'type weather in the address bar' }); assert.match(r.minds[0].system, /unless they only want something typed there[^\n]*key cmd\+l[^\n]*leave out key return/);
+});
 test('an app that shows it a moment later is not pressed again', async () => {
   // The press counts at once, but the window goes on showing the old tick for a while.
   const lag = (s, app) => { const task = app.tasks.find(([name]) => name === s.name); const [, on] = task; queueMicrotask(() => { task[1] = on; }); setTimeout(() => { task[1] = !on; }, 25); return null; };
