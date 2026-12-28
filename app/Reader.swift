@@ -787,14 +787,17 @@ final class Part {
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = [] } // `to`: where a drag ends, one or none
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = []; var line: [[Double]] = [], times = 1 } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
     return all.map(stepOf)
 }
 func stepOf(_ s: [String: Any]) -> Step {
-    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, asked: s["asked"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) })
+    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, asked: s["asked"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) },
+        line: (s["line"] as? [[NSNumber]] ?? []).prefix(240).map { $0.map { $0.doubleValue } }, times: repeats.contains((s["key"] as? String ?? "").lowercased()) ? min(100, max(1, (s["times"] as? NSNumber)?.intValue ?? 1)) : 1)
 }
+/// Keys that may be pressed several times in one step: they only go somewhere, or take back letters.
+let repeats: Set<String> = ["up", "down", "left", "right", "pageup", "pagedown", "tab", "delete"]
 /// The thing a step means, looked up again. A step before it may have changed the list: a tick box goes away or gets another name, and the second one
 /// is the first now. So it goes by which one it was at the start (`was`, one of `many` with that name) and what stood beside it. When in doubt it is gone.
 func again(_ step: Step, _ was: (thing: Thing, many: Int)?, _ now: [Thing]) -> Thing? {
@@ -809,7 +812,8 @@ func again(_ step: Step, _ was: (thing: Thing, many: Int)?, _ now: [Thing]) -> T
 /// Whether the person used the mouse or the keyboard just now. What was sent from here counts as use for macOS too, so that is left out.
 func isPerson(idle: Double, sinceOwn: Double) -> Bool { return idle < 0.7 && idle + 0.1 < sinceOwn }
 
-let keyCodes: [String: CGKeyCode] = ["return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121]
+let keyCodes: [String: CGKeyCode] = ["return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111]
 /// Which key gives a letter depends on the keyboard: "a" is somewhere else on a French one.
 func keyCode(_ key: String) -> CGKeyCode? {
     if let code = keyCodes[key] { return code }
@@ -869,6 +873,16 @@ final class Mouse {
 var mouse = Mouse()
 /// The small steps of a drag. An app takes a jump for no drag at all.
 func way(_ a: CGPoint, _ b: CGPoint) -> [CGPoint] { return (1...12).map { let part = CGFloat($0) / 12; return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
+/// The same along a line of places, and how long to wait after each point: the whole line takes two seconds at most.
+func way(along line: [CGPoint]) -> (points: [CGPoint], pause: Double) {
+    if line.count < 2 { return (line, 0.016) }; if line.count == 2 { return (way(line[0], line[1]), 0.016) }
+    let pairs = line.count - 1, each = max(1, min(4, 120 / pairs)), points = zip(line, line.dropFirst()).flatMap { a, b in (1...each).map { let part = CGFloat($0) / CGFloat(each); return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
+    return (points, min(0.016, 1.4 / Double(points.count)))
+}
+/// How far the wheel turns, up and down, and to the sides.
+func wheel(_ way: String, _ size: CGSize) -> (Int32, Int32)? {
+    switch way { case "up": return (Int32(size.height), 0); case "down": return (-Int32(size.height), 0); case "left": return (0, Int32(size.width)); case "right": return (0, -Int32(size.width)); default: return nil }
+}
 /// Whether the pointer is where nothing from here has put it. The last event may still be on its way, so the place before it counts too.
 func isElsewhere(_ now: CGPoint, _ mine: [CGPoint]) -> Bool { return !mine.contains { hypot($0.x - now.x, $0.y - now.y) < 4 } }
 /// Which window of which app lies at a point. macOS says so itself, also while the app is busy with a drag and answers nothing.
@@ -1536,11 +1550,11 @@ final class Seat {
     func send(_ event: CGEvent?) { guard let event else { return }; if let post = Inner.post { event.setIntegerValueField(CGEventField(rawValue: 40)!, value: Int64(pid)); post(pid, event) } else { event.postToPid(pid) } }
     private static var gesture = Int64(getpid())
     /// A mouse whose events go to one window only. The real pointer stays where it is.
-    func mouse(_ window: UInt32, _ frame: CGRect) -> Mouse {
+    func mouse(_ window: UInt32, _ frame: CGRect, with held: CGEventFlags = []) -> Mouse {
         let mouse = Mouse(); Seat.gesture += 1; let gesture = Seat.gesture; mouse.put = { _ in }
         mouse.send = { [self] kind, at, times in
             guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: at, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left) else { return }
-            aim(event, window, CGPoint(x: at.x - frame.minX, y: at.y - frame.minY)); event.setIntegerValueField(.mouseEventClickState, value: Int64(kind == .mouseMoved ? 0 : times))
+            aim(event, window, CGPoint(x: at.x - frame.minX, y: at.y - frame.minY)); event.flags = held; event.setIntegerValueField(.mouseEventClickState, value: Int64(kind == .mouseMoved ? 0 : times))
             event.setIntegerValueField(CGEventField(rawValue: 58)!, value: gesture); send(event)
         }
         return mouse
@@ -1609,12 +1623,12 @@ final class Reach {
     // MARK: Events for one window
 
     /// The mouse for one gesture. `stop` lets its button go.
-    private func mouse(_ window: Window) -> Mouse? {
+    private func mouse(_ window: Window, with held: CGEventFlags = []) -> Mouse? {
         guard Inner.place != nil, seat.give(window.element), let number = seat.number(window.element), let box = frame(window.element) else { return nil }
-        let mouse = seat.mouse(number, box); return pressing.take(mouse, unless: isStopped) ? mouse : nil
+        let mouse = seat.mouse(number, box, with: held); return pressing.take(mouse, unless: isStopped) ? mouse : nil
     }
-    private func click(_ at: CGPoint, _ window: Window, right: Bool, twice: Bool) -> Bad? {
-        guard let mouse = mouse(window) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+    private func click(_ at: CGPoint, _ window: Window, right: Bool, twice: Bool, with held: CGEventFlags = []) -> Bad? {
+        guard let mouse = mouse(window, with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
         how = "event"; mouse.move(to: at); usleep(15_000)
         for times in twice ? [1, 2] : [1] { guard mouse.down(at, back: at, right: right, times: times) else { return "stopped" }; usleep(20_000); mouse.up(at); if twice && times == 1 { usleep(40_000) } }
         return nil
@@ -1844,7 +1858,8 @@ final class Reach {
         if step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
             _ = isMain(window); let result = ask(item.element, kAXPressAction); if result == .success || result == .cannotComplete { how = "menu"; return nil }
         }
-        how = "event"; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : ""); return nil
+        how = "event"
+        for i in 0..<step.times { if i > 0 { usleep(12_000); if isStopped() { return "stopped" } }; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : "") }; return nil
     }
     /// The address bar of a browser's window: the widest box above its page.
     private func address(_ window: AXUIElement) -> AXUIElement? {
@@ -1923,7 +1938,7 @@ final class Reach {
         guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
         if !step.right, let box = choice(around: hit(place, window)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
         if card && step.right && window.pageElement == nil { return "front" }
-        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice)
+        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice, with: flags(step.with))
         return bad ?? (step.right && liftedBy(nil) ? "front" : nil)
     }
     func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
@@ -1936,6 +1951,38 @@ final class Reach {
         if !mouse.up(b) { return "stopped" }
         // Some apps hand a drag over to macOS, and that one follows the real mouse and ends at once. Then nothing in the window has changed.
         return soon(0.8) { [seat] in if seat.changed > began { return true }; let now = looks(); return now.0 != before.0 || now.1 != before.1 } ? nil : "did not work"
+    }
+    /// The same between places without a name, or along a line of them, as somebody draws. Whether anything came of it is seen as after any other step.
+    func drag(_ line: [[Double]], _ window: Window, with held: CGEventFlags) -> Bad? {
+        guard let whole = frame(window.element) else { return "gone" }; let places = line.compactMap { $0.count == 2 ? point($0[0], $0[1], in: whole) : nil }
+        guard places.count == line.count, places.count > 1, let a = places.first, let b = places.last else { return "gone" }; if let bad = isBarred(a, window) ?? isBarred(b, window) { return bad }
+        at(CGRect(origin: a, size: .zero), window); if isStopped() { return "stopped" }
+        guard let mouse = mouse(window, with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        how = "event"; mouse.move(to: a); usleep(15_000); guard mouse.down(a, back: a) else { return "stopped" }; usleep(places.count == 2 ? 120_000 : 30_000); let (points, pause) = way(along: places)
+        for point in points { if isStopped() || !mouse.drag(to: point) { return "stopped" }; usleep(UInt32(pause * 1_000_000)) }
+        for _ in 0..<(places.count == 2 ? 4 : 1) { if isStopped() || !mouse.drag(to: b) { return "stopped" }; usleep(60_000) } // the rest over it
+        return mouse.up(b) ? nil : "stopped"
+    }
+    /// Only holds the pointer there. The real one stays where it is.
+    func hover(_ step: Step, _ window: Window) -> Bad? {
+        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
+        at(CGRect(origin: place, size: .zero), window); guard let mouse = mouse(window) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        how = "event"; for part in [CGFloat(4), 2, 0] { mouse.move(to: CGPoint(x: place.x - part, y: place.y)); usleep(15_000) }; return nil // some only notice a pointer that moves
+    }
+    /// The wheel over one place, for a part of the window that scrolls by itself. Whether it moved is told by what lies there afterwards.
+    func scroll(_ step: Step, _ window: Window) -> Bad? {
+        guard let whole = frame(window.element), let place = step.x.isNaN ? CGPoint(x: whole.midX, y: whole.midY) : point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
+        let line = hit(place, window).map(above) ?? [], around = line.first { ["AXScrollArea", "AXWebArea", "AXList", "AXTable", "AXOutline"].contains(value($0, kAXRoleAttribute) as? String ?? "") }
+        let size = around.flatMap(frame).map { $0.intersection(whole).size } ?? CGSize(width: whole.width / 2, height: whole.height / 2); guard let far = wheel(step.way, size) else { return "did not work" }
+        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }
+        guard seat.give(window.element), let number = seat.number(window.element) else { return "did not work" }; how = "event"
+        let bars = [kAXVerticalScrollBarAttribute, kAXHorizontalScrollBarAttribute].compactMap { name in around.flatMap { element($0, name) } }
+        let looks = { () -> [String] in nudge(self.seat.top, window.element); let now = self.hit(place, window); return bars.map { "\(value($0, kAXValueAttribute) ?? 0 as CFNumber)" } + line.prefix(4).map { "\(frame($0) ?? .zero)" } + [now.map { "\(CFHash($0)) \(value($0, kAXValueAttribute).map { "\($0)".hashValue } ?? 0)" } ?? ""] }, before = looks()
+        for _ in 0..<8 {
+            if isStopped() { return "stopped" }
+            if let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: far.0 / 10, wheel2: far.1 / 10, wheel3: 0) { event.location = place; seat.aim(event, number, CGPoint(x: place.x - whole.minX, y: place.y - whole.minY)); seat.send(event); usleep(8_000) }
+        }
+        moved = soon(0.5) { looks() != before }; return nil
     }
     private func front(_ thing: Thing, _ window: Window, _ to: Thing, _ other: Window) -> Bad? { if card { return "did not work" }; how = "front"; return hand.drag(thing, window, to: to, other) }
     /// About one page further: by the bar at the side, else by asking for something that lies a page away, else with the wheel.
@@ -2147,13 +2194,16 @@ final class Desk {
             default: bad2 = "did not work"
             }
         } else if let window = { if seat.hasNew() { look() }; return near().first }() { // what came with the step before is worked in now, not what lies behind it
-            seat.acted = awake(); if ["key", "write", "click", "pick", "go"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
+            seat.acted = awake(); if ["key", "write", "click", "pick", "go", "drag", "hover"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
             switch step.act {
             case "key": bad2 = reach.key(step, window, look: look)
             case "go": bad2 = reach.go(step, window)
             case "pick": let got = reach.pick(step.path, window); bad2 = got.bad; items = got.items
             case "click": bad2 = reach.click(step, window)
             case "write": bad2 = reach.write(step.text, window, look: look)
+            case "drag": bad2 = reach.drag(step.line, window, with: flags(step.with))
+            case "hover": bad2 = reach.hover(step, window)
+            case "scroll" where !step.x.isNaN || ["left", "right"].contains(step.way): bad2 = reach.scroll(step, window)
             case "scroll" where ["up", "down"].contains(step.way): bad2 = reach.scroll(up: step.way == "up", window)
             default: bad2 = "did not work"
             }

@@ -45,6 +45,9 @@ func noted(_ work: (Mouse) -> [Bool]) -> [String: Any] {
 }
 let a = CGPoint(x: 10, y: 10), b = CGPoint(x: 130, y: 70), home = CGPoint(x: 1, y: 2)
 out["way"] = way(a, b).map(at)
+out["along"] = [2, 3, 100, 240].map { n -> [Double] in let line = (0..<n).map { CGPoint(x: Double($0), y: 1) }, got = way(along: line); return [Double(got.points.count), got.points.last == line.last ? 1 : 0, Double(got.points.count) * got.pause <= 2 ? 1 : 0] }
+out["wheel"] = ["up", "down", "left", "right", "x"].map { w -> [Int] in wheel(w, CGSize(width: 30, height: 20)).map { [Int($0.0), Int($0.1)] } ?? [] }
+out["pictured"] = [#"{"do":"drag","line":[[0.1,0.2],[0.3,0.4]],"with":["shift"]}"#, #"{"do":"key","key":"right","times":10}"#, #"{"do":"key","key":"return","times":10}"#, #"{"do":"key","key":"down","times":1000}"#].map { t -> String in let s = stepsIn("[" + t + "]")![0]; return "\\(s.act) \\(s.line) \\(s.with) \\(s.times)" }
 out["twice"] = noted { m in [1, 2].flatMap { [m.down(a, back: home, times: $0), m.up(a)] } }
 out["dropped"] = noted { m in [m.down(a, back: home), m.drag(to: b), m.up(b), m.up()] }
 out["stopped"] = noted { m in [m.down(a, back: home), m.drag(to: b), m.up(), m.drag(to: b)] }
@@ -128,10 +131,16 @@ test('after a step the same thing is found again, and never another one of its n
   assert.deepEqual(again, [2, -1, 12, -1, -1, 7]);
 });
 test('steps, keys, and how it is seen whether something took', { skip }, () => {
-  const got = run({ steps: ['[]', '{', '[{"do":"type","role":"AXTextField","name":"Title","nth":2,"text":"a","add":true}]', '[{"do":"key","key":"Return","with":["cmd"]}]', JSON.stringify(Array(41).fill({ do: 'wait' }))], keys: ['return', 'pageup', 'a', '7', '', 'f5', 'ab', 'é'] });
+  const got = run({ steps: ['[]', '{', '[{"do":"type","role":"AXTextField","name":"Title","nth":2,"text":"a","add":true}]', '[{"do":"key","key":"Return","with":["cmd"]}]', JSON.stringify(Array(41).fill({ do: 'wait' }))], keys: ['return', 'pageup', 'a', '7', '', 'f5', 'ab', 'é', 'f12', 'f13', '=', '`', '\\'] });
   assert.deepEqual(got.steps, [[], 'bad', [['type', 'AXTextField', 'Title', 2, 'a', true, '', [], '', false, false, []]], [['key', '', '', 0, '', false, 'return', ['cmd'], '', false, false, []]], 'bad']);
-  assert.deepEqual(got.keys, [1, 1, 1, 1, 0, 0, 0, 0]); assert.equal(got.cmd, true);
+  assert.deepEqual(got.keys, [1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1]); assert.equal(got.cmd, true);
   assert.deepEqual(got.took, [true, false, true, false]); assert.deepEqual(got.person, [true, false, true, false]);
+});
+test('a line of places is followed in two seconds at most, and only what goes somewhere is pressed several times', { skip }, () => {
+  const got = run({}); assert.deepEqual(got.along.map(([, end, short]) => [end, short]), Array(4).fill([1, 1]), 'to its very end'); assert.ok(got.along[1][0] > 2 && got.along[3][0] === 239);
+  assert.deepEqual(got.wheel, [[20, 0], [-20, 0], [0, 30], [0, -30], []]);
+  assert.deepEqual(got.pictured, ['drag [[0.1, 0.2], [0.3, 0.4]] ["shift"] 1', 'key [] [] 10', 'key [] [] 1', 'key [] [] 100']);
+  const drag = code.slice(code.indexOf('func drag(_ line:'), code.indexOf('func hover(')); assert.ok(drag.indexOf('isBarred(b') > 0 && drag.indexOf('isBarred(b') < drag.indexOf('mouse.down(')); assert.match(drag, /defer \{ pressing\.drop\(\) \}/); assert.equal(drag.split('isStopped() || !mouse.drag').length, 3, 'it can be stopped at every point');
 });
 test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
   const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });
