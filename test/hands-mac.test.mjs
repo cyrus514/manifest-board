@@ -53,6 +53,8 @@ if let trees = given2["words"] as? [[String: Any]] { out["words"] = trees.map { 
 out["placed"] = placed([("", CGRect(x: 90, y: 5, width: 10, height: 10)), ("", CGRect(x: 75, y: 5, width: 10, height: 10)), ("tab", CGRect(x: 90, y: 20, width: 10, height: 10)), ("", CGRect(x: 45, y: 45, width: 10, height: 10)), ("", CGRect(x: 0, y: 45, width: 10, height: 10)), ("", CGRect(x: 45, y: 90, width: 10, height: 10))], in: CGRect(x: 0, y: 0, width: 100, height: 100))
 out["many"] = Array(placed((0..<23).map { ("", CGRect(x: $0, y: 0, width: 1, height: 1)) }, in: CGRect(x: 0, y: 0, width: 1000, height: 100)).suffix(13))
 out["whole"] = [0, 1, 2, 3, 9].map(isWhole)
+if let trees = given2["spoken"] as? [[String: Any]] { out["spoken"] = trees.map(spoken) }
+out["maybe"] = ["/System/Applications/Calculator.app"].map { isMaybeWebMade(URL(fileURLWithPath: $0)) }
 out["wheel"] = ["up", "down", "left", "right", "x"].map { w -> [Int] in wheel(w, CGSize(width: 30, height: 20)).map { [Int($0.0), Int($0.1)] } ?? [] }
 out["pictured"] = [#"{"do":"drag","line":[[0.1,0.2],[0.3,0.4]],"with":["shift"]}"#, #"{"do":"key","key":"right","times":10}"#, #"{"do":"key","key":"return","times":10}"#, #"{"do":"key","key":"down","times":1000}"#].map { t -> String in let s = stepsIn("[" + t + "]")![0]; return "\\(s.act) \\(s.line) \\(s.with) \\(s.times)" }
 out["twice"] = noted { m in [1, 2].flatMap { [m.down(a, back: home, times: $0), m.up(a)] } }
@@ -171,6 +173,10 @@ test('a button that says nothing about itself is named by where it lies', { skip
 test('a menu bar that was read too early is read again', { skip }, () => {
   assert.deepEqual(run({}).whole, [false, false, false, true, true]);
   const bar = code.slice(code.indexOf('func menuBar()'), code.indexOf('func menuBar()') + 300); assert.match(bar, /isWhole\(bar\.items\.count\) \{ return bar\.items \}/); assert.match(code, /shortcuts = \(all, isWhole\(/);
+});
+test('an app that only has the engine of a browser with it is not waited for when its window speaks without a page', { skip }, () => {
+  const { spoken, maybe } = run({ spoken: [box('Window', { t: 'App' }, box('Group', {}, text('One'), box('Image', { d: 'Two' })), box('Button')), box('Window')] }); assert.deepEqual(spoken, [3, 0]); assert.deepEqual(maybe, [true]);
+  const weigh = code.slice(code.indexOf('func weigh()'), code.indexOf('var isSilent = false')); assert.match(weigh, /pageElement != nil \} \|\|/, 'a page always counts for more');
 });
 test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
   const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });

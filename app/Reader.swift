@@ -496,6 +496,10 @@ func isWebMade(_ app: URL) -> Bool {
     let engine = app.appendingPathComponent("Contents/Frameworks/Chromium Embedded Framework.framework").path
     return main == "AtomApplication" || main == "BrowserCrApplication" || FileManager.default.fileExists(atPath: engine)
 }
+/// Whether an app only has the engine of a browser with it and is not made like one itself. It may draw its window on its own and never show a page.
+func isMaybeWebMade(_ app: URL) -> Bool { return !["AtomApplication", "BrowserCrApplication"].contains(Bundle(url: app)?.object(forInfoDictionaryKey: "NSPrincipalClass") as? String ?? "") }
+/// How many things in a window have words of their own.
+func spoken(_ tree: [String: Any]) -> Int { return (["t", "d", "v"].contains { tree[$0] != nil } ? 1 : 0) + (tree["k"] as? [[String: Any]] ?? []).reduce(0) { $0 + spoken($1) } }
 func browsers() -> Set<String> { Set(NSWorkspace.shared.urlsForApplications(toOpen: anyPage).compactMap { Bundle(url: $0)?.bundleIdentifier }) }
 
 // MARK: Doing it
@@ -1367,7 +1371,7 @@ let wakes = Wakes()
 
 /// One app that the board works in.
 final class Seat {
-    let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, web: Bool, browser: Bool
+    let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, browser: Bool; private(set) var web: Bool; private let isMaybe: Bool
     var shown: [Window] = [], base: [Window] = [] // the last look, and the last one that the board knows
     var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
     var acted = -1.0, began = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
@@ -1379,7 +1383,7 @@ final class Seat {
     private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
     init(_ app: NSRunningApplication, _ id: String, _ pid: pid_t) { // the number comes along, because an app that started itself anew may still be listed without one
         self.app = app; self.id = id; self.pid = pid; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
-        browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false)
+        browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false); isMaybe = web && !browser && (app.bundleURL.map(isMaybeWebMade) ?? false)
         mine = !asks.contains { value(top, $0) as? Bool ?? false }; watch()
     }
     var changed: Double { lock.lock(); defer { lock.unlock() }; return moved }
@@ -1413,6 +1417,10 @@ final class Seat {
         guard browser, let window = shown.first(where: { !$0.isMenu }), window.pageElement == nil else { return false }
         let bars = window.things.filter { !$0.web && ["AXTextField", "AXComboBox"].contains($0.role) }; guard let bar = bars.max(by: { frame($0.element)?.width ?? 0 < frame($1.element)?.width ?? 0 }) else { return false }
         return (value(bar.element, kAXValueAttribute) as? String ?? "").isEmpty
+    }
+    /// An app that only has the engine of a browser with it is taken for an ordinary one when its window says enough without a page, and for a web one as soon as a page is there. True when that has changed.
+    func weigh() -> Bool {
+        if !isMaybe { return false }; let was = web; web = shown.contains { $0.pageElement != nil } || !shown.contains { !$0.isMenu && spoken($0.tree) > 8 }; return was != web
     }
     var isSilent = false // it was waited for long enough, and it describes no page
     private var knew = false, blank = -1.0
@@ -1499,13 +1507,14 @@ final class Seat {
         let some = all.filter { !isDialog($0) }, plain = some.filter { !isSmall($0) } + some.filter(isSmall); let main = plain.first { host == nil || site(page($0)?.host) == site(host) } ?? plain.first
         return (main.map { [$0] } ?? []) + all.filter(isDialog).prefix(4)
     }
+    private var isAgain = false // it is read once more, because it turned out to be of another kind
     /// Reads the windows.
     func look(card: Bool, host: String?, _ most: Double = 6) {
         began = awake(); sawPrivate = false; sawBlocked = false; sawSlow = false; hands = true; quiet = false; inBrowser = browser; webMade = web; keepsKinds = true
         if kinds.count > 80_000 { kinds = [:] }
         known = shown.filter { !$0.isMenu }.map { $0.element }
         shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card || self.card != 0 ? { self.pick($0, host) } : nil)
-        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; learn(); print = glance()
+        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; learn(); if weigh() { kinds = [:]; if !isAgain { isAgain = true; defer { isAgain = false }; return look(card: card, host: host, most) } }; print = glance()
     }
     /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still. First what is there and where, then what it says.
     func glance() -> [[Int]] {
