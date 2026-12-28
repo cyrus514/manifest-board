@@ -364,7 +364,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   }
   /** A repair is always of the drawing that needs it, whatever number the answer gives. */
   const aimed = (attrs) => { if (!mend) return attrs; const id = numbers.get(String(attrs.replace ?? '').trim().replace(/^#/, '')); return { ...attrs, replace: handles(seen).byId.get(mend.of.has(id) ? id : [...mend.of.keys()][0]) }; };
-  const besideOf = (attrs) => { const item = its(attrs.beside) || refs(attrs.beside).map(its).find(Boolean); return item ? { beside: boxOf(board(), item) } : null; };
+  const besideOf = (attrs) => { const all = refs(attrs.beside); const item = all.length > 1 ? all.map(its).find(Boolean) : its(attrs.beside); return item ? { beside: boxOf(board(), item) } : null; };
 
   /** Words typed into a drawing that looks things up on the web go out, so it is kept apart from everything private. */
   const apart = (wants) => (asksOut(wants) ? wants.filter(isOutside) : wants);
@@ -793,7 +793,9 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       // A side that was left open is known only once the thing stands there, and Claude may have named another one.
       const [side] = stood; const astray = (part) => { const named = Object.keys(SIDE_WORDS).filter((s) => SIDE_WORDS[s].test(part.replace(/["“][^"”]*["”]/g, ''))); return stood.length === 1 && side && side !== 'middle' && named.length > 0 && !named.some((s) => side.includes(s)); };
       const nothing = forward.length === began && !undone && !shown.length;
-      if (nothing && same.size) return [...same].slice(0, 2).join(' ');
+      // The grammar speaks of numbers, and whoever talks to the board of things.
+      const byName = (line) => line.replace(/(?<![\w".:])\d+(?![\w":%])/g, (n) => { const it = Object.values(board().items).find((i) => i.n === Number(n)); return it ? called(it) : n; });
+      if (nothing && same.size) return [...same].slice(0, 2).map((line) => (quick ? upperFirst(byName(line)) : line)).join(' ');
       if (nothing && tried && quick) return 'Nothing was changed.';
       const true_ = parts.filter((part) => !wrong.some((rx) => rx.test(part)) && !astray(part));
       const all = true_.length === parts.length && parts.length ? true_ : [facts(), ...true_].filter(Boolean);
