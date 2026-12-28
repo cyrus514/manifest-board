@@ -16,6 +16,7 @@ const EVERY_MS = 120; const SHOT_MS = 6000; const STILL_MS = 180;
 const SEEN = 60; // a window whose picture is narrower than this on the screen needs none
 const SETTLE_MS = 150; // a card that is being made larger tells its window once that is over
 const HAND = '<svg viewBox="0 0 24 24" width="30" height="30"><path d="M4 2.5 20 12l-7.2 1.6L9 20.5z" fill="var(--color-accent)" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+const WORKED_MS = 1500; // an app can come to the front a moment after the last step
 const SAID_MS = 15_000; // so long the head of a card says what was done in it
 const OVER = '.glass, .offline, .board-bar'; // what floats over the board
 const boards = new Set();
@@ -44,6 +45,8 @@ export function createApps(ctx) {
 
   /** What the board is doing in this app right now, or has just done. */
   const doing = (id) => { const w = client.working.findLast((one) => one.item === id); return !w || (w.endedAt && Date.now() - w.endedAt > SAID_MS) ? '' : w.state === 'asking' ? 'Asks you something below' : w.say; };
+  /** Whether the board works in this app now. Such an app may bring itself to the front, and the Mac app keeps it beneath the board then. */
+  const worksIn = (id) => client.working.some((w) => w.item === id && w.state !== 'waiting' && (!w.endedAt || Date.now() - w.endedAt < WORKED_MS));
   /* ---- The board's own pointer: it goes over the picture to what the board is about to press. The person's stays where it is. ---- */
   client.on('hand', ({ item, at, does }) => {
     const hand = views.get(item)?.hand; if (!hand) return; if (!at) { hand.classList.remove('is-there', 'is-pressing'); return; } const [x, y, w, h] = at; const place = () => { hand.style.left = `${(x + w / 2) * 100}%`; hand.style.top = `${(y + h / 2) * 100}%`; };
@@ -57,7 +60,7 @@ export function createApps(ctx) {
     const view = views.get(id); if (!mac || !view || !isWindow(id)) return; if (bring) fetch(view);
     client.place({ key, state: !held.has(id) ? 'away' : view.state || 'opening', number: view.number || null, why: view.why }).catch(() => {});
   });
-  client.on('hands', () => { if (using && isWindow(using) && client.working.some((w) => w.item === using && !w.endedAt)) use(using, false); for (const w of client.working) { const view = views.get(w.item); if (!view || !saved(w.item)) continue; face(view); if (w.endedAt) setTimeout(() => { if (views.get(w.item) === view && saved(w.item)) face(view); }, SAID_MS + 100); } });
+  client.on('hands', () => { if (using && isWindow(using) && client.working.some((w) => w.item === using && !w.endedAt)) use(using, false); for (const w of client.working) { const view = views.get(w.item); if (!view || !saved(w.item)) continue; face(view); lay(); if (w.endedAt) setTimeout(lay, WORKED_MS + 50); if (w.endedAt) setTimeout(() => { if (views.get(w.item) === view && saved(w.item)) face(view); }, SAID_MS + 100); } });
   const isWindow = (id) => Boolean(saved(id)?.app.mac); const live = createLive({ busy: () => Date.now() - movedAt < STILL_MS });
   for (const [name, on] of [['pointerdown', true], ['pointermove', null], ['pointerup', false], ['pointercancel', false]]) if (mac) addEventListener(name, (event) => { const now = on ?? event.buttons > 0; if (now === Boolean(down)) return; down = now ? Date.now() : 0; if (!now) lay(); }, { capture: true, passive: true });
 
@@ -181,7 +184,7 @@ export function createApps(ctx) {
       if (!moving || !view.px) view.px = Math.min(Math.ceil((box.w * devicePixelRatio) / 64) * 64, Math.ceil((view.real?.w || view.size.w) * devicePixelRatio)); // as sharp as it is seen, and no sharper
       if (seen && pictures !== 'ask' && view.state === 'there') live.start(view.id, view.live, () => { view.frames += 1; if (view.frames === 1) face(view); }); else live.stop(view.id); for (const o of view.over) if (live.runs(view.id)) live.start(o.id, o.canvas, () => { o.canvas.hidden = false; }); else live.stop(o.id);
       const inUse = using === view.id && seen; if (using === view.id && !seen) { using = null; face(view); }
-      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: seen, w: view.size.w, h: view.size.h, px: view.px, ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)]) }) });
+      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: seen, w: view.size.w, h: view.size.h, px: view.px, ...(worksIn(view.id) && { works: true }), ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)]) }) });
     }
     for (const view of views.values()) { if (saved(view.id)?.app.mac) continue; const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
     const text = JSON.stringify(apps); if (text !== sent) { sent = text; send({ do: 'lay', apps }); }
