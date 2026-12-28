@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import net from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
 
 const code = fs.readFileSync(path.join(import.meta.dirname, '..', 'app', 'Reader.swift'), 'utf8'), end = code.indexOf('let app = NSApplication.shared');
 const skip = process.platform !== 'darwin' || spawnSync('xcrun', ['--find', 'swiftc']).status !== 0 ? 'only on a Mac that can build the app' : false;
@@ -19,9 +20,8 @@ let given2 = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.re
 var out: [String: Any] = [:]
 func things(_ trees: [[String: Any]]) -> ([Thing], [[String: Any]]) {
     let count = Count(); var all: [Thing] = [], done: [[String: Any]] = []
-    for tree in trees { let part = Part(tree); part.call(); done.append(part.mark(count) { at, name, nth, near in
-        var from: Part?; func look(_ p: Part) { if p.at == at { from = p }; p.kids.forEach(look) }; look(part)
-        all.append(Thing(role: "AX" + from!.role, name: name, nth: nth, types: from!.types, element: AXUIElementCreateApplication(pid_t(900_000 + at)), near: near)) // stands for a thing; it is never asked
+    for tree in trees { let part = Part(tree); part.call(); done.append(part.mark(count) { from, name, nth, near in
+        all.append(Thing(role: "AX" + from.role, name: name, nth: nth, types: from.types, element: AXUIElementCreateApplication(pid_t(900_000 + from.at!)), near: near)) // stands for a thing; it is never asked
     }) }
     return (all, done)
 }
@@ -55,6 +55,17 @@ out["race"] = (0..<40).allSatisfy { _ in // the time limit comes from another th
     let done = DispatchSemaphore(value: 0); Thread.detachNewThread { for _ in 0..<200 { _ = m.down(a, back: home); _ = m.drag(to: b); m.up(b) }; done.signal() }
     usleep(20); m.end(); done.wait(); return downs == ups && !late
 }
+// What stays for as long as the board is there.
+if let pieces = given2["pieces"] as? [String] { var lines = Lines(); out["lines"] = pieces.map { lines.add(Data($0.utf8)) } }
+if let times = given2["settled"] as? [[Double]] { out["settled"] = times.map { isSettled(now: $0[0], acted: $0[1], changed: $0[2]) } }
+if let trees = given2["signs"] as? [[String: Any]] { out["signs"] = trees.map { tree -> [[String]] in let part = Part(tree); part.call(); var all: [[String]] = []; func look(_ p: Part) { if p.at != nil { all.append(p.signs.map { $0.sign(byValue: p.isByValue) }) }; p.kids.forEach(look) }; look(part); return all } }
+if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
+let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
+out["parts"] = [parts(CGRect(x: 200, y: 100, width: 100, height: 20), of: whole), parts(CGRect(x: 200, y: 0, width: 1000, height: 900), of: whole)]
+out["points"] = [(0.5, 0.5), (0, 0), (1, 1), (1.01, 0.5), (-0.1, 0.5), (.nan, 0.5)].map { point($0.0, $0.1, in: whole).map(at) ?? "none" }
+let sent = [record(13, 0x01020304, 1), record(1, 0x01020304)]; out["record"] = sent.map { r in [r.count, Int(r[4]), Int(r[8]), Int(r[0x3C]), Int(r[0x3F]), Int(r[0x8A]), Int(r[0x3A]), Int(r[0x20])] }
+out["jobs"] = { let jobs = Jobs(); jobs.add(["n": 1]); jobs.add(["n": 2]); let one = jobs.next(0)!; let before = jobs.isStopped(one.1); jobs.stop(); let two = jobs.next(0)!; jobs.add(["n": 3]); let three = jobs.next(0)!; return [before, jobs.isStopped(one.1), jobs.isStopped(two.1), jobs.isStopped(three.1), jobs.next(0) == nil] }()
+out["let go"] = noted { m in let p = Pressing(); let took = p.take(m, unless: { false }), down = m.down(a, back: home), over = m.drag(to: b); p.end(); let after = [m.drag(to: b), m.down(a, back: home)]; p.drop(); return [took, down, over] + after + [p.take(m, unless: { true })] }
 out["elsewhere"] = [isElsewhere(b, [a, b]), isElsewhere(CGPoint(x: 12, y: 11), [a]), isElsewhere(CGPoint(x: 70, y: 40), [a, b])]
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 `);
@@ -123,11 +134,64 @@ test('the mouse button never stays down, and what is stopped is let go where it 
   assert.deepEqual(got.right.sent, ['right down 10,10 1', 'right up 10,10 1', 'put 1,2']); assert.equal(got.race, true); assert.deepEqual(got.elsewhere, [false, false, true]);
 });
 test('keys go to the one app only, and a click only where the thing itself is', () => {
-  const acting = code.slice(code.indexOf('// MARK: Acting'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, '');
+  const acting = code.slice(code.indexOf('// MARK: Acting'), code.indexOf('// MARK: Staying')).replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(acting, /NSAppleScript|NSPasteboard|URLSession|Process\(/); assert.equal(acting.match(/keyboardEventSource/g).length, 2); assert.match(acting, /event\.postToPid\(pid\)/);
-  const part = (from, to) => acting.slice(acting.indexOf(from), acting.indexOf(to)); assert.match(part('private func middle(', 'private func click('), /isIn\(hit, thing\.element\) else \{ return nil \}/);
-  for (const body of [part('private func click(', 'func drag(_ thing'), part('func drag(_ thing', 'private func state(')]) { // each looks before it presses
+  const part = (from, to) => acting.slice(acting.indexOf(from), acting.indexOf(to)); assert.match(part('private func middle(', 'func click('), /isIn\(hit, thing\.element\) else \{ return nil \}/);
+  for (const body of [part('func click(', 'func drag(_ thing'), part('func drag(_ thing', 'func state(')]) { // each looks before it presses
     const down = body.indexOf('mouse.down('); assert.ok(down > 0); for (const look of ['bring(window)', 'middle(thing)', 'if isBusy { return "person" }', 'has(window)']) assert.ok(body.indexOf(look) > 0 && body.indexOf(look) < down, look);
   }
   assert.match(acting, /leave = \{ mouse\.end\(\); before\(\) \}/); assert.match(acting, /\(mouse \|\| twice\) && !ticks/);
+});
+
+/* ---------------- "serve": one reader that stays ---------------- */
+
+test('lines that come in pieces are put together, and what is no JSON is left out', { skip }, () => {
+  assert.deepEqual(run({ pieces: ['{"n":1,"do":"st', 'op"}\n{"n":2}\n{"n"', ':3}\nnonsense\n[1]\n{"text":"ä\\n"}\n'] }).lines, [[], [{ n: 1, do: 'stop' }, { n: 2 }], [{ n: 3 }, { text: 'ä\n' }]]);
+});
+test('an app stands still a moment after its last change, and gets longer to begin after a step', { skip }, () => {
+  assert.deepEqual(run({ settled: [[10, 9.9, 9.95], [10, 9.8, 9.89], [10, 9.8, 5], [10, 9.6, 5], [10, -1, 3]] }).settled, [false, true, false, true, true]);
+});
+test('a thing is known again by its words and those beside it, whatever was typed or ticked meanwhile', { skip }, () => {
+  const line = (words, v, more = {}) => box('Table', {}, box('Row', {}, use('CheckBox', { id: 1, v }), text(words), use('Button', { id: 2, d: 'Delete', ...more })), box('Row', {}, use('CheckBox', { id: 3, v: '0' }), text('Tea')));
+  const [off, on, other] = run({ signs: [line('Milk', '0'), line('Milk', '1'), line('Bread', '0')] }).signs;
+  assert.deepEqual(off, on); assert.notDeepEqual(off[0], other[0]); assert.notDeepEqual(off[1], other[1], 'the button of another row that has the same name');
+  const [a, b, c, d] = run({ signs: [box('Group', {}, use('TextField', { d: 'Title', v: 'old' })), box('Group', {}, use('TextField', { d: 'Title', v: 'new' })), box('Group', {}, use('TextArea', { v: 'one' })), box('Group', {}, use('TextArea', { v: 'two' }))] }).signs;
+  assert.deepEqual(a, b); assert.notDeepEqual(c, d, 'a box that has no name but its text');
+});
+test('places are parts of the window, and a place outside of it is none', { skip }, () => {
+  const { parts, points } = run({}); assert.deepEqual(parts, [[0.25, 0.25, 0.25, 0.1], [0.25, 0, 0.75, 1]]); assert.deepEqual(points, ['300,150', '100,50', '499,249', 'none', 'none', 'none']);
+});
+test('a step can be a click on a place or words for whatever has the keyboard', { skip }, () => {
+  const { steps } = run({ steps: ['[{"do":"write","text":"Hi"}]', '[{"do":"click","x":0.5,"y":0.25,"twice":true,"right":true}]'] }); assert.deepEqual(steps[0][0].slice(0, 5), ['write', '', '', 0, 'Hi']); assert.equal(steps[1][0][0], 'click'); assert.equal(steps[1][0][10], true);
+});
+test('what is never touched stays so for the reader that stays', { skip }, () => {
+  assert.deepEqual(run({ apps: ['com.1password.1password', 'local.manifest.board', 'com.apple.Terminal', 'com.apple.systempreferences', '', 'org.example.notes'] }).apps, ['never', 'never', 'not here', 'not here', 'no app', '']);
+});
+test('a stop ends what came before it and nothing after, and lets the button go where it went down', { skip }, () => {
+  const got = run({}); assert.deepEqual(got.jobs, [false, true, true, false, true]);
+  assert.deepEqual(got['let go'], { sent: ['down 10,10 1', 'drag 130,70 1', 'drag 10,10 1', 'up 10,10 1', 'put 1,2'], good: [true, true, true, false, false, false] });
+  assert.deepEqual(got.record, [[248, 248, 13, 4, 1, 1, 0, 0], [248, 248, 1, 4, 1, 0, 16, 255]]);
+});
+test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
+  const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
+  const raises = [...staying.matchAll(/kAXRaiseAction/g)]; assert.equal(raises.length, 1); assert.match(staying, /front != seat\.pid, let its = element\(AXUIElementCreateApplication\(front\)/); // only the person's own window, back to where it was
+  for (const by of staying.matchAll(/how = "front"/g)) assert.match(staying.slice(Math.max(0, by.index - 330), by.index), /if card/, 'only when it is no card');
+  const click = staying.slice(staying.indexOf('func click(_ step: Step'), staying.indexOf('func drag(_ thing')); assert.ok(click.indexOf('isFree(place, window)') > 0 && click.indexOf('isFree(place, window)') < click.indexOf('click(place'));
+  const write = staying.slice(staying.indexOf('func write('), staying.indexOf('func key(_ step')); assert.ok(write.indexOf('guard isFree') > 0 && write.indexOf('guard isFree') < write.indexOf('keys(text')); assert.match(write, /!isSecret\(\$0\)/);
+});
+test('it says hello, answers in order, and is gone when the line is closed', { skip }, async () => {
+  const at = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-')), program = path.join(at, 'reader'), place = path.join(at, 's');
+  try {
+    const built = spawnSync('xcrun', ['swiftc', '-swift-version', '5', '-target', 'arm64-apple-macosx14.0', '-o', program, path.join(import.meta.dirname, '..', 'app', 'Reader.swift')], { encoding: 'utf8' }); assert.equal(built.status, 0, built.stderr); assert.doesNotMatch(built.stderr, /warning:/);
+    fs.writeFileSync(path.join(at, 'file'), ''); assert.equal(spawnSync(program, ['serve', '--to', path.join(at, 'file')], { timeout: 10_000 }).status, 1, 'only to a socket');
+    const heard = []; let line, more; const next = async count => { while (heard.length < count) await new Promise(ok => { more = ok; }); };
+    const server = net.createServer(c => { line = c; let rest = ''; c.on('data', d => { rest += d; const all = rest.split('\n'); rest = all.pop(); heard.push(...all.map(l => JSON.parse(l))); more?.(); }); }); await new Promise(ok => server.listen(place, ok));
+    const reader = spawn(program, ['serve', '--to', place]), ended = new Promise(ok => reader.on('exit', ok)), late = setTimeout(() => reader.kill('SIGKILL'), 20_000); await next(1);
+    assert.equal(heard[0].hello, 2); assert.equal(typeof heard[0].allowed, 'boolean');
+    line.write('{"n":1,"do":"warm","app":"local.manifest.board"}\n{"n":2,"do":"dance"}\n{"n":3,"do":"stop"}\n'); await next(4);
+    assert.deepEqual(heard.slice(1), [{ n: 1, ok: false, problem: 'never' }, { n: 2, ok: false, problem: 'unknown' }, { n: 3, ok: true }]);
+    line.write('{"n":4,"do":"see","app":"com.apple.Terminal"}\n{"n":5,"do":"act","app":"org.example.nobody","step":{"do":"press"}}\n'); await next(6);
+    assert.deepEqual(heard.slice(4).map(({ n, ok, problem }) => [n, ok, problem]), [[4, false, 'not here'], [5, false, heard[0].allowed ? 'not open' : 'not allowed']]);
+    line.end(); assert.equal(await ended, 0); clearTimeout(late); server.close();
+  } finally { fs.rmSync(at, { recursive: true, force: true }); }
 });
