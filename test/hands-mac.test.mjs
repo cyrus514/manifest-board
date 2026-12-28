@@ -45,6 +45,18 @@ func noted(_ work: (Mouse) -> [Bool]) -> [String: Any] {
 }
 let a = CGPoint(x: 10, y: 10), b = CGPoint(x: 130, y: 70), home = CGPoint(x: 1, y: 2)
 out["way"] = way(a, b).map(at)
+out["along"] = [2, 3, 100, 240].map { n -> [Double] in let line = (0..<n).map { CGPoint(x: Double($0), y: 1) }, got = way(along: line); return [Double(got.points.count), got.points.last == line.last ? 1 : 0, Double(got.points.count) * got.pause <= 2 ? 1 : 0] }
+let laid = [Lies(number: 9, frame: CGRect(x: 0, y: 0, width: 50, height: 50), hangs: false), Lies(number: 8, frame: CGRect(x: 0, y: 0, width: 40, height: 40), hangs: true), Lies(number: 1, frame: CGRect(x: 0, y: 0, width: 100, height: 100), hangs: false)]
+out["topmost"] = [CGPoint(x: 10, y: 10), CGPoint(x: 45, y: 45), CGPoint(x: 90, y: 90), CGPoint(x: 200, y: 10)].map { Int(topmost(laid, card: 1, at: $0)?.number ?? 0) }
+out["part"] = [isPart(true, ofAnother: false, isOnScreen: false), isPart(false, ofAnother: false, isOnScreen: true), isPart(false, ofAnother: true, isOnScreen: true), isPart(false, ofAnother: false, isOnScreen: false)]
+if let trees = given2["words"] as? [[String: Any]] { out["words"] = trees.map { tree -> [String] in var n = 100; let top = Part(withWords(tree, tree["presses"] as! Int) { at, _ in n += 1; return at < 0 ? nil : n }); top.call(); var all: [String] = []; _ = top.mark(Count()) { part, name, _, _ in all.append(part.role + " " + name) }; return all } }
+out["placed"] = placed([("", CGRect(x: 90, y: 5, width: 10, height: 10)), ("", CGRect(x: 75, y: 5, width: 10, height: 10)), ("tab", CGRect(x: 90, y: 20, width: 10, height: 10)), ("", CGRect(x: 45, y: 45, width: 10, height: 10)), ("", CGRect(x: 0, y: 45, width: 10, height: 10)), ("", CGRect(x: 45, y: 90, width: 10, height: 10))], in: CGRect(x: 0, y: 0, width: 100, height: 100))
+out["many"] = Array(placed((0..<23).map { ("", CGRect(x: $0, y: 0, width: 1, height: 1)) }, in: CGRect(x: 0, y: 0, width: 1000, height: 100)).suffix(13))
+out["whole"] = [0, 1, 2, 3, 9].map(isWhole)
+if let trees = given2["spoken"] as? [[String: Any]] { out["spoken"] = trees.map(spoken) }
+out["maybe"] = ["/System/Applications/Calculator.app"].map { isMaybeWebMade(URL(fileURLWithPath: $0)) }
+out["wheel"] = ["up", "down", "left", "right", "x"].map { w -> [Int] in wheel(w, CGSize(width: 30, height: 20)).map { [Int($0.0), Int($0.1)] } ?? [] }
+out["pictured"] = [#"{"do":"drag","line":[[0.1,0.2],[0.3,0.4]],"with":["shift"]}"#, #"{"do":"key","key":"right","times":10}"#, #"{"do":"key","key":"return","times":10}"#, #"{"do":"key","key":"down","times":1000}"#].map { t -> String in let s = stepsIn("[" + t + "]")![0]; return "\\(s.act) \\(s.line) \\(s.with) \\(s.times)" }
 out["twice"] = noted { m in [1, 2].flatMap { [m.down(a, back: home, times: $0), m.up(a)] } }
 out["dropped"] = noted { m in [m.down(a, back: home), m.drag(to: b), m.up(b), m.up()] }
 out["stopped"] = noted { m in [m.down(a, back: home), m.drag(to: b), m.up(), m.drag(to: b)] }
@@ -66,6 +78,7 @@ out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea",
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
+out["off"] = [isOff("AXStaticText", web: false, enabled: false), isOff("AXStaticText", web: true, enabled: false), isOff("AXRow", web: false, enabled: false), isOff("AXButton", web: false, enabled: true)]
 out["greyed"] = [isGreyed("AXButton", enabled: false), isGreyed("AXButton", enabled: true), isGreyed("AXButton", enabled: nil), isGreyed("AXStaticText", enabled: false)]
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
@@ -128,10 +141,45 @@ test('after a step the same thing is found again, and never another one of its n
   assert.deepEqual(again, [2, -1, 12, -1, -1, 7]);
 });
 test('steps, keys, and how it is seen whether something took', { skip }, () => {
-  const got = run({ steps: ['[]', '{', '[{"do":"type","role":"AXTextField","name":"Title","nth":2,"text":"a","add":true}]', '[{"do":"key","key":"Return","with":["cmd"]}]', JSON.stringify(Array(41).fill({ do: 'wait' }))], keys: ['return', 'pageup', 'a', '7', '', 'f5', 'ab', 'é'] });
+  const got = run({ steps: ['[]', '{', '[{"do":"type","role":"AXTextField","name":"Title","nth":2,"text":"a","add":true}]', '[{"do":"key","key":"Return","with":["cmd"]}]', JSON.stringify(Array(41).fill({ do: 'wait' }))], keys: ['return', 'pageup', 'a', '7', '', 'f5', 'ab', 'é', 'f12', 'f13', '=', '`', '\\'] });
   assert.deepEqual(got.steps, [[], 'bad', [['type', 'AXTextField', 'Title', 2, 'a', true, '', [], '', false, false, []]], [['key', '', '', 0, '', false, 'return', ['cmd'], '', false, false, []]], 'bad']);
-  assert.deepEqual(got.keys, [1, 1, 1, 1, 0, 0, 0, 0]); assert.equal(got.cmd, true);
+  assert.deepEqual(got.keys, [1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1]); assert.equal(got.cmd, true);
   assert.deepEqual(got.took, [true, false, true, false]); assert.deepEqual(got.person, [true, false, true, false]);
+});
+test('a line of places is followed in two seconds at most, and only what goes somewhere is pressed several times', { skip }, () => {
+  const got = run({}); assert.deepEqual(got.along.map(([, end, short]) => [end, short]), Array(4).fill([1, 1]), 'to its very end'); assert.ok(got.along[1][0] > 2 && got.along[3][0] === 239);
+  assert.deepEqual(got.wheel, [[20, 0], [-20, 0], [0, 30], [0, -30], []]);
+  assert.deepEqual(got.pictured, ['drag [[0.1, 0.2], [0.3, 0.4]] ["shift"] 1', 'key [] [] 10', 'key [] [] 1', 'key [] [] 100']);
+  const drag = code.slice(code.indexOf('func drag(_ line:'), code.indexOf('func hover(')); assert.ok(drag.indexOf('isBarred(b') > 0 && drag.indexOf('isBarred(b') < drag.indexOf('mouse.down(')); assert.match(drag, /defer \{ pressing\.drop\(\) \}/); assert.equal(drag.split('isStopped() || !mouse.drag').length, 3, 'it can be stopped at every point');
+});
+test('a click in the picture goes to what hangs on the window there, and never to another document', { skip }, () => {
+  assert.deepEqual(run({}).topmost, [8, 1, 1, 0]);
+  for (const [from, to] of [['func click(_ step: Step', 'func drag(_ thing'], ['func drag(_ line', 'func hover('], ['func hover(', 'func scroll(_ step'], ['func scroll(_ step', 'private func front(']]) { const staying = code.slice(code.indexOf('// MARK: Staying')); const part = staying.slice(staying.indexOf(from), staying.indexOf(to)); assert.ok(part.indexOf('isBarred(') > 0 && part.search(/[ (]aim\(/) > part.indexOf('isBarred('), `${from}: looked at for secrets first, then aimed`); }
+});
+test('a thing that does not name its window counts when macOS shows that window there, and one of another window never does', { skip }, () => {
+  assert.deepEqual(run({}).part, [true, true, false, false]);
+  const barred = code.slice(code.indexOf('private func isBarred('), code.indexOf('private func focus(')); assert.ok(barred.indexOf('whose == seat.pid') < barred.indexOf('isPart(') && barred.indexOf('isPart(') < barred.indexOf('"secret"'), 'secrets are looked for in any case');
+});
+test('words with a name of their own get a mark where hardly anything can be pressed, and nowhere else', { skip }, () => {
+  const word = (d, at = 1) => box('StaticText', { d, '@': at }), drawn = [word('Start'), word('HomePageDraftTitle:One'), word('outside', -1), text('a label'), use('Button', { t: 'Help' }, word('in a button'))];
+  const { words } = run({ words: [box('Window', { presses: 1 }, ...drawn), box('Window', { presses: 3 }, ...drawn), box('Window', { presses: 1 }, box('Group', { d: 'Start', '@': 2 }, word('Start')), word('Two'))] });
+  assert.deepEqual(words[0], ['StaticText Start', 'StaticText HomePageDraftTitle:One', 'Button Help'], 'none outside the window, none inside a button, no mere label'); assert.deepEqual(words[1], ['Button Help'], 'an ordinary app stays as it was'); assert.deepEqual(run({}).off, [false, true, true, false], 'a word that calls itself off can be clicked all the same');
+  assert.deepEqual(words[2], ['StaticText Start', 'StaticText Two'], 'and nothing twice');
+});
+test('a button that says nothing about itself is named by where it lies', { skip }, () => {
+  const { placed, many } = run({}); assert.deepEqual(placed, ['no name, top right, 2nd', 'no name, top right, 1st', 'tab, top right', 'no name, middle', 'no name, left', 'no name, bottom middle']);
+  assert.deepEqual([many[0], many[2], many[10], many[12]], ['no name, top left, 11th', 'no name, top left, 13th', 'no name, top left, 21st', 'no name, top left, 23rd']);
+});
+test('a menu bar that was read too early is read again', { skip }, () => {
+  assert.deepEqual(run({}).whole, [false, false, false, true, true]);
+  const bar = code.slice(code.indexOf('func menuBar()'), code.indexOf('func menuBar()') + 300); assert.match(bar, /isWhole\(bar\.items\.count\) \{ return bar\.items \}/); assert.match(code, /shortcuts = \(all, isWhole\(/);
+});
+test('an app that only has the engine of a browser with it is not waited for when its window speaks without a page', { skip }, () => {
+  const { spoken, maybe } = run({ spoken: [box('Window', { t: 'App' }, box('Group', {}, text('One'), box('Image', { d: 'Two' })), box('Button')), box('Window')] }); assert.deepEqual(spoken, [3, 0]); assert.deepEqual(maybe, [true]);
+  const weigh = code.slice(code.indexOf('func weigh()'), code.indexOf('var isSilent = false')); assert.match(weigh, /pageElement != nil \} \|\|/, 'a page always counts for more');
+});
+test('whether something came of a step also counts what is marked in a list', () => {
+  const trace = code.slice(code.indexOf('struct Trace'), code.indexOf('final class Pressing')); assert.match(trace, /kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute\].*CFHash/);
 });
 test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
   const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });

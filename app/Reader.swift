@@ -346,7 +346,25 @@ extension Walk {
     }
     /// The finished tree, with a name and a number on everything that can be used.
     func marked(_ tree: [String: Any]) -> [String: Any] {
+        var tree = tree
+        if !webMade && pageElement == nil && area == nil, let whole = (tree["@"] as? Int).flatMap({ frame(all[$0]) }) {
+            tree = withWords(tree, drafts.count) { at, role in
+                guard let box = frame(self.all[at]), whole.contains(box), box.width * box.height < whole.width * whole.height / 2 else { return nil }
+                self.drafts.append(("AX" + role, self.all[at], false, false)); return self.drafts.count - 1
+            }
+        }
         let top = Part(tree); top.call(); count.secret = []
+        if let whole = (tree["@"] as? Int).flatMap({ frame(all[$0]) }) { // a button that says nothing about itself
+            var bare: [(part: Part, box: CGRect, said: String)] = []
+            func look(_ part: Part) {
+                if let at = part.at, part.name.isEmpty, !part.types, !drafts[at].web, ["AXButton", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXCheckBox", "AXSwitch"].contains(drafts[at].role), let box = frame(drafts[at].element), whole.contains(CGPoint(x: box.midX, y: box.midY)) {
+                    let it = drafts[at].element, subrole = value(it, kAXSubroleAttribute) as? String ?? ""
+                    if !frames.contains(subrole) { let said = tidy(value(it, kAXRoleDescriptionAttribute) as? String ?? ""), usual = NSAccessibility.Role(rawValue: drafts[at].role).description(with: subrole.isEmpty ? nil : NSAccessibility.Subrole(rawValue: subrole)) ?? ""; bare.append((part, box, said == usual ? "" : said)) }
+                }
+                part.kids.forEach(look)
+            }
+            look(top); for (one, name) in zip(bare, placed(bare.map { ($0.said, $0.box) }, in: whole)) { one.part.name = name }
+        }
         let done = top.mark(count) { part, name, nth, near in
             let it = self.drafts[part.at!], from = part.signs.compactMap { ($0.node["@"] as? Int).map { self.all[$0] } }
             let isSmall = from.count == part.signs.count && part.signs.allSatisfy { $0.size <= 300 }, byItself = part.size <= 300 && !tidy(part.own).isEmpty
@@ -478,6 +496,10 @@ func isWebMade(_ app: URL) -> Bool {
     let engine = app.appendingPathComponent("Contents/Frameworks/Chromium Embedded Framework.framework").path
     return main == "AtomApplication" || main == "BrowserCrApplication" || FileManager.default.fileExists(atPath: engine)
 }
+/// Whether an app only has the engine of a browser with it and is not made like one itself. It may draw its window on its own and never show a page.
+func isMaybeWebMade(_ app: URL) -> Bool { return !["AtomApplication", "BrowserCrApplication"].contains(Bundle(url: app)?.object(forInfoDictionaryKey: "NSPrincipalClass") as? String ?? "") }
+/// How many things in a window have words of their own.
+func spoken(_ tree: [String: Any]) -> Int { return (["t", "d", "v"].contains { tree[$0] != nil } ? 1 : 0) + (tree["k"] as? [[String: Any]] ?? []).reduce(0) { $0 + spoken($1) } }
 func browsers() -> Set<String> { Set(NSWorkspace.shared.urlsForApplications(toOpen: anyPage).compactMap { Bundle(url: $0)?.bundleIdentifier }) }
 
 // MARK: Doing it
@@ -785,16 +807,48 @@ final class Part {
         return out
     }
 }
+/// The buttons and bars that macOS puts around a window. They have no words, and nobody needs them by a number.
+let frames: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton", "AXToolbarButton", "AXIncrementArrow", "AXDecrementArrow", "AXIncrementPage", "AXDecrementPage"]
+/// Names for buttons that have none: what they say they are, or else "no name", and where they lie, so that they can be told apart and found in the picture.
+/// The same ones in the same places get the same names in every look.
+func placed(_ all: [(said: String, box: CGRect)], in whole: CGRect) -> [String] {
+    let part = { (at: CGFloat, from: CGFloat, size: CGFloat) in min(2, max(0, Int((at - from) / max(1, size) * 3))) }
+    let start = all.map { one -> String in
+        let y = part(one.box.midY, whole.minY, whole.height), x = part(one.box.midX, whole.minX, whole.width), spot = y == 1 && x == 1 ? ["middle"] : [["top", "", "bottom"][y], ["left", x == 1 && y != 1 ? "middle" : "", "right"][x]].filter { !$0.isEmpty }
+        return (one.said.isEmpty ? "no name" : one.said) + ", " + spot.joined(separator: " ")
+    }
+    let order = all.indices.sorted { a, b in let (p, q) = (all[a].box, all[b].box); return abs(p.midY - q.midY) > 0.5 ? p.midY < q.midY : p.midX < q.midX } // as one reads
+    return all.indices.map { i in
+        let same = order.filter { start[$0] == start[i] }; if same.count == 1 { return start[i] }; let n = same.firstIndex(of: i)! + 1
+        return start[i] + ", \(n)" + (n % 100 / 10 == 1 ? "th" : [1: "st", 2: "nd", 3: "rd"][n % 10] ?? "th")
+    }
+}
+/// Some apps draw everything themselves and give their buttons out as plain words. When fewer things can be pressed than there are words, pictures and groups with
+/// a name of their own outside of them, those get a mark too, and a press on one is a real click in its middle. An ordinary app gives its labels a value and no name.
+/// `mark` gives the number for one of them, or nil when it is no place to click.
+func withWords(_ tree: [String: Any], _ pressable: Int, _ mark: (Int, String) -> Int?) -> [String: Any] {
+    let isWord = { (node: [String: Any]) in ["StaticText", "Image", "Group"].contains(node["r"] as? String ?? "") && (node["t"] ?? node["d"]) != nil }, kids = { (node: [String: Any]) in node["k"] as? [[String: Any]] ?? [] }
+    func words(_ node: [String: Any]) -> Int { return node["#"] != nil ? 0 : (isWord(node) ? 1 : 0) + kids(node).reduce(0) { $0 + words($1) } }
+    if words(tree) <= pressable { return tree }
+    func go(_ node: [String: Any]) -> [String: Any] {
+        if node["#"] != nil { return node }; var out = node; if isWord(node), let at = node["@"] as? Int, let number = mark(at, node["r"] as? String ?? "") { out["#"] = number; out["x"] = "press" }
+        if !kids(node).isEmpty { out["k"] = kids(node).map(go) }; return out
+    }
+    return go(tree)
+}
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = [] } // `to`: where a drag ends, one or none
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = []; var line: [[Double]] = [], times = 1 } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
     return all.map(stepOf)
 }
 func stepOf(_ s: [String: Any]) -> Step {
-    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, asked: s["asked"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) })
+    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, asked: s["asked"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) },
+        line: (s["line"] as? [[NSNumber]] ?? []).prefix(240).map { $0.map { $0.doubleValue } }, times: repeats.contains((s["key"] as? String ?? "").lowercased()) ? min(100, max(1, (s["times"] as? NSNumber)?.intValue ?? 1)) : 1)
 }
+/// Keys that may be pressed several times in one step: they only go somewhere, or take back letters.
+let repeats: Set<String> = ["up", "down", "left", "right", "pageup", "pagedown", "tab", "delete"]
 /// The thing a step means, looked up again. A step before it may have changed the list: a tick box goes away or gets another name, and the second one
 /// is the first now. So it goes by which one it was at the start (`was`, one of `many` with that name) and what stood beside it. When in doubt it is gone.
 func again(_ step: Step, _ was: (thing: Thing, many: Int)?, _ now: [Thing]) -> Thing? {
@@ -809,7 +863,8 @@ func again(_ step: Step, _ was: (thing: Thing, many: Int)?, _ now: [Thing]) -> T
 /// Whether the person used the mouse or the keyboard just now. What was sent from here counts as use for macOS too, so that is left out.
 func isPerson(idle: Double, sinceOwn: Double) -> Bool { return idle < 0.7 && idle + 0.1 < sinceOwn }
 
-let keyCodes: [String: CGKeyCode] = ["return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121]
+let keyCodes: [String: CGKeyCode] = ["return": 36, "tab": 48, "space": 49, "delete": 51, "escape": 53, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111]
 /// Which key gives a letter depends on the keyboard: "a" is somewhere else on a French one.
 func keyCode(_ key: String) -> CGKeyCode? {
     if let code = keyCodes[key] { return code }
@@ -869,6 +924,18 @@ final class Mouse {
 var mouse = Mouse()
 /// The small steps of a drag. An app takes a jump for no drag at all.
 func way(_ a: CGPoint, _ b: CGPoint) -> [CGPoint] { return (1...12).map { let part = CGFloat($0) / 12; return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
+/// The same along a line of places, and how long to wait after each point: the whole line takes two seconds at most.
+func way(along line: [CGPoint]) -> (points: [CGPoint], pause: Double) {
+    if line.count < 2 { return (line, 0.016) }; if line.count == 2 { return (way(line[0], line[1]), 0.016) }
+    let pairs = line.count - 1, each = max(1, min(4, 120 / pairs)), points = zip(line, line.dropFirst()).flatMap { a, b in (1...each).map { let part = CGFloat($0) / CGFloat(each); return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
+    return (points, min(0.016, 1.4 / Double(points.count)))
+}
+/// Whether a menu bar is worth keeping. An app that has only just started may have no more than the menu with its name, and gets the others a moment later.
+func isWhole(_ menus: Int) -> Bool { return menus >= 3 }
+/// How far the wheel turns, up and down, and to the sides.
+func wheel(_ way: String, _ size: CGSize) -> (Int32, Int32)? {
+    switch way { case "up": return (Int32(size.height), 0); case "down": return (-Int32(size.height), 0); case "left": return (0, Int32(size.width)); case "right": return (0, -Int32(size.width)); default: return nil }
+}
 /// Whether the pointer is where nothing from here has put it. The last event may still be on its way, so the place before it counts too.
 func isElsewhere(_ now: CGPoint, _ mine: [CGPoint]) -> Bool { return !mine.contains { hypot($0.x - now.x, $0.y - now.y) < 4 } }
 /// Which window of which app lies at a point. macOS says so itself, also while the app is busy with a drag and answers nothing.
@@ -1243,6 +1310,12 @@ func isUnseen(_ frame: CGRect, beneath: [CGRect]) -> Bool {
     let steps = (0..<12).map { (CGFloat($0) + 0.5) / 12 }
     return steps.allSatisfy { x in steps.allSatisfy { y in let at = CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y); return beneath.contains { $0.contains(at) } } }
 }
+/// Which window an event at a point is for: the topmost one there that is the card's own or hangs on it, such as a question or a list. `all`: those of the app, from front to back.
+/// Another document that merely lies there is passed over. The picture on the card does not show it either.
+struct Lies { let number: UInt32, frame: CGRect, hangs: Bool }
+func topmost(_ all: [Lies], card: UInt32, at point: CGPoint) -> Lies? { for one in all where one.frame.contains(point) && (one.hangs || one.number == card) { return one }; return nil }
+/// Whether what lies at a point may count as a part of the window that is on top there. `named`: it says so itself.
+func isPart(_ named: Bool, ofAnother other: Bool, isOnScreen: Bool) -> Bool { return named || (isOnScreen && !other) }
 /// What lies at a point of a window, asked of that window alone, also when another one of the same app lies over it. From the window down to the innermost thing.
 func dig(_ window: AXUIElement, _ point: CGPoint) -> [AXUIElement] {
     var line = [window], asked = 0
@@ -1298,7 +1371,7 @@ let wakes = Wakes()
 
 /// One app that the board works in.
 final class Seat {
-    let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, web: Bool, browser: Bool
+    let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, browser: Bool; private(set) var web: Bool; private let isMaybe: Bool
     var shown: [Window] = [], base: [Window] = [] // the last look, and the last one that the board knows
     var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
     var acted = -1.0, began = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
@@ -1310,7 +1383,7 @@ final class Seat {
     private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
     init(_ app: NSRunningApplication, _ id: String, _ pid: pid_t) { // the number comes along, because an app that started itself anew may still be listed without one
         self.app = app; self.id = id; self.pid = pid; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
-        browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false)
+        browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false); isMaybe = web && !browser && (app.bundleURL.map(isMaybeWebMade) ?? false)
         mine = !asks.contains { value(top, $0) as? Bool ?? false }; watch()
     }
     var changed: Double { lock.lock(); defer { lock.unlock() }; return moved }
@@ -1344,6 +1417,10 @@ final class Seat {
         guard browser, let window = shown.first(where: { !$0.isMenu }), window.pageElement == nil else { return false }
         let bars = window.things.filter { !$0.web && ["AXTextField", "AXComboBox"].contains($0.role) }; guard let bar = bars.max(by: { frame($0.element)?.width ?? 0 < frame($1.element)?.width ?? 0 }) else { return false }
         return (value(bar.element, kAXValueAttribute) as? String ?? "").isEmpty
+    }
+    /// An app that only has the engine of a browser with it is taken for an ordinary one when its window says enough without a page, and for a web one as soon as a page is there. True when that has changed.
+    func weigh() -> Bool {
+        if !isMaybe { return false }; let was = web; web = shown.contains { $0.pageElement != nil } || !shown.contains { !$0.isMenu && spoken($0.tree) > 8 }; return was != web
     }
     var isSilent = false // it was waited for long enough, and it describes no page
     private var knew = false, blank = -1.0
@@ -1430,13 +1507,14 @@ final class Seat {
         let some = all.filter { !isDialog($0) }, plain = some.filter { !isSmall($0) } + some.filter(isSmall); let main = plain.first { host == nil || site(page($0)?.host) == site(host) } ?? plain.first
         return (main.map { [$0] } ?? []) + all.filter(isDialog).prefix(4)
     }
+    private var isAgain = false // it is read once more, because it turned out to be of another kind
     /// Reads the windows.
     func look(card: Bool, host: String?, _ most: Double = 6) {
         began = awake(); sawPrivate = false; sawBlocked = false; sawSlow = false; hands = true; quiet = false; inBrowser = browser; webMade = web; keepsKinds = true
         if kinds.count > 80_000 { kinds = [:] }
         known = shown.filter { !$0.isMenu }.map { $0.element }
         shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card || self.card != 0 ? { self.pick($0, host) } : nil)
-        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; learn(); print = glance()
+        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; learn(); if weigh() { kinds = [:]; if !isAgain { isAgain = true; defer { isAgain = false }; return look(card: card, host: host, most) } }; print = glance()
     }
     /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still. First what is there and where, then what it says.
     func glance() -> [[Int]] {
@@ -1487,7 +1565,7 @@ final class Seat {
     }
     /// The menus of the app, without the one with the apple: that belongs to the Mac.
     func menuBar() -> [Item] {
-        if let bar, awake() - bar.at < 20, !bar.items.isEmpty { return bar.items }
+        if let bar, awake() - bar.at < 20, isWhole(bar.items.count) { return bar.items }
         let kids = element(top, kAXMenuBarAttribute).flatMap { value($0, kAXChildrenAttribute) as? [AXUIElement] } ?? [], items = kids.dropFirst().map(item).filter { !$0.name.isEmpty }
         bar = (items, awake()); return items
     }
@@ -1504,7 +1582,7 @@ final class Seat {
         do {
             var all: [Item] = [], line = menuBar(), depth = 0; let end = awake() + 1
             while !line.isEmpty, depth < 3, awake() < end { let next = line.flatMap(items(in:)); all += next.filter { $0.with & 8 == 0 && (!$0.letter.isEmpty || $0.code != nil) }; line = next.filter { $0.letter.isEmpty && $0.code == nil }; depth += 1 }
-            shortcuts = (all, awake())
+            shortcuts = (all, isWhole(menuBar().count) ? awake() : -100)
         }
         return shortcuts?.items.first(where: isIt)
     }
@@ -1536,11 +1614,11 @@ final class Seat {
     func send(_ event: CGEvent?) { guard let event else { return }; if let post = Inner.post { event.setIntegerValueField(CGEventField(rawValue: 40)!, value: Int64(pid)); post(pid, event) } else { event.postToPid(pid) } }
     private static var gesture = Int64(getpid())
     /// A mouse whose events go to one window only. The real pointer stays where it is.
-    func mouse(_ window: UInt32, _ frame: CGRect) -> Mouse {
+    func mouse(_ window: UInt32, _ frame: CGRect, with held: CGEventFlags = []) -> Mouse {
         let mouse = Mouse(); Seat.gesture += 1; let gesture = Seat.gesture; mouse.put = { _ in }
         mouse.send = { [self] kind, at, times in
             guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: at, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left) else { return }
-            aim(event, window, CGPoint(x: at.x - frame.minX, y: at.y - frame.minY)); event.setIntegerValueField(.mouseEventClickState, value: Int64(kind == .mouseMoved ? 0 : times))
+            aim(event, window, CGPoint(x: at.x - frame.minX, y: at.y - frame.minY)); event.flags = held; event.setIntegerValueField(.mouseEventClickState, value: Int64(kind == .mouseMoved ? 0 : times))
             event.setIntegerValueField(CGEventField(rawValue: 58)!, value: gesture); send(event)
         }
         return mouse
@@ -1569,6 +1647,21 @@ final class Reach {
         return .cannotComplete
     }
 
+    /// Where an event at a point of the window has to go: to this window, or to one that hangs on it and lies over it there.
+    struct Aim { let number: UInt32, frame: CGRect, element: AXUIElement?, isOwn: Bool, isOnScreen: Bool }
+    private func aim(_ point: CGPoint, _ window: Window) -> Aim? {
+        guard let card = seat.number(window.element), let own = frame(window.element) else { return nil }
+        let listed = (value(seat.top, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { w in seat.number(w).map { ($0, w) } }; var all: [Lies] = [], isOnScreen = false
+        for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] where w[kCGWindowOwnerPID as String] as? Int == Int(seat.pid) && (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 {
+            guard let number = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, let box = (w[kCGWindowBounds as String] as? [String: Any]).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }) else { continue }; if number == card { isOnScreen = true; break } // what lies beneath it hides nothing
+            // A document says that it is one. What the app does not even list is a sheet, a list or a hint, and smaller than the window it belongs to.
+            let its = listed.first { $0.0 == number }?.1, hangs = its.map { value($0, kAXSubroleAttribute) as? String != kAXStandardWindowSubrole as String } ?? (box.width <= own.width + 40 && box.height <= own.height + 40 && box.intersects(own))
+            all.append(Lies(number: number, frame: box, hangs: hangs))
+        }
+        guard let top = topmost(all + [Lies(number: card, frame: own, hangs: false)], card: card, at: point) else { return nil }
+        return top.number == card ? Aim(number: card, frame: own, element: window.element, isOwn: true, isOnScreen: isOnScreen) : Aim(number: top.number, frame: top.frame, element: listed.first { $0.0 == top.number }?.1, isOwn: false, isOnScreen: true)
+    }
+
     // MARK: What must not be touched
 
     /// The same for one window: another one of this app may lie over it, and would answer instead.
@@ -1583,11 +1676,17 @@ final class Reach {
         return last
     }
     private func above(_ element: AXUIElement) -> [AXUIElement] { var out: [AXUIElement] = [], now: AXUIElement? = element; while let it = now, out.count < 250 { out.append(it); now = parent(it) }; return out }
-    /// What speaks against using what lies at a point: it does not belong to this window, or it holds a secret, or lies in a page that does.
+    private func hit(_ point: CGPoint, _ window: Window, _ aim: Aim) -> AXUIElement? {
+        if aim.isOwn { return hit(point, window) }; let now = hit(point); guard let its = aim.element, !(now.map { isIn($0, its) } ?? false) else { return now }; return dig(its, point).last
+    }
+    /// What speaks against using what lies at a point: it does not belong to this window or to what hangs on it, or it holds a secret, or lies in a page that does.
     private func isBarred(_ point: CGPoint, _ window: Window) -> Bad? {
-        var whose: pid_t = 0; guard let hit = hit(point, window), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return "gone" }
+        guard let aim = aim(point, window) else { return "gone" }
+        var whose: pid_t = 0; guard let hit = hit(point, window, aim), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return "gone" }
         let line = above(hit), isPage = { (e: AXUIElement) in value(e, kAXRoleAttribute) as? String == "AXWebArea" }
-        guard line.contains(where: { CFEqual($0, window.element) }) else { return "gone" }
+        // Some apps name no way from a thing up to its window. macOS has said that this window is on top there, so only a thing that names another window is in the way.
+        let others = (value(seat.top, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter { w in !(aim.element.map { CFEqual($0, w) } ?? false) }
+        guard isPart(line.contains { it in aim.element.map { CFEqual($0, it) } ?? false }, ofAnother: line.contains { it in others.contains { CFEqual($0, it) } }, isOnScreen: aim.isOnScreen) else { return "gone" }
         if line.contains(where: { seat.hidden.contains(Ref($0)) }) || line.prefix(4).contains(where: isSecret) { return "secret" }
         if seat.hidden.contains(where: { frame($0.element)?.contains(point) ?? false }) { return "secret" }
         return line.contains { isPage($0) && (value($0, kAXURLAttribute) as? URL).map(isSecret(page:)) ?? false } ? "secret" : nil
@@ -1609,12 +1708,12 @@ final class Reach {
     // MARK: Events for one window
 
     /// The mouse for one gesture. `stop` lets its button go.
-    private func mouse(_ window: Window) -> Mouse? {
-        guard Inner.place != nil, seat.give(window.element), let number = seat.number(window.element), let box = frame(window.element) else { return nil }
-        let mouse = seat.mouse(number, box); return pressing.take(mouse, unless: isStopped) ? mouse : nil
+    private func mouse(_ window: Window, _ aim: Aim? = nil, with held: CGEventFlags = []) -> Mouse? {
+        guard Inner.place != nil, aim?.isOwn == false && aim?.element.map(seat.give) == true || seat.give(window.element), let number = aim?.number ?? seat.number(window.element), let box = aim?.frame ?? frame(window.element) else { return nil }
+        let mouse = seat.mouse(number, box, with: held); return pressing.take(mouse, unless: isStopped) ? mouse : nil
     }
-    private func click(_ at: CGPoint, _ window: Window, right: Bool, twice: Bool) -> Bad? {
-        guard let mouse = mouse(window) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+    private func click(_ at: CGPoint, _ window: Window, _ aim: Aim? = nil, right: Bool, twice: Bool, with held: CGEventFlags = []) -> Bad? {
+        guard let mouse = mouse(window, aim, with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
         how = "event"; mouse.move(to: at); usleep(15_000)
         for times in twice ? [1, 2] : [1] { guard mouse.down(at, back: at, right: right, times: times) else { return "stopped" }; usleep(20_000); mouse.up(at); if twice && times == 1 { usleep(40_000) } }
         return nil
@@ -1622,7 +1721,11 @@ final class Reach {
     private func middle(_ thing: Thing, _ window: Window) -> CGPoint? {
         for tried in 0..<2 {
             guard let box = frame(thing.element) else { return nil }; let point = CGPoint(x: box.midX, y: box.midY)
-            if isInView(thing, window), let hit = hit(point, window), isIn(hit, thing.element) { return point }
+            if isInView(thing, window), let hit = hit(point, window) {
+                if isIn(hit, thing.element) { return point }
+                // An app that draws everything itself may answer with the window, or with what the thing lies in.
+                if !seat.web, isIn(thing.element, hit), aim(point, window)?.isOwn == true, isBarred(point, window) == nil { return point }
+            }
             if tried == 0 { AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); usleep(120_000) }
         }
         return nil
@@ -1653,7 +1756,7 @@ final class Reach {
     // MARK: The steps
 
     func press(_ thing: Thing, _ window: Window, mouse: Bool, twice: Bool, _ isThere: () -> Bool) -> Bad? {
-        if (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "disabled" }
+        if isOff(thing.role, web: thing.web, enabled: value(thing.element, kAXEnabledAttribute)) { return "disabled" }
         if let box = choice(around: thing.element) { at(thing, window); return isStopped() ? "stopped" : take(box, thing.role == "AXMenuItem" ? thing.name : nil, window) }
         if lifts(thing) { return "front" }; at(thing, window); if isStopped() { return "stopped" }
         let ticks = ["AXCheckBox", "AXSwitch"].contains(thing.role) // these are read back, and a second click would undo the first
@@ -1844,7 +1947,8 @@ final class Reach {
         if step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
             _ = isMain(window); let result = ask(item.element, kAXPressAction); if result == .success || result == .cannotComplete { how = "menu"; return nil }
         }
-        how = "event"; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : ""); return nil
+        how = "event"
+        for i in 0..<step.times { if i > 0 { usleep(12_000); if isStopped() { return "stopped" } }; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : "") }; return nil
     }
     /// The address bar of a browser's window: the widest box above its page.
     private func address(_ window: AXUIElement) -> AXUIElement? {
@@ -1920,10 +2024,10 @@ final class Reach {
     }
     /// A place without a name, such as in a picture.
     func click(_ step: Step, _ window: Window) -> Bad? {
-        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
-        if !step.right, let box = choice(around: hit(place, window)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
+        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }; guard let aim = aim(place, window) else { return "gone" }
+        if !step.right, let box = choice(around: hit(place, window, aim)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
         if card && step.right && window.pageElement == nil { return "front" }
-        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice)
+        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, aim, right: step.right, twice: step.twice, with: flags(step.with))
         return bad ?? (step.right && liftedBy(nil) ? "front" : nil)
     }
     func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
@@ -1936,6 +2040,38 @@ final class Reach {
         if !mouse.up(b) { return "stopped" }
         // Some apps hand a drag over to macOS, and that one follows the real mouse and ends at once. Then nothing in the window has changed.
         return soon(0.8) { [seat] in if seat.changed > began { return true }; let now = looks(); return now.0 != before.0 || now.1 != before.1 } ? nil : "did not work"
+    }
+    /// The same between places without a name, or along a line of them, as somebody draws. Whether anything came of it is seen as after any other step.
+    func drag(_ line: [[Double]], _ window: Window, with held: CGEventFlags) -> Bad? {
+        guard let whole = frame(window.element) else { return "gone" }; let places = line.compactMap { $0.count == 2 ? point($0[0], $0[1], in: whole) : nil }
+        guard places.count == line.count, places.count > 1, let a = places.first, let b = places.last else { return "gone" }; if let bad = isBarred(a, window) ?? isBarred(b, window) { return bad }
+        at(CGRect(origin: a, size: .zero), window); if isStopped() { return "stopped" }
+        guard let mouse = mouse(window, aim(a, window), with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        how = "event"; mouse.move(to: a); usleep(15_000); guard mouse.down(a, back: a) else { return "stopped" }; usleep(places.count == 2 ? 120_000 : 30_000); let (points, pause) = way(along: places)
+        for point in points { if isStopped() || !mouse.drag(to: point) { return "stopped" }; usleep(UInt32(pause * 1_000_000)) }
+        for _ in 0..<(places.count == 2 ? 4 : 1) { if isStopped() || !mouse.drag(to: b) { return "stopped" }; usleep(60_000) } // the rest over it
+        return mouse.up(b) ? nil : "stopped"
+    }
+    /// Only holds the pointer there. The real one stays where it is.
+    func hover(_ step: Step, _ window: Window) -> Bad? {
+        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
+        at(CGRect(origin: place, size: .zero), window); guard let mouse = mouse(window, aim(place, window)) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        how = "event"; for part in [CGFloat(4), 2, 0] { mouse.move(to: CGPoint(x: place.x - part, y: place.y)); usleep(15_000) }; return nil // some only notice a pointer that moves
+    }
+    /// The wheel over one place, for a part of the window that scrolls by itself. Whether it moved is told by what lies there afterwards.
+    func scroll(_ step: Step, _ window: Window) -> Bad? {
+        guard let whole = frame(window.element), let place = step.x.isNaN ? CGPoint(x: whole.midX, y: whole.midY) : point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }; guard let aim = aim(place, window) else { return "gone" }
+        let line = hit(place, window, aim).map(above) ?? [], around = line.first { ["AXScrollArea", "AXWebArea", "AXList", "AXTable", "AXOutline"].contains(value($0, kAXRoleAttribute) as? String ?? "") }
+        let size = around.flatMap(frame).map { $0.intersection(aim.frame).size } ?? CGSize(width: aim.frame.width / 2, height: aim.frame.height / 2); guard let far = wheel(step.way, size) else { return "did not work" }
+        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }
+        guard seat.give(window.element) else { return "did not work" }; how = "event"
+        let bars = [kAXVerticalScrollBarAttribute, kAXHorizontalScrollBarAttribute].compactMap { name in around.flatMap { element($0, name) } }
+        let looks = { () -> [String] in nudge(self.seat.top, window.element); let now = self.hit(place, window, aim); return bars.map { "\(value($0, kAXValueAttribute) ?? 0 as CFNumber)" } + line.prefix(4).map { "\(frame($0) ?? .zero)" } + [now.map { "\(CFHash($0)) \(value($0, kAXValueAttribute).map { "\($0)".hashValue } ?? 0)" } ?? ""] }, before = looks()
+        for _ in 0..<8 {
+            if isStopped() { return "stopped" }
+            if let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: far.0 / 10, wheel2: far.1 / 10, wheel3: 0) { event.location = place; seat.aim(event, aim.number, CGPoint(x: place.x - aim.frame.minX, y: place.y - aim.frame.minY)); seat.send(event); usleep(8_000) }
+        }
+        moved = soon(0.5) { looks() != before }; return nil
     }
     private func front(_ thing: Thing, _ window: Window, _ to: Thing, _ other: Window) -> Bad? { if card { return "did not work" }; how = "front"; return hand.drag(thing, window, to: to, other) }
     /// About one page further: by the bar at the side, else by asking for something that lies a page away, else with the wheel.
@@ -1969,7 +2105,9 @@ struct Trace: Equatable {
         func add(_ it: AXUIElement, _ names: [String]) { var found: CFArray?; if AXUIElementCopyMultipleAttributeValues(it, names as CFArray, AXCopyMultipleAttributeOptions(), &found) == .success, let v = found as? [AnyObject] { for (i, one) in v.enumerated() { all.append(CFGetTypeID(one) == AXValueGetTypeID() ? 0 : (names[i] == kAXChildrenAttribute as String ? "\((one as? [AnyObject])?.count ?? -1)" : "\(one)").hashValue) } } else { all.append(-1) } }
         all.append((value(seat.top, kAXWindowsAttribute) as? [AXUIElement])?.count ?? -1); all.append(seat.opened)
         add(window.element, [kAXTitleAttribute, kAXChildrenAttribute]); if let page = window.pageElement { add(page, [kAXURLAttribute, kAXTitleAttribute, kAXChildrenAttribute]) }
-        if let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) } } else { all.append(0) }
+        if let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) }
+            for name in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] { all += (value(now, name) as? [AXUIElement] ?? []).prefix(60).map { Int(bitPattern: CFHash($0)) } } // which ones of a list are marked
+        } else { all.append(0) }
         if !seat.web && window.all.count <= 160 { for it in window.all { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue) } } // a small window, such as a calculator: all that it says
         // Of a page, what lies around the thing and a few places all over it: what they say, and where they lie, which tells of scrolling and of another size.
         if seat.web, !window.all.isEmpty {
@@ -2010,6 +2148,8 @@ func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
 }
 /// A control that is there and cannot be used now. Whoever chooses what to press has to know that. Plain words and groups often say they are off and mean nothing by it.
 func isGreyed(_ role: String, enabled: Any?) -> Bool { return (enabled as? Bool) == false && ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider"].contains(role) }
+/// Whether a press on it is refused. A mere word of a Mac app that is clicked for want of a button says that it is off, and is not.
+func isOff(_ role: String, web: Bool, enabled: Any?) -> Bool { return (enabled as? Bool) == false && (web || !["AXStaticText", "AXImage", "AXGroup"].contains(role)) }
 /// The box of a terminal inside another app, such as an editor: what is written there runs with Return. Apps made of web pages all draw it with the same part, and that gives its box this class.
 func isTerminal(_ box: AXUIElement) -> Bool { return isTerminal(classes: value(box, "AXDOMClassList") as? [String] ?? []) }
 func isTerminal(classes: [String]) -> Bool { return classes.contains { $0.hasPrefix("xterm") } }
@@ -2147,13 +2287,16 @@ final class Desk {
             default: bad2 = "did not work"
             }
         } else if let window = { if seat.hasNew() { look() }; return near().first }() { // what came with the step before is worked in now, not what lies behind it
-            seat.acted = awake(); if ["key", "write", "click", "pick", "go"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
+            seat.acted = awake(); if ["key", "write", "click", "pick", "go", "drag", "hover"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
             switch step.act {
             case "key": bad2 = reach.key(step, window, look: look)
             case "go": bad2 = reach.go(step, window)
             case "pick": let got = reach.pick(step.path, window); bad2 = got.bad; items = got.items
             case "click": bad2 = reach.click(step, window)
             case "write": bad2 = reach.write(step.text, window, look: look)
+            case "drag": bad2 = reach.drag(step.line, window, with: flags(step.with))
+            case "hover": bad2 = reach.hover(step, window)
+            case "scroll" where !step.x.isNaN || ["left", "right"].contains(step.way): bad2 = reach.scroll(step, window)
             case "scroll" where ["up", "down"].contains(step.way): bad2 = reach.scroll(up: step.way == "up", window)
             default: bad2 = "did not work"
             }
