@@ -4,8 +4,9 @@
 // Then it sees what changed. What happens is said while it happens, Stop ends it at once, and before it sends, deletes or pays the board asks, unless the
 // person said just that.
 import { randomUUID } from 'node:crypto';
+import { keepsOut, machineDeed, saidIt } from './careful.mjs';
 import { VOICE } from './prompt.mjs';
-import { inside, isLoading, isOld, linesSeen, partOf } from './screen.mjs';
+import { DOES, inside, isLoading, isOld, linesSeen, partOf } from './screen.mjs';
 
 const say = (message, more = {}) => Object.assign(new Error(message), { plain: true, ...more });
 const tidy = (text, most = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, most);
@@ -25,16 +26,18 @@ say Adding Buy milk — what you are doing, in at most eight plain words. Your f
 press 12 — a button, link, row, tab, menu item, tick box or text line
 type 13 "Buy milk" — puts the text into that box in place of what is in it. add 13 "…" goes after what is there
 write "Buy milk" — types where the cursor is now, for example after Return made a new line
-key return — or escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or cmd+a
+key return — or escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or a shortcut such as cmd+a
+go example.com — in a browser: opens that page in this window. go "hiking boots" searches the web for it, and go new example.com does it in a new tab. Never type into the address bar yourself
+pick "File > New Folder" — a command from the app's own menu bar at the top of the Mac. It works in every app, also for what has no button. pick "File" lists what is in that menu
 press "Send" — the same by its name, for what will only be there after the step before, such as a button in a dialog or a line of a menu that opens. menu and open can do that too
 open 12 — a double click: opens a file, plays a song. menu 12 — its right-click menu. drag 12 15 — takes one onto the other. A line of text cannot be dragged: write it at its new place, ticked if it was, and then remove the old one, only that one
 scroll down — or up, by a page. scroll 14 — to that thing
 click 410 220 — a place in the picture, in its pixels, only for what has no number. "click 410 220 twice" and "click 410 220 right" work too
 picture — you get a picture of the window with your next look
 wait — it is still loading
-done "Milk and the call to Ada are ticked off. Only the rent is left!" — once you have SEEN in the window that all of it is done. One short sentence, two when there is something to add: what is so now, only what you really did or saw
+done "Milk and the call to Ada are ticked off. Only the rent is left!" — once you have SEEN in the window or in the picture that all of it is done. When a step changed nothing you can see, it is not done. One short sentence, two when there is something to add: what is so now, only what you really did or saw
 ask "There are two lists called Home. Which one?" — only when you cannot know which one is meant and a wrong guess would matter
-error "…" — when it cannot be done here: why, and what the person can do, in one plain sentence
+error "…" — when it cannot be done here: the exact thing that stood in the way, and what the person can do, in one plain sentence. Never just that you cannot
 Text stands in double quotes, on one line, with \\n for a new line and \\" for a quote. Nothing else, not even a word about what you see: a line that is no step is lost.
 
 After your last line you see what changed. Every look costs the person more than a second, so write as many steps as you can foresee in one go, also through a menu or a dialog that opens on the way: press 7, write "Yes, gladly", press "Send". A step that finds nothing stops there and does no harm. Stop only when you cannot know what comes next, such as which things a page will show. Never write "done" in the same answer as a step.
@@ -48,7 +51,7 @@ How to work:
 - When what you need is not in view, go there: a page or list by its name, the search box, scrolling.
 - New things go where such things are, in the same form: a new task after the last task, as a task. In an editor made of lines: press the last line, key end, key return, then write. Often / opens a menu of what a line can be, and key return takes the first one.
 - To delete a thing or change what it is, its right-click menu (menu 12) often has it.
-- If a step did not work or nothing changed, do not repeat it. Take another way: the menu, a key, a double click, the picture and click. Menus that the Mac itself draws, of a right click or of a choice box, cannot open here: use the app's own buttons and shortcuts, or press the choice box's line and write the first letters of the choice. Give up only after three different ways.
+- If a step did not work or nothing changed, do not repeat it. Take another way: the menu, a key, a double click, the picture and click. Menus that the Mac itself draws, of a right click or of a choice box, cannot open here: use pick, the app's own buttons and shortcuts, or press the choice box's line and write the first letters of the choice. Give up only after three different ways.
 - A step that sends, posts, shares, invites, buys, pays, orders, deletes or signs in or out begins with "final", as in: final press 15. Only when the task asks for it, and it is the last line of its answer.
 - Never type a password, a code or a card number, never change security or payment settings, and never agree to terms.
 
@@ -82,26 +85,35 @@ const SUMS = /^(?:all clear|clear entry|ac|ce)$/i;
 /** Buttons that only keep or close what the person asked for. */
 const HARMLESS = /^(?:save|add|create|done|ok(?:ay)?|close|back|next|new|open|edit|rename|move|set|update|apply|insert)\b/i;
 /** What a step would do that cannot be taken back: 'pay', 'send', 'delete', 'account' or null. A task called "Pay the rent" in a list is no such thing, its button "Pay" is. */
-export function deedOf(step, last = null) {
+export function deedOf(step, last = null, { app = '', typed = '' } = {}) {
+  const machine = machineDeed(step, app, { typed }); if (machine === 'run') return 'run';
+  if (step.do === 'go') return DOES.test(partAfterHost(step.text)) ? 'account' : null;
+  if (step.do === 'pick') return deedOf({ do: 'press', final: step.final, thing: { role: 'AXMenuItem', name: step.path.at(-1) } });
   if (step.do === 'key') {
     if (step.key === 'return' && (step.with?.includes('cmd') || step.with?.includes('ctrl') || (last?.do === 'type' && TALKS.test(last.thing.name)))) return 'send';
-    return (step.key === 'delete' && (step.with?.includes('cmd') || step.final)) || (step.key === 'q' && step.with?.includes('cmd')) ? 'delete' : step.final ? 'account' : null;
+    return (step.key === 'delete' && (step.with?.includes('cmd') || step.final)) || (step.key === 'q' && step.with?.includes('cmd')) || (step.key === 'w' && step.with?.includes('cmd') && step.with.length > 1) ? 'delete' : step.final ? 'account' : null;
   }
+  if (machine === 'setting' && step.do !== 'press') return machine;
   if (step.do === 'drag') return DEEDS.delete.test(step.to.name) && step.to.name.split(/\s+/).length <= 6 ? 'delete' : step.final ? 'account' : null;
   if (step.do !== 'press') return null; const { role } = step.thing; const name = shownAs(step.thing); const short = [...new Set([step.thing.name, name])].filter((n) => n.split(/\s+/).length <= 6);
   if (SUMS.test(name)) return null; if (NAMED.has(role)) for (const kind of ['pay', 'delete', 'send', 'account']) if (short.some((n) => DEEDS[kind].test(n))) return kind;
-  return step.final && !HARMLESS.test(name) ? 'account' : null;
+  return machine || (step.final && !HARMLESS.test(name) ? 'account' : null);
 }
+/** What of an address says what it does. */
+const partAfterHost = (text) => String(text).replace(/^https?:\/\//i, '').replace(/^[^/?#]*/, '');
 /** Whether the person has to be asked first. `granted` are the kinds they said yes to in this task. */
 export function mustAsk(kind, step, { said = '', mode = 'ask', granted = new Set() } = {}) {
-  if (!kind) return false; if (kind === 'pay') return true; if (mode === 'free' || granted.has(kind)) return false;
+  if (!kind) return false; if (['pay', 'run'].includes(kind)) return true; if (mode === 'free' || granted.has(kind)) return false;
+  if (kind === 'setting') return !saidIt(shownAs(step.thing), said);
   if (ASKED[kind]?.test(said)) return false;
   // "Accept the invitation", "sign out of it": the very word on the button was said.
   const own = kind === 'account' && step.thing?.name.match(DEEDS.account)?.[0]; return !(own && rx(own.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(said));
 }
-export function questionFor(kind, step, app) {
+export function questionFor(kind, step, app, typed = '') {
+  if (kind === 'run') return `Run “${tidy(typed, 200)}” in ${app}?`; if (step.do === 'go') return `Open “${tidy(step.text, 100)}” in ${app}? That may do something there`;
+  if (step.do === 'pick') return `Choose “${tidy(step.path.at(-1), 60)}” in the menu of ${app}?`;
   if (step.do === 'key') return `Press ${shortKey(step).replace(/\+/g, ' and ').replace(/^./, (c) => c.toUpperCase())} in ${app}?${kind === 'send' ? ' That may send it' : ''}`;
-  const name = tidy(shownAs(step.thing), 60); if (step.do === 'drag') return `Move “${name}” to “${tidy(step.to.name, 60)}” in ${app}?`; return kind === 'pay' ? `Press “${name}” in ${app}? That can cost money` : `Press “${name}” in ${app}?`;
+  const name = tidy(shownAs(step.thing), 60); if (step.do === 'type') return `Write “${tidy(step.text, 60)}” into “${name}” in ${app}?`; if (step.do === 'drag') return `Move “${name}” to “${tidy(step.to.name, 60)}” in ${app}?`; return kind === 'pay' ? `Press “${name}” in ${app}? That can cost money` : `Press “${name}” in ${app}?`;
 }
 
 /* ---------------- What Claude writes ---------------- */
@@ -111,6 +123,12 @@ const HOLDS = { cmd: 'cmd', command: 'cmd', meta: 'cmd', shift: 'shift', alt: 'a
 const numberOf = (v) => (/^#?\d+$/.test(String(v)) ? Number(String(v).replace('#', '')) : null);
 const textIn = (rest) => { const m = rest.match(/"((?:[^"\\]|\\.)*)"?\s*$/s); if (!m) return rest.trim(); try { return JSON.parse(`"${m[1].replace(/\n/g, '\\n').replace(/\t/g, '\\t')}"`); } catch { return m[1].replace(/\\n/g, '\n').replace(/\\(.)/g, '$1'); } };
 const none = (why) => ({ do: 'none', why });
+/** Where "go" leads: { text, url? }, or { why }. What is no address is searched for, as in every address bar. Scripts and the browser's own pages are no places to go to. */
+export function addressIn(given) {
+  const text = tidy(given, 2000); if (!text) return { why: 'going nowhere' }; const full = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:[/?#]|$)/i.test(text) ? `http://${text}` : /^[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]\S*)?$/u.test(text) ? `https://${text}` : text;
+  if (/^https?:\/\/\S+$/i.test(full)) { try { const url = new URL(full); return url.username || url.password ? { why: 'an address with a password in it' } : { text, url: url.href }; } catch { return { why: `the address ${tidy(text, 60)}, which is none` }; } }
+  return /^[a-z][a-z0-9+.-]*:\S/i.test(text) ? { why: `the address ${tidy(text, 40)}. Only web pages can be opened` } : { text };
+}
 /** One line as the board does it: a step, { say } | { done } | { ask } | { error }, { do: 'none', why } when it cannot be done, or null when the line says nothing.
     `thingAt` finds a thing by its number, `picture` is the size of the last picture Claude was shown. */
 export function lineStep(line, thingAt, picture = null) {
@@ -122,6 +140,8 @@ export function lineStep(line, thingAt, picture = null) {
     const parts = rest.replace(/["']/g, '').toLowerCase().split(/\s*\+\s*/).map((p) => p.trim()); const last = parts.pop(); const key = SAME[last] || last; const held = [...new Set(parts.map((w) => HOLDS[w]).filter(Boolean))];
     return KEYS.has(key) || (/^[a-z0-9]$/.test(key) && held.some((h) => h !== 'shift')) ? { do: 'key', key, ...(held.length && { with: held }), ...final } : none(`the key ${tidy(rest, 20)}, which is not one of them`);
   }
+  if (what === 'go') { const fresh = /^new\b(?!\s*$)/i.test(rest); const to = addressIn(textIn(fresh ? rest.replace(/^new\s+/i, '') : rest)); return to.why ? none(to.why) : { do: 'go', text: to.text, ...(to.url && { url: to.url }), ...(fresh && { tab: true }), ...final }; }
+  if (what === 'pick') { const path = textIn(rest.replace(/[“”]/g, '"')).split(/\s*(?:>|›|→|»)\s*/).map((p) => tidy(p, 120)).filter(Boolean).slice(0, 5); return path.length ? { do: 'pick', path, ...final } : none('a menu without a name'); }
   if (what === 'write') { const text = textIn(rest).slice(0, TYPED_AT_ONCE); return text ? { do: 'write', text, ...final } : none('writing nothing'); }
   if (what === 'click') {
     const m = rest.match(/^\(?(\d+(?:\.\d+)?)[,\s]+(\d+(?:\.\d+)?)\)?(.*)$/); if (!m) return none('a click without a place'); if (!picture) return none('a click into a picture it was not shown. "picture" gets one');
@@ -143,14 +163,27 @@ export function calledSo(name, things, before = new Set()) {
 }
 const plain = (text) => String(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 /** For the reader: what it looks the thing up by. */
-export const wire = (s) => (s.thing ? { do: s.do, role: s.thing.role, name: s.thing.name, nth: s.thing.nth, ...(s.do === 'type' && { text: s.text, ...(s.add && { add: true }) }), ...(s.twice && { twice: true }), ...(s.by && { by: s.by }), ...(s.to && { to: { role: s.to.role, name: s.to.name, nth: s.to.nth } }) } : { do: s.do, ...(s.key && { key: s.key }), ...(s.with && { with: s.with }), ...(s.way && { way: s.way }), ...(s.do === 'write' && { text: s.text }), ...(s.do === 'click' && { x: s.x, y: s.y, ...(s.twice && { twice: true }), ...(s.right && { right: true }) }) });
+export const wire = (s) => (s.thing ? { do: s.do, role: s.thing.role, name: s.thing.name, nth: s.thing.nth, ...(s.do === 'type' && { text: s.text, ...(s.add && { add: true }) }), ...(s.twice && { twice: true }), ...(s.by && { by: s.by }), ...(s.to && { to: { role: s.to.role, name: s.to.name, nth: s.to.nth } }) } : { do: s.do, ...(s.key && { key: s.key }), ...(s.with && { with: s.with }), ...(s.way && { way: s.way }), ...(s.do === 'write' && { text: s.text }), ...(s.do === 'go' && { text: s.text, ...(s.url && { url: s.url }), ...(s.tab && { tab: true }) }), ...(s.do === 'pick' && { path: s.path }), ...(s.do === 'click' && { x: s.x, y: s.y, ...(s.twice && { twice: true }), ...(s.right && { right: true }) }) });
 
 const same = (a, b) => a && b && a.role === b.role && a.name === b.name && a.nth === b.nth;
-const WHY = { gone: 'it was not there any more', 'did not work': 'the app did not take it', 'moved on': 'the app shows another page now', person: 'the person was using the app', never: 'the board may not touch that', private: 'the board may not write into that', slow: 'the app did not answer in time', 'not here': 'it is not in this window', 'no window': 'the app shows no window now', stopped: 'it was stopped' };
+const WHY = { gone: 'it was not there any more', 'did not work': 'the app did not take it', 'moved on': 'the app shows another page now', person: 'the person was using the app', never: 'the board may not touch that', private: 'the board may not write into that', slow: 'the app did not answer in time', 'not here': 'it is not in this window', disabled: 'it is greyed out there', secret: 'it holds a password or a secret, which stays the person\'s own', 'no keyboard': 'the window did not take the keyboard', 'not typed': 'the words did not arrive in it', front: 'the Mac draws that menu itself, and it cannot open here. Use pick, a shortcut or another button', 'no menu': 'the menu bar has nothing called that', 'no page': 'the page did not open', 'no address': 'this window has no place for an address', 'no window': 'the app shows no window now', stopped: 'it was stopped' };
+/** The same for the person, when it has to end there. */
+const STOOD = {
+  gone: (app, what) => `${what || 'what the board wanted to press'} was not there any more`, disabled: (app, what) => `${what || 'that'} is greyed out there`, secret: () => 'that place holds a password or a secret, and the board stays out of those', 'no keyboard': () => 'its window did not take the keyboard while it lies behind the board',
+  'not typed': (app, what) => `the words did not arrive in ${what || 'its text box'}`, front: () => 'the Mac opens that menu only in front of the board. Press Use on the card and do this one step yourself', 'no menu': () => 'its menu bar has no such command', 'no page': () => 'the page did not open', 'moved on': (app) => `${app} went to another page meanwhile`, slow: (app) => `${app} did not answer in time`, 'no window': () => 'its window is gone',
+};
+/** Why it came no further, from the last steps: what stood in the way, or that the app took them and nothing came of it. */
+export function whyStuck(steps, app) {
+  const last = steps.findLast((s) => s.problem || DOING(s)); const what = last?.thing ? `“${tidy(shownAs(last.thing), 40)}”` : '';
+  if (last?.problem) return `That did not work in ${app}: ${STOOD[last.problem]?.(app, what) || `it did not take ${what || 'the last step'}`}`; return last ? `${app} took ${what || 'the last step'}, but nothing in its window changed` : `The board found no way to do that in ${app}`;
+}
+/** Steps after which something should be seen. */
+const DOING = (s) => !['wait', 'scroll', 'none', 'picture'].includes(s.do) && !(s.do === 'pick' && s.path.length === 1) && !(s.do === 'key' && s.key === 'c' && s.with?.includes('cmd'));
 const named = (s) => JSON.stringify(tidy(shownAs(s.thing), 120).replace(/<\/?(?:screen|task|about)>/gi, ''));
-const did = (s) => (s.do === 'none' ? s.why : s.do === 'wait' ? 'waited' : s.do === 'write' ? `wrote ${JSON.stringify(tidy(s.text, 80))}` : s.do === 'click' ? `clicked ${s.right ? 'right ' : ''}${s.twice ? 'twice ' : ''}in the picture` : s.do === 'key' ? `pressed the key ${shortKey(s)}` : s.way ? `scrolled ${s.way}` : s.do === 'drag' ? `dragged ${named(s)} onto ${named({ thing: s.to })}` : `${s.twice ? 'double clicked' : { press: 'pressed', type: 'typed into', menu: 'opened the menu of', scroll: 'scrolled to' }[s.do]} ${named(s)}`);
+const did = (s) => (s.do === 'none' ? s.why : s.do === 'wait' ? 'waited' : s.do === 'write' ? `wrote ${JSON.stringify(tidy(s.text, 80))}` : s.do === 'click' ? `clicked ${s.right ? 'right ' : ''}${s.twice ? 'twice ' : ''}in the picture` : s.do === 'key' ? `pressed the key ${shortKey(s)}` : s.do === 'go' ? `opened ${JSON.stringify(tidy(s.text, 120))}${s.tab ? ' in a new tab' : ''}` : s.do === 'pick' ? (s.path.length === 1 ? `looked into the menu ${JSON.stringify(s.path[0])}` : `chose ${JSON.stringify(s.path.join(' > '))} in the menu bar`) : s.way ? `scrolled ${s.way}` : s.do === 'drag' ? `dragged ${named(s)} onto ${named({ thing: s.to })}` : `${s.twice ? 'double clicked' : { press: 'pressed', type: 'typed into', menu: 'opened the menu of', scroll: 'scrolled to' }[s.do]} ${named(s)}`);
 /** What was done in one answer, and what was not. */
-export const wentOf = (steps) => steps.map((s) => (s.problem ? `Not done: ${did(s)}, because ${WHY[s.problem] || 'it did not work'}. The lines after it were left` : s.do === 'none' ? `Not possible: ${s.why}. The lines after it were left` : `Done: ${did(s)}`)).join('\n');
+export const wentOf = (steps) => steps.map((s) => (s.problem ? // what its menu has goes along when a name in it was not right
+  `Not done: ${did(s)}, because ${WHY[s.problem] || 'it did not work'}. The lines after it were left` : s.do === 'none' ? `Not possible: ${s.why}. The lines after it were left` : `Done: ${did(s)}`) + (s.items?.length ? `\nThat menu has: ${s.items.map((i) => inside(tidy(i, 80))).join(' | ')}` : '')).join('\n');
 /** Only what is new in a window: "- " was there, "+ " is there now, with the line above it when that did not change. Null when so much is new that all of it says it better. */
 export function changesIn(was, now) {
   if (was.length * now.length > 4_000_000) return null; let from = 0; while (from < was.length && from < now.length && was[from] === now[from]) from += 1; let end = 0; while (end < was.length - from && end < now.length - from && was.at(-1 - end) === now.at(-1 - end)) end += 1;
@@ -169,6 +202,8 @@ export function createPlaces(ask) {
 }
 /** What the page could not tell counts as unknown, but a mistake of ours in asking may not stay unseen. */
 const nothing = (error) => { console.error('The page could not be asked:', error); return null; };
+/** Hardly any words to go by, as in a game or a drawing app: then the picture has to say what is there. */
+const isThin = (look) => look.things.numbers.length < 5 || (look.things.numbers.length < 8 && look.windows.reduce((n, w) => n + w.text.length, 0) < 200);
 const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 400)).filter(Boolean).slice(0, 40).join('\n').slice(0, 6000).replace(/<\/?(?:screen|task|about)>/gi, '');
 
 /* ---------------- One task after the other ---------------- */
@@ -219,7 +254,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
 
   async function work(job) {
     check(job); tell(job, { state: 'working', say: `Looking at ${job.app}` }); const { body, seen: first } = await reach(job); const began = clock(); const until = () => began + WORK_MS + job.asked;
-    const steps = []; let brain = null; let level = quick; const granted = new Set(); let last = null; let sized = null; let wantsPicture = false; let bare = false;
+    const steps = []; let brain = null; let level = quick; const granted = new Set(); let last = null; let sized = null; let wantsPicture = false; let bare = false; let typed = ''; let unproven = []; let pushed = false; let acted = false;
     /** Does one line after the other while Claude is still writing. After one that did not work the rest is left: it was meant for another window. */
     function doer() {
       const mine = []; let out = null; let broken = false; let chain = Promise.resolve(); let rest = ''; let error = null;
@@ -232,13 +267,15 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
           const before = new Set(seen.things.numbers); let hit; for (let i = 0; i < 3; i += 1) { seen = await body.see(waits.settle); check(job); hit = calledSo(s.called, seen.things.numbers.map((no) => ({ ...body.thing(no), no })), before); if (hit !== undefined) break; await pause(waits.look / 2); }
           if (!hit) { mine.push(none(hit === null ? `several things are called ${JSON.stringify(s.called)}` : `nothing is called ${JSON.stringify(s.called)}`)); broken = true; return; } s.thing = body.thing(hit.no); delete s.called;
         }
-        const kind = deedOf(s, last); if (mustAsk(kind, s, { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) {
-          const yes = await askPerson(job, questionFor(kind, s, job.app)); if (!yes && job.more.length) { mine.push(none('they said something new instead of yes')); broken = true; return; }
-          if (!yes) throw say(`Left it there, so that was not done in ${job.app}. ${what(steps)}`, { declined: true }); if (kind !== 'pay') { granted.add(kind); if (kind === 'delete') granted.add('account'); }
+        const off = keepsOut(s, body.id, seen.windows[0]?.title); if (off) { mine.push(none(off)); broken = true; return; }
+        const kind = deedOf(s, last, { app: body.id, typed }); if (mustAsk(kind, s, { said: `${job.said} ${job.said ? '' : job.task}`, mode: mode(), granted })) {
+          const yes = await askPerson(job, questionFor(kind, s, job.app, typed)); if (!yes && job.more.length) { mine.push(none('they said something new instead of yes')); broken = true; return; }
+          if (!yes) throw say(`Left it there, so that was not done in ${job.app}. ${what(steps)}`, { declined: true }); if (!['pay', 'run'].includes(kind)) { granted.add(kind); if (kind === 'delete') granted.add('account'); }
         }
         // An app can take a press and do nothing with it. The second time it is a real click.
         if (s.do === 'press' && !s.twice && job.idle?.some((was) => same(was.thing, s.thing))) s.by = 'mouse';
-        const got = await body.act(wire(s), (at) => onHand({ id: job.id, item: job.item, at, does: s.do })); if (got.ok === false) { s.problem = got.problem || 'did not work'; broken = true; } else if (s.do !== 'scroll') last = s;
+        const got = await body.act(wire(s), (at) => onHand({ id: job.id, item: job.item, at, does: s.do })); if (got.ok === false) { s.problem = got.problem || 'did not work'; broken = true; } else if (s.do !== 'scroll') last = s; if (Array.isArray(got.items)) s.items = got.items.slice(0, 60).map(String); if (got.blind) wantsPicture = true; s.seen = got.changed === true || (s.do === 'type' && !got.blind); // the reader looks whether the words stand in the box
+        if (!s.problem) typed = s.do === 'write' ? typed + s.text : s.do === 'type' ? s.text : ['go', 'pick'].includes(s.do) || (s.do === 'key' && ['return', 'escape'].includes(s.key)) ? '' : typed;
         mine.push(s); steps.push(s); log?.({ step: did(s), problem: s.problem, how: got.how, took: got.took }); check(job);
       }
       const add = (text) => { chain = chain.then(() => one(text)).catch((e) => { error ||= e; }); };
@@ -254,23 +291,28 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
         for (let i = 0; i < 8 && isLoading(seen); i += 1) { await pause(waits.look); check(job); seen = await body.see(waits.settle); shown = linesSeen(seen); input = input && null; }
         if (!brain) { brain = mind.open(spec(level)); input = start(steps.length ? `\nSomebody quicker began with this and got stuck. What was done so far:\n${wentOf(steps.slice(-20))}\nThe window now:` : ''); }
         // Hardly any words, words that may be old, or lost: then the picture says more.
-        bare = seen.things.numbers.length < 5; const eyes = wantsPicture || ((bare || isOld(seen)) && !sized) || (level === strong && !sized) ? await lookAtIt() : null; const asked = wantsPicture; wantsPicture = false;
+        bare = isThin(seen); const eyes = wantsPicture || ((bare || isOld(seen)) && !sized) || (bare && acted) || (level === strong && !sized) ? await lookAtIt() : null; const asked = wantsPicture; wantsPicture = false; if (eyes) unproven = []; // now it can be seen
         const words = `${input}${eyes ? `\n\nThe picture shows the window now. It is ${eyes.w} wide and ${eyes.h} high.` : asked ? '\n\nThere is no picture of this window.' : ''}`; const hand = doer(); const from = clock();
         const answer = await brain.say(words, { on: hand.on, picture: eyes?.data || null, most: Math.max(5000, until() - clock()) }); let { steps: mine, out } = await hand.end(); check(job); log?.({ round, model: level.model, first: answer.first, took: answer.took, did: clock() - from, read: words.length, wrote: answer.text, usage: answer.usage });
         const more = job.more.splice(0); if (more.length) { out = null; unsure = 0; }
         if (out?.error || out?.ask) { if (out.error && level !== strong && !mine.length) { brain.close(); brain = null; level = strong; sized = null; continue; } throw say(out.error || out.ask, { asks: Boolean(out.ask) }); }
-        if (out?.done && !mine.length) return out.done;
-        const was = shown; seen = await body.see(waits.settle); shown = linesSeen(seen); check(job); const news = changesIn(was, shown); const idle = news === '' && mine.some((s) => !['wait', 'scroll'].includes(s.do)); job.idle = idle ? mine.filter((s) => s.do === 'press' && !s.problem) : null;
+        if (out?.done && !mine.length) {
+          if (!unproven.length) return out.done;
+          // Nobody has seen anything come of it, and there is no picture either. Then it is not said.
+          if (pushed) throw say(`${whyStuck(unproven, job.app)}. So the board cannot say that it worked`);
+          pushed = true; input = `You wrote "done", but nothing in the window changed after this:\n${wentOf(unproven)}\nTake another way. If there is none, write error and say what stood in the way.`; continue;
+        }
+        const was = shown; seen = await body.see(waits.settle); shown = linesSeen(seen); check(job); const news = changesIn(was, shown); const idle = news === '' && mine.some((s) => s.do === 'none' || DOING(s)); job.idle = idle ? mine.filter((s) => s.do === 'press' && !s.problem) : null; const doing = mine.filter((s) => DOING(s) && !s.problem); acted = doing.length > 0; if (news !== '' || doing.at(-1)?.seen) { unproven = []; if (acted) pushed = false; } else if (acted) { unproven.push(...doing); wantsPicture = true; } // the words show nothing of it, perhaps the picture does
         const bad = mine.some((s) => s.problem || s.do === 'none'); odd = bad || idle ? odd + 1 : mine.length ? 0 : odd; unsure = mine.length || wantsPicture || out ? 0 : unsure + 1;
         if ((odd >= STUCK || unsure) && level !== strong) { brain.close(); brain = null; level = strong; sized = null; odd = 0; unsure = 0; job.more.unshift(...more); tell(job, { say: `Thinking harder about ${job.app}` }); continue; }
-        if (odd > 5 || unsure > 1) throw say(mine.some((s) => s.problem === 'person') ? `You are using ${job.app} yourself, so the board stopped. ${what(steps)}` : `${job.app} did not do what the board asked of it. ${what(steps)}`);
+        if (odd > 5 || unsure > 1) throw say(mine.some((s) => s.problem === 'person') ? `You are using ${job.app} yourself, so the board stopped. ${what(steps)}` : `${whyStuck(steps, job.app)}. ${what(steps)}`);
         input = `${more.length ? `They just said, while you worked: ${more.map((m) => JSON.stringify(m)).join(', then ')}. That is part of the task now, and counts more than what they said before.\n\n` : ''}${wentOf(mine) || (more.length ? 'Nothing was done since.' : 'You wrote no step.')}\n\n${out?.done ? 'You wrote "done" before you saw the result. ' : ''}${news === '' ? `The window shows nothing new.${idle ? ' Perhaps it needs another way.' : ''}` : news === null ? `The window now:\n${partOf(seen)}` : `What changed in the window:\n${inside(news)}`}`;
       }
       throw say(`That was too much for one go in ${job.app}. ${what(steps)} Say "go on" to continue`);
     } finally { if (seen) { glances.delete(job.item || job.app); glances.set(job.item || job.app, { at: clock(), text: linesSeen(seen).join('\n').slice(0, 6000) }); if (glances.size > 8) glances.delete(glances.keys().next().value); } brain?.close(); job.body = null; onHand({ id: job.id, item: job.item, at: null }); mind.ready(spec(quick)); }
   }
   /** What was done when it ends early. Nobody may believe that nothing happened. */
-  const what = (steps) => { const all = steps.filter((s) => !s.problem && (['press', 'type', 'drag'].includes(s.do))); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key'].includes(s.do)) ? 'Before that it typed or clicked in it' : 'Nothing was changed'; };
+  const what = (steps) => { const all = steps.filter((s) => !s.problem && (['press', 'type', 'drag'].includes(s.do))); return all.length ? `Before that it used ${[...new Set(all.map((s) => `“${tidy(s.thing.name, 40)}”`))].slice(-4).join(', ')}` : steps.some((s) => !s.problem && ['write', 'click', 'key', 'go', 'pick'].includes(s.do)) ? 'Before that it typed or clicked in it' : 'Nothing was changed'; };
 
   return {
     /** What the windows showed when the board last worked in them, by card. */

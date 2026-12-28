@@ -8,12 +8,12 @@ export const MOST_AN_HOUR = 1000;
  * browser, null is the one that suits best (server/browsers.mjs).
  * apps: where an app of this Mac opens, on the board or only in its own window. pause: how long the board waits, when the person stops talking, before it
  * takes the sentence for finished. hands: when Claude does something in an app of theirs, 'ask' asks before it sends or deletes what they did not say in so
- * many words, 'free' only before it pays. */
+ * many words, 'free' only before it pays or runs a command. */
 const PLAIN = { asksPerHour: null, sites: 'window', browser: null, apps: 'board', pause: 'normal', hands: 'ask' };
 /** Files without this number kept 'browser' for everybody who had changed any setting, so there it is no choice of theirs. */
 const FORM = 2;
 const FITS = { asksPerHour: (v) => v === null || (Number.isInteger(v) && v >= 1 && v <= MOST_AN_HOUR), sites: (v) => ['browser', 'window', 'board'].includes(v), apps: (v) => v === 'board' || v === 'own', pause: (v) => ['short', 'normal', 'long'].includes(v), hands: (v) => v === 'ask' || v === 'free', browser: (v) => v === null || (typeof v === 'string' && /^[\w .-]{2,40}$/.test(v)) };
-const WHY = { asksPerHour: `The limit can be from 1 to ${MOST_AN_HOUR} questions an hour, or none`, sites: 'Websites open in the browser or on the board', browser: 'That is not the name of a browser', apps: 'Apps open on the board or in their own window', pause: 'The pause is short, normal or long', hands: 'It asks before it sends or deletes, or only before it pays' };
+const WHY = { asksPerHour: `The limit can be from 1 to ${MOST_AN_HOUR} questions an hour, or none`, sites: 'Websites open in the browser or on the board', browser: 'That is not the name of a browser', apps: 'Apps open on the board or in their own window', pause: 'The pause is short, normal or long', hands: 'It asks before it sends or deletes, or only before it pays or runs a command' };
 const say = (message) => Object.assign(new Error(message), { plain: true });
 
 export function createSettings({ dataDir }) {

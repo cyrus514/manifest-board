@@ -90,7 +90,7 @@ const NUMBERS = /\b\d(?:[ -]?\d){12,18}\b/g;
 const veil = (text) => hide(text).replace(NUMBERS, '[hidden]');
 export function textOf(windows, most = MOST, things = []) {
   let left = most;
-  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(w.old && { old: true }), ...(w.small && { small: true }) }; }).filter((w) => w.text);
+  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(w.old && { old: true }), ...(w.small && { small: true }), ...(w.secret && { secret: true }) }; }).filter((w) => w.text);
 }
 
 /* ---------------- Two looks at one window ---------------- */
@@ -166,7 +166,7 @@ const SLOW = (app) => `${app} took too long to answer. Check that it is not stuc
 const WHY = {
   'not allowed': () => NOT_YET,
   never: (app) => `${app} can show passwords or another device, so Manifest never reads it`,
-  'not here': (app) => `Manifest never presses anything in ${app}`,
+  'not here': (app) => `${app} handles money or sets up this Mac, so only you press things in it`,
   private: (app) => `Only a private window is open in ${app}, and Manifest never reads those`,
   'no window': (app) => `${app} shows no window right now. Open one first`,
   'not open': (app) => `${app} is not open. Open it first`,
@@ -250,7 +250,7 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     if (!windows.length) throw Object.assign(say(whyNot('empty', at.app)), { problem: 'empty' });
     return look;
   }
-  function lookOf(at, got, hands = false, given = null) { const things = given || Object.assign([], { now: [], ...(hands && { hands }) }); const all = got.windows || []; const windows = textOf(all, MOST, things); return { ...at, app: got.app || at.app, windows, things, spot: all[0]?.page || all[0]?.title || '' }; }
+  function lookOf(at, got, hands = false, given = null) { const things = given || Object.assign([], { now: [], ...(hands && { hands }) }); const all = got.windows || []; const windows = textOf(all, MOST, things); return { ...at, app: got.app || at.app, windows, things, ...(hands && Array.isArray(got.menus) && { menus: got.menus.map(tidy).filter(Boolean).slice(0, 20) }), spot: all[0]?.page || all[0]?.title || '' }; }
 
   /* ---- Following: one reader stays with an app, for as many drawings as want it ---- */
   const watches = new Map(); // app and site -> { heard, end }
@@ -284,6 +284,8 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     const ids = new Map(); const known = []; const about = { app: at.id, site: at.site || null, card: Boolean(at.card), ...(at.window && { window: at.window }) }; let spot = ''; let begin = true;
     const numbers = () => ({ hands: true, now: [], numbers: [], push(t) { const key = `${t.role}\n${t.name}\n${t.nth}`; let no = ids.get(key); if (!no) { no = known.push(t); ids.set(key, no); } else known[no - 1] = t; this.numbers.push(no); return no; } });
     return {
+      /** By this macOS knows the app. */
+      id: at.id,
       thing: (no) => known[no - 1] || null,
       /** What the window shows, once it has stopped changing or after `settle` ms. */
       async see(settle = 0) {
@@ -394,11 +396,11 @@ export const STEPS = 8;
 export const inside = (text) => text.replace(/<\/?screen>/gi, '');
 const told = (s) => (s.act === 'none' ? `#${s.asked}, which cannot be pressed` : `${s.act === 'wait' ? 'waited' : `${s.act} ${JSON.stringify(inside(veil(s.thing.name)))}${s.text ? ` ${JSON.stringify(inside(s.text))}` : ''}`}${s.failed ? ', which did not work' : s.idle ? ', which changed nothing' : s.numbers ? ', after which only numbers were different' : ''}`);
 /** For the hands (server/hands.mjs): every window as lines, and all of it as Claude reads it. */
-const headOf = (w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}`;
+const headOf = (w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}${w.secret ? ' (it holds passwords or the like, so the board leaves the page out. Only what is around it can be used)' : ''}`;
 export const linesSeen = ({ windows }) => windows.flatMap((w) => [headOf(w), ...w.text.split('\n')]);
 /** Whether a page in it could not be asked what is new, because nobody can see it. Then nothing in it proves that something is done. */
 export const isOld = (look) => look.windows.some((w) => w.old);
-export const partOf = (look) => `${isOld(look) ? 'These words may be from a while ago. What they show as done may not be done: go by the picture if you have one, and else see what changes after your first step.\n' : ''}<screen>\nApp: ${inside(look.app)}\n${inside(linesSeen(look).join('\n'))}\n</screen>`;
+export const partOf = (look) => `${isOld(look) ? 'These words may be from a while ago. What they show as done may not be done: go by the picture if you have one, and else see what changes after your first step.\n' : ''}<screen>\nApp: ${inside(look.app)}\n${look.menus?.length ? `Menu bar, for pick: ${inside(look.menus.join(', '))}\n` : ''}${inside(linesSeen(look).join('\n'))}\n</screen>`;
 export const screenPart = ({ app, windows, things = null, done = [] }) => `${done.length ? `Steps so far, do not repeat one that did not help: ${done.map(told).join(', then ')}\n\n` : ''}${things && !things.length ? 'Nothing in this window can be pressed, so there are no steps.\n\n' : ''}` + `<screen>\nApp: ${inside(app)}\n${windows.map((w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}\n${inside(w.text)}`).join('\n\n')}\n</screen>`;
 
 /* ---- The streamers pinned or followed on Twitch: their names then go into the Twitch list, which looks up who is live ---- */

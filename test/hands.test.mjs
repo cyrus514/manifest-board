@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, QUICK, STRONG, wire } from '../server/hands.mjs';
+import { addressIn, calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, questionFor, QUICK, STRONG, whyStuck, wire } from '../server/hands.mjs';
+import { keepsOut, machineDeed, saidIt } from '../server/careful.mjs';
 import { createScreen } from '../server/screen.mjs';
 import { parseAll } from '../web/js/command/parse.js';
 import { yesOrNo } from '../web/js/command/hands.js';
@@ -12,19 +13,20 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
-function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false } = {}) {
+function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false, secret = false, menus = null, id = 'x.notion', title = 'Home' } = {}) {
   const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, small, opened: 0 };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
-  const tree = () => ({ r: 'Window', t: 'Home', k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
+  const tree = () => ({ r: 'Window', t: title, k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
   const carry = (s) => {
-    const problem = refuses(s, app); if (problem) return { ok: false, problem }; app.steps.push(s);
+    const problem = refuses(s, app); if (problem) return { ok: false, problem }; app.steps.push(s); const was = JSON.stringify([app.tasks, app.typed, app.sent, app.gone]); const say = (more = {}) => ({ ok: true, changed: JSON.stringify([app.tasks, app.typed, app.sent, app.gone]) !== was, ...more });
+    if (s.do === 'pick') return s.path.length === 1 ? { ok: true, items: ['New Folder', 'New Window'] } : say();
     if (s.do === 'press') { const task = app.tasks.find(([name]) => name === s.name); if (task) task[1] = !task[1]; else if (s.name === 'Send') { app.sent.push(app.typed); app.typed = ''; } else if (s.name === 'Delete list') { app.gone.push('list'); app.tasks = []; } else if (s.name !== 'Buy now' && s.name !== 'Open the calendar') return { ok: false, problem: 'gone' }; }
-    if (s.do === 'type') app.typed = s.add ? app.typed + s.text : s.text; if (s.do === 'key' && s.key === 'return') { app.sent.push(app.typed); app.typed = ''; } return { ok: true };
+    if (s.do === 'type') app.typed = s.add ? app.typed + s.text : s.text; if (s.do === 'key' && s.key === 'return') { app.sent.push(app.typed); app.typed = ''; } return say();
   };
   const room = mkdtempSync(join(tmpdir(), 'manifest-hands-')); let open = true;
   // The reader that stays: it is asked over a line, one thing after the other.
-  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree(), ...(old && { old }), ...(app.small && { small: true }) }] }; } };
-  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS.map((a) => ({ ...a, closed: app.shut === 'not open' })), press: async () => { app.opened += 1; app.onOpen?.(); }, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
+  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id, ...(menus && { menus }), windows: [{ title, tree: tree(), ...(old && { old }), ...(secret && { secret }), ...(app.small && { small: true }) }] }; } };
+  const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS.map((a) => ({ ...a, id, closed: app.shut === 'not open' })), press: async () => { app.opened += 1; app.onOpen?.(); }, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
   return { app, screen, room };
 }
 /** `answers`: the lines Claude writes each time, or a function of what it was told. They come in small pieces, as they do from the real one. */
@@ -108,7 +110,38 @@ test('a press that the app took and did nothing with becomes a real click', asyn
 
 test('a picture comes along when it is asked for, and what was said before from the start', async () => {
   const shots = []; const r = await doing(['picture', 'click 60 30', 'done "Clicked it"'], { said: 'click the green one', card: { id: 'c', title: 'Notion', mac: 'Notion' }, picture: async (id) => { shots.push(id); return { data: 'abc', w: 120, h: 60 }; }, about: () => 'They said: open the drawing' });
-  assert.deepEqual(shots, ['c']); assert.match(r.seen[0], /<about>[^<]*They said: open the drawing/); assert.match(r.seen[1], /It is 120 wide and 60 high/); assert.deepEqual(r.steps, [{ do: 'click', x: 0.5, y: 0.5 }]); assert.ok(!/picture shows/.test(r.seen[0]));
+  assert.deepEqual(shots, ['c', 'c'], 'and by itself when the words do not show whether the click did anything'); assert.match(r.seen[0], /<about>[^<]*They said: open the drawing/); assert.match(r.seen[1], /It is 120 wide and 60 high/); assert.deepEqual(r.steps, [{ do: 'click', x: 0.5, y: 0.5 }]); assert.ok(!/picture shows/.test(r.seen[0]));
+});
+
+test('nobody says "done" when nothing has changed that anybody could see', async () => {
+  const press = (i) => `press ${no(i, 'Open the calendar')}`; const picture = async () => ({ data: 'abc', w: 800, h: 600 });
+  // Without a picture: it is told so, and when it says it again the person hears what really happened.
+  const blind = await doing([press, 'done "The calendar is open"'], { said: 'open the calendar' }); assert.deepEqual([blind.end.state, blind.end.say], ['failed', 'Notion took “Open the calendar”, but nothing in its window changed. So the board cannot say that it worked']); assert.match(blind.seen[2], /You wrote "done", but nothing in the window changed after this:\nDone: pressed "Open the calendar"/);
+  // With one it can look, and its word counts.
+  const seen = await doing([press, 'done "The calendar is open"'], { said: 'open the calendar', picture, card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.deepEqual([seen.end.state, seen.seen.length, seen.minds[0].shown], ['done', 2, 'abc']); assert.match(seen.seen[1], /shows nothing new[^]*The picture shows the window now/);
+  // Only looking something up changes nothing, and that is all right.
+  assert.equal((await doing(['scroll down', 'done "There are three"'], { said: 'how many are there' })).end.state, 'done');
+});
+
+test('a browser is told where to go, and every app can be used by its menu bar', async () => {
+  const step = (line) => lineStep(line, () => null); assert.deepEqual(wire(step('go example.com/a?b=c')), { do: 'go', text: 'example.com/a?b=c', url: 'https://example.com/a?b=c' }); assert.deepEqual(wire(step('go new "hiking boots"')), { do: 'go', text: 'hiking boots', tab: true }); assert.deepEqual(wire(step('go localhost:3000/x')), { do: 'go', text: 'localhost:3000/x', url: 'http://localhost:3000/x' });
+  assert.deepEqual(wire(step('go new york')), { do: 'go', text: 'york', tab: true }); assert.deepEqual(wire(step('go "new york"')), { do: 'go', text: 'new york' });
+  for (const bad of ['go javascript:alert(1)', 'go "data:text/html,x"', 'go file:///etc/passwd', 'go chrome://settings', 'go https://ada:secret@example.com', 'go', 'pick ""']) assert.equal(step(bad).do, 'none', bad); assert.deepEqual(addressIn('what is 1:30 in Oslo'), { text: 'what is 1:30 in Oslo' });
+  assert.deepEqual(wire(step('pick "File > New Folder"')), { do: 'pick', path: ['File', 'New Folder'] }); assert.deepEqual([deedOf(step('pick "File > Move to Trash"')), deedOf(step('pick "File > New Tab"')), deedOf(step('go example.com/account/delete')), deedOf(step('go example.com'))], ['delete', null, 'account', null]); assert.equal(questionFor('delete', step('pick "File > Move to Trash"'), 'Finder'), 'Choose “Move to Trash” in the menu of Finder?');
+  const r = await doing(['pick "File"', (i) => { assert.match(i, /looked into the menu "File"\nThat menu has: New Folder \| New Window/); return 'pick "File > New Folder"'; }, 'done "There is a new folder"'], { said: 'make a folder', menus: ['File', 'Edit'], picture: async () => ({ data: 'abc', w: 800, h: 600 }), card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.match(r.seen[0], /Menu bar, for pick: File, Edit/); assert.equal(r.end.state, 'done'); assert.deepEqual(r.steps.at(-1), { do: 'pick', path: ['File', 'New Folder'] });
+});
+
+test('what stood in the way is said, not only that it did not work', async () => {
+  for (const [problem, words] of [['disabled', /“Buy milk” is greyed out there/], ['no keyboard', /did not take the keyboard/], ['secret', /password or a secret/], ['front', /Press Use on the card/]]) assert.match((await doing([(i) => `press ${no(i, 'Buy milk')}`], { said: 'tick milk', refuses: () => problem })).end.say, words, problem);
+  assert.equal(whyStuck([], 'Notion'), 'The board found no way to do that in Notion'); assert.match((await doing(['done "x"'], { said: 'x', secret: true })).seen[0], /holds passwords or the like/);
+});
+
+test('in a terminal it asks before anything runs, also when it may work freely, and settings that guard the Mac stay as they are', async () => {
+  const run = [(i) => `type ${no(i, 'Write a message')} "ls"\nkey return`, 'done "Listed it"']; for (const mode of ['ask', 'free']) assert.deepEqual((await doing(run, { said: 'list my files', mode, reply: true, id: 'com.apple.Terminal' })).asked, ['Run “ls” in Notion?']);
+  assert.match(keepsOut({ do: 'write', text: 'ls\nrm x' }, 'com.apple.Terminal', ''), /several commands/); assert.equal(keepsOut({ do: 'write', text: 'a\nb' }, 'x.notion', ''), null);
+  const flip = { do: 'press', thing: { role: 'AXCheckBox', name: 'Wi-Fi' } }; const settings = 'com.apple.systempreferences'; assert.equal(machineDeed(flip, settings), 'setting'); assert.equal(machineDeed({ do: 'press', thing: { role: 'AXRow', name: 'Displays' } }, settings), null); assert.equal(machineDeed(flip, 'x.notion'), null);
+  assert.deepEqual([mustAsk('setting', flip, { said: 'turn wifi off' }), mustAsk('setting', flip, { said: 'fix my internet' })], [false, true]); assert.ok(saidIt('Dark', 'use dark mode') && !saidIt('Dark', 'make it nicer'));
+  assert.match(keepsOut(flip, settings, 'Privacy & Security'), /only the person changes it/); assert.equal(keepsOut({ do: 'press', thing: { role: 'AXRow', name: 'Camera' } }, settings, 'Privacy & Security'), null); assert.equal(keepsOut(flip, settings, 'Wi-Fi'), null);
 });
 
 test('of a window only what is new is told, and all of it when nearly everything is', () => {
