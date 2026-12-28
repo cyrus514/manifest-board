@@ -28,13 +28,25 @@ export function appCalled(words, ctx) {
   const name = bare(said); const found = all.find((i) => namesOf(i).includes(name)); if (found) return found; const n = said.match(/^(?:number )?#?(\d+)$/i); if (n) return all.find((i) => i.n === Number(n[1])) || null;
   if (!/^(?:it|there|here|app|application|window|site|website|page|tab)$/i.test(said)) return null; const kind = /^(?:site|website|page|tab)$/i.test(said) ? all.filter((i) => i.app.url) : all; const busy = kind.find((i) => [ctx.using, ...(ctx.selection || []), ...(ctx.recent || [])].includes(i.id)); return busy || (kind.length === 1 ? kind[0] : null);
 }
+/** What only a browser has: tabs, an address bar, bookmarks. */
+const TABS = /^(?:(?:open|make|create|start|add|give me|get me) )?(?:up )?(?:(?:a|an|another|one more) )?(?:new|fresh|empty|blank|another)(?: (?:empty|blank|incognito|private))? tab\b|^(?:close|shut|pin|unpin|duplicate|reopen|mute|unmute|reload|refresh|switch to|go to|jump to|change to) (?:(?:this|that|these|the|my|all|every|last|next|previous|other|first|second|third) )+(?:[\w.-]+ ){0,4}?tabs?$/i;
+const BAR = /^(?:type|write|enter|put|paste|search|click|press|clear|use|select)\b.*\b(?:address|url|search) bar\b|\bin (?:a|another|its own) (?:new |separate )?tab\b|^bookmark (?:this|that|the|it)\b/i;
+const PAGE = /^(?:reload|refresh)(?: (?:it|this|that|the)(?: (?:page|tab|site|website))?)?$|^(?:go|navigate|browse) to (?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?:\/\S*)?$/i; const BACK = /^(?:go|take me) (?:back|forwards?)(?: (?:a|one|to the (?:last|previous)) page)?$/i;
+const isBrowser = (item) => isApp(item) && !item.app.url && BROWSERS.test(item.app.mac || '');
+/** "Open a new tab" with Helium on the board: in there, not on the board. When they are busy with something else, only if there is just one browser, and Claude looks when that is another app. */
+function browsing(cmd, ctx) {
+  const all = appsHere(ctx).filter(isBrowser); if (!all.length) return null; const near = [...(ctx.selection || []), ...(ctx.recent || []), ctx.using].map((id) => ctx.board.items[id]).find(Boolean);
+  const m = cmd.match(/^(.+) (?:in|on|with|using) (?:my |the )?(\S+(?: \S+){0,2})$/i); const named = m && all.find((i) => i === appCalled(m[2], ctx)); if (named && [TABS, BAR, PAGE, BACK].some((form) => form.test(m[1]))) return work(named, m[1], ctx);
+  const at = ctx.board.items[ctx.using]; const item = isBrowser(at) ? at : isBrowser(near) ? near : isApp(near) || all.length > 1 ? null : all[0]; if (!item) return null;
+  return TABS.test(cmd) || BAR.test(cmd) || (item === (at || near) && PAGE.test(cmd)) || (BACK.test(cmd) && (item === at || (item === near && ctx.last?.kind !== 'ops'))) ? work(item, cmd, ctx) : null;
+}
 const work = (item, task, ctx) => ({ kind: 'view', action: 'hands', args: { app: item.title || item.app.mac, task, id: item.id, said: ctx.raw || task }, say: '' });
 const IN = '(?:in|on|inside|inside of|within|into|with|using|through|from|to|at)';
 
 /** The whole sentence at once, also when it says several things: what is said in front is about all of it. */
 export function doingAll(text, ctx) {
   if (ctx.by === 'claude' || !ctx.holds) return null; const cmd = stripTail(stripLead(text)).trim(); const m = cmd.match(/^(?:go (?:in)?to|in|on|inside|over in|using|with|use) (?<app>[^,:]{2,40}?)(?:\s*[,:]\s*(?:and |then |please )?|\s+(?:and|then|to|please)\s+)(?<task>.+)$/is);
-  for (const { groups } of [m, named(cmd, ctx)].filter(Boolean)) { const item = appCalled(groups.app, ctx); const task = stripLead(groups.task); if (item && DEED.test(task) && !LOOKS.test(task)) return work(item, task, ctx); } return null;
+  for (const { groups } of [m, named(cmd, ctx)].filter(Boolean)) { const item = appCalled(groups.app, ctx); const task = stripLead(groups.task); if (item && DEED.test(task) && !LOOKS.test(task)) return work(item, task, ctx); } return browsing(cmd, ctx);
 }
 /** The names of the apps here, for a pattern, the longest first. */
 const namesHere = (ctx) => [...new Set(appsHere(ctx).flatMap((i) => [i.title, !i.app.url && i.app.mac]).filter(Boolean))].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
@@ -46,7 +58,7 @@ function doing(free, ctx) {
   const at = [...cmd.matchAll(new RegExp(`\\s${IN}\\s+`, 'gi'))].reverse();
   for (const m of at) {
     const where = cmd.slice(m.index + m[0].length); const item = appCalled(where, ctx); if (!item) continue; const task = cmd.slice(0, m.index).trim(); const within = /^\s(?:in|on|inside|inside of|within|using|through)\s/i.test(m[0]);
-    if (OF_BOARD.test(task.replace(/^\S+ /, '')) || LOOKS.test(task) || !/\s/.test(task) || (BROWSERS.test(item.title || item.app.mac) && /^(?:open|go to|put|play)\b/i.test(task))) return null; if (/\d$/.test(where) && (!/^\s(?:in|inside|within)\s/i.test(m[0]) || /^(?:put|move|drag|set|make|add|copy|pick)\b/i.test(task))) return null;
+    if (OF_BOARD.test(task.replace(/^\S+ /, '')) || LOOKS.test(task) || !/\s/.test(task) || (BROWSERS.test(item.title || item.app.mac) && (item.app.url ? /^(?:open|go to|put|play)\b/i : /^(?:put|play)\b/i).test(task))) return null; if (/\d$/.test(where) && (!/^\s(?:in|inside|within)\s/i.test(m[0]) || /^(?:put|move|drag|set|make|add|copy|pick)\b/i.test(task))) return null;
     // "Send this to Notion", "add 3 to Notion": what is meant lies on the board, so Claude has to see it first.
     if (!within && /\b(?:this|that|these|those|it|them|\d+|next|closer|close|over)\b/i.test(task)) return null; return work(item, within ? task : cmd, ctx);
   }
