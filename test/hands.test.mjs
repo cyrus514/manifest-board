@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addressIn, calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, questionFor, QUICK, STRONG, whyStuck, wire } from '../server/hands.mjs';
+import { addressIn, calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, questionFor, QUICK, samePicture, STRONG, whyStuck, wire } from '../server/hands.mjs';
 import { keepsOut, machineDeed, saidIt } from '../server/careful.mjs';
 import { createScreen, linesOf } from '../server/screen.mjs';
 import { parseAll } from '../web/js/command/parse.js';
@@ -13,10 +13,10 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
-function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false, secret = false, menus = null, id = 'x.notion', title = 'Home' } = {}) {
+function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false, secret = false, menus = null, id = 'x.notion', title = 'Home', wordless = false } = {}) {
   const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, small, opened: 0 };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
-  const tree = () => ({ r: 'Window', t: title, k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
+  const tree = () => (wordless ? { r: 'Window' } : { r: 'Window', t: title, k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
   const carry = (s) => {
     const problem = refuses(s, app); if (problem) return { ok: false, problem }; app.steps.push(s); const was = JSON.stringify([app.tasks, app.typed, app.sent, app.gone]); const say = (more = {}) => ({ ok: true, changed: JSON.stringify([app.tasks, app.typed, app.sent, app.gone]) !== was, ...more });
     if (s.do === 'pick') return s.path.length === 1 ? { ok: true, items: ['New Folder', 'New Window'] } : say();
@@ -95,7 +95,7 @@ test('what cannot be done is not done and said', async () => {
   assert.deepEqual(sent('add #2 "milk, \\"fresh\\"\\nand eggs"'), { do: 'type', role: 'AXTextField', name: 'Search', nth: 2, text: 'milk, "fresh"\nand eggs', add: true }); assert.deepEqual(sent('key cmd+Enter'), { do: 'key', key: 'return', with: ['cmd'] }); assert.deepEqual(sent('scroll down'), { do: 'scroll', way: 'down' }); assert.deepEqual(sent('wait'), { do: 'wait' }); assert.deepEqual(sent('write "Buy milk"'), { do: 'write', text: 'Buy milk' });
   assert.deepEqual(sent('open 1'), { do: 'press', role: 'AXButton', name: 'Go', nth: 0, twice: true }); assert.deepEqual(sent('drag 1 2'), { do: 'drag', role: 'AXButton', name: 'Go', nth: 0, to: { role: 'AXTextField', name: 'Search', nth: 2 } }); assert.equal(deedOf(step('drag 1 3')), 'delete');
   assert.deepEqual(sent('click 300 90 twice', { w: 600, h: 300 }), { do: 'click', x: 0.5, y: 0.3, twice: true }); assert.equal(step('final press 1').final, true); assert.deepEqual(step('done "All of it"'), { done: 'All of it' });
-  for (const bad of ['drag 1 9', 'drag 1', 'open 7', 'press 9', 'type 1 "x"', 'key f5', 'key a', 'press', 'click 30 30', 'write ""']) assert.equal(step(bad).do, 'none', bad); assert.equal(step('click 900 30', { w: 600, h: 300 }).do, 'none'); for (const nothing of ['fly 1', 'Now I tick the box.', '```']) assert.equal(step(nothing), null, nothing);
+  for (const bad of ['drag 1 9', 'drag 1', 'open 7', 'press 9', 'type 1 "x"', 'key f13', 'key #', 'key return 3 times', 'press', 'click 30 30', 'write ""']) assert.equal(step(bad).do, 'none', bad); assert.equal(step('click 900 30', { w: 600, h: 300 }).do, 'none'); for (const nothing of ['fly 1', 'Now I tick the box.', '```']) assert.equal(step(nothing), null, nothing);
   const lost = await doing(['press 99'], { said: 'press it' }); assert.deepEqual([lost.end.state, lost.steps.length], ['failed', 0]); assert.match(lost.end.say, /Nothing was changed/);
   const stuck = await doing([(i) => `press ${no(i, 'Buy milk')}\npress ${no(i, 'Call Ada')}`], { said: 'tick milk', refuses: () => 'did not work' }); assert.equal(stuck.end.state, 'failed'); assert.match(stuck.seen[1], /Not done: pressed "Buy milk", because the app did not take it\. The lines after it were left/); assert.ok(stuck.seen.length < 10);
   assert.deepEqual([...new Set(stuck.minds.map((m) => m.model))], [QUICK.model, STRONG.model], 'the strong one takes over, once'); assert.equal(stuck.minds.length, 2);
@@ -263,4 +263,27 @@ test('what is about the board stays with the board', () => {
 });
 test('yes and no answer a question of the board, anything else is a new wish', () => {
   for (const said of ['yes', 'Yes, do it.', 'ok', 'yeah go ahead', 'Send it!', 'sure']) assert.equal(yesOrNo(said), true, said); for (const said of ['no', "No, don't.", 'cancel', 'stop', 'never mind', 'wait']) assert.equal(yesOrNo(said), false, said); for (const said of ['yes and add a note', 'zoom in', '', 'no, the website', 'okay open Notion']) assert.equal(yesOrNo(said), null, said);
+});
+
+test('in a picture it drags, scrolls at a place, holds the pointer still and presses a key many times', () => {
+  const step = (line, picture = { w: 1000, h: 500 }) => lineStep(line, (n) => [null, { role: 'AXRow', name: 'One', nth: 0 }, { role: 'AXRow', name: 'Two', nth: 0 }][n], picture);
+  assert.deepEqual(wire(step('drag 100 100 to 500 100')), { do: 'drag', line: [[0.1, 0.2], [0.5, 0.2]] }); assert.equal(step('drag 0 0 10 10 20 0 0 0 with shift').line.length, 4); assert.deepEqual(step('drag 0 0 10 10 with shift').with, ['shift']); assert.equal(step('drag 1 2').to.name, 'Two', 'two numbers are two things');
+  assert.deepEqual(wire(step('scroll right 500 250')), { do: 'scroll', way: 'right', x: 0.5, y: 0.5 }); assert.deepEqual(wire(step('hover 10 10')), { do: 'hover', x: 0.01, y: 0.02 }); assert.deepEqual(wire(step('click 100 50 with cmd')), { do: 'click', with: ['cmd'], x: 0.1, y: 0.1 });
+  assert.deepEqual(wire(step('key right 10 times')), { do: 'key', key: 'right', times: 10 }); assert.deepEqual(wire(step('key cmd++')), { do: 'key', key: '=', with: ['cmd'] }); assert.deepEqual(wire(step('key f5')), { do: 'key', key: 'f5' }); assert.equal(step('key right 5000 times').times, 100);
+  for (const bad of ['drag 1 2 3', 'drag 10 10 2000 10', 'scroll down 10 900', 'hover', 'key cmd+return 2 times']) assert.equal(step(bad).do, 'none', bad); for (const bad of ['drag 1 1 2 2', 'scroll down 1 1', 'hover 1 1']) assert.match(step(bad, null).why, /not shown/, bad);
+  assert.equal(deedOf(step('drag 0 0 10 10')), null); assert.equal(deedOf(step('final drag 0 0 10 10')), 'account'); assert.equal(questionFor('account', step('final drag 0 0 10 10'), 'CapCut'), 'Drag that in CapCut?');
+  // What is clicked there has the name that Claude gives it, and is asked about like any other button.
+  const send = step('final click 100 50 "Send"'); assert.equal(send.name, 'Send'); assert.deepEqual(wire(send), { do: 'click', x: 0.1, y: 0.1 }); assert.equal(deedOf(send), 'send'); assert.equal(deedOf(step('click 100 50 “Delete clip”')), 'delete'); assert.equal(deedOf(step('click 100 50 "Buy now"')), 'pay'); assert.equal(deedOf(step('click 100 50 twice "Song"')), null); assert.equal(deedOf(step('final click 100 50')), 'account'); assert.equal(deedOf(step('click 100 50 "Call the plumber"')), null); assert.equal(deedOf(step('click 100 50 right "Delete"')), null);
+  assert.ok(step('click 100 50 twice "Right hand"').twice); assert.equal(step('click 100 50 "Right hand"').right, undefined); assert.equal(questionFor('pay', step('click 1 1 "Buy now"'), 'CapCut'), 'Press “Buy now” in CapCut? That can cost money'); assert.match(whyStuck([step('click 1 1 "Export"')], 'CapCut'), /CapCut took “Export”, but nothing in its window changed/);
+});
+
+test('an app without words is judged by its picture', async () => {
+  const grey = (...dots) => Buffer.from([...dots, ...Array(80).fill(200)]).toString('base64'); assert.equal(samePicture(grey(1), grey(4)), true); assert.equal(samePicture(grey(1), grey(90)), false); assert.equal(samePicture(grey(1), null), null);
+  const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const film = (list) => { let n = 0; return async () => ({ data: `p${n}`, w: 100, h: 100, grey: list[Math.min(n++, list.length - 1)] }); }; const doIt = (answers, list) => doing(answers, { said: 'move the clip', card, wordless: true, picture: film(list) });
+  // It shows something new: that is told, and nobody has to think harder about it.
+  const moved = await doIt(['drag 10 10 to 90 10', 'done "Moved it"'], [grey(1), grey(1), grey(90)]); assert.deepEqual([moved.end.state, moved.minds.length, moved.seen.length], ['done', 1, 2]); assert.match(moved.seen[1], /The picture shows something new/); assert.equal(moved.minds[0].shown, 'p2', 'the one where it is seen');
+  // Nothing moves: then "done" is not believed.
+  const still = await doIt(['drag 10 10 to 90 10', 'done "Moved it"'], [grey(1)]); assert.equal(still.end.state, 'failed'); assert.match(still.seen[1], /The picture is exactly as before/); assert.match(still.end.say, /So the board cannot say that it worked/);
+  // The Mac does not allow pictures yet: that is the reason, and what to press.
+  const dark = await doing(['done "Yes"'], { said: 'move the clip', card, wordless: true, picture: async () => ({ why: 'not allowed' }) }); assert.deepEqual([dark.end.state, dark.end.needs, dark.seen.length], ['failed', 'pictures', 0]); assert.match(dark.end.say, /tells the Mac hardly anything.*Press Allow on its card/);
 });

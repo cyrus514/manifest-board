@@ -39,6 +39,6 @@ export function machineDeed(step, app, { typed = '', work = '' } = {}) {
 export function keepsOut(step, app, title, work = '') {
   if (runsWhatIsTyped(app, work) && ['write', 'type'].includes(step.do) && /[\r\n]/.test(step.text || '')) return 'several commands at once. Write one command without a new line, then key return';
   if (!SETTINGS.test(app || '') || !OWN_PAGES.test(String(title || '').trim())) return null;
-  const free = ['scroll', 'wait', 'picture', 'pick'].includes(step.do) || (step.do === 'press' && !SWITCHES.has(step.thing?.role)) || (step.do === 'key' && !['space', 'return', 'delete'].includes(step.key));
+  const free = ['scroll', 'hover', 'wait', 'picture', 'pick'].includes(step.do) || (step.do === 'press' && !SWITCHES.has(step.thing?.role)) || (step.do === 'key' && !['space', 'return', 'delete'].includes(step.key));
   return free ? null : `changing something on the page ${JSON.stringify(title)}. It decides who gets into this Mac, so only the person changes it. Say so with error`;
 }
