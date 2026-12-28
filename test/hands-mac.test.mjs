@@ -46,6 +46,8 @@ func noted(_ work: (Mouse) -> [Bool]) -> [String: Any] {
 let a = CGPoint(x: 10, y: 10), b = CGPoint(x: 130, y: 70), home = CGPoint(x: 1, y: 2)
 out["way"] = way(a, b).map(at)
 out["along"] = [2, 3, 100, 240].map { n -> [Double] in let line = (0..<n).map { CGPoint(x: Double($0), y: 1) }, got = way(along: line); return [Double(got.points.count), got.points.last == line.last ? 1 : 0, Double(got.points.count) * got.pause <= 2 ? 1 : 0] }
+let laid = [Lies(number: 9, frame: CGRect(x: 0, y: 0, width: 50, height: 50), hangs: false), Lies(number: 8, frame: CGRect(x: 0, y: 0, width: 40, height: 40), hangs: true), Lies(number: 1, frame: CGRect(x: 0, y: 0, width: 100, height: 100), hangs: false)]
+out["topmost"] = [CGPoint(x: 10, y: 10), CGPoint(x: 45, y: 45), CGPoint(x: 90, y: 90), CGPoint(x: 200, y: 10)].map { Int(topmost(laid, card: 1, at: $0)?.number ?? 0) }
 out["wheel"] = ["up", "down", "left", "right", "x"].map { w -> [Int] in wheel(w, CGSize(width: 30, height: 20)).map { [Int($0.0), Int($0.1)] } ?? [] }
 out["pictured"] = [#"{"do":"drag","line":[[0.1,0.2],[0.3,0.4]],"with":["shift"]}"#, #"{"do":"key","key":"right","times":10}"#, #"{"do":"key","key":"return","times":10}"#, #"{"do":"key","key":"down","times":1000}"#].map { t -> String in let s = stepsIn("[" + t + "]")![0]; return "\\(s.act) \\(s.line) \\(s.with) \\(s.times)" }
 out["twice"] = noted { m in [1, 2].flatMap { [m.down(a, back: home, times: $0), m.up(a)] } }
@@ -141,6 +143,10 @@ test('a line of places is followed in two seconds at most, and only what goes so
   assert.deepEqual(got.wheel, [[20, 0], [-20, 0], [0, 30], [0, -30], []]);
   assert.deepEqual(got.pictured, ['drag [[0.1, 0.2], [0.3, 0.4]] ["shift"] 1', 'key [] [] 10', 'key [] [] 1', 'key [] [] 100']);
   const drag = code.slice(code.indexOf('func drag(_ line:'), code.indexOf('func hover(')); assert.ok(drag.indexOf('isBarred(b') > 0 && drag.indexOf('isBarred(b') < drag.indexOf('mouse.down(')); assert.match(drag, /defer \{ pressing\.drop\(\) \}/); assert.equal(drag.split('isStopped() || !mouse.drag').length, 3, 'it can be stopped at every point');
+});
+test('a click in the picture goes to what hangs on the window there, and never to another document', { skip }, () => {
+  assert.deepEqual(run({}).topmost, [8, 1, 1, 0]);
+  for (const [from, to] of [['func click(_ step: Step', 'func drag(_ thing'], ['func drag(_ line', 'func hover('], ['func hover(', 'func scroll(_ step'], ['func scroll(_ step', 'private func front(']]) { const staying = code.slice(code.indexOf('// MARK: Staying')); const part = staying.slice(staying.indexOf(from), staying.indexOf(to)); assert.ok(part.indexOf('isBarred(') > 0 && part.search(/[ (]aim\(/) > part.indexOf('isBarred('), `${from}: looked at for secrets first, then aimed`); }
 });
 test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
   const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });

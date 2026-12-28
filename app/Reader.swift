@@ -1257,6 +1257,10 @@ func isUnseen(_ frame: CGRect, beneath: [CGRect]) -> Bool {
     let steps = (0..<12).map { (CGFloat($0) + 0.5) / 12 }
     return steps.allSatisfy { x in steps.allSatisfy { y in let at = CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y); return beneath.contains { $0.contains(at) } } }
 }
+/// Which window an event at a point is for: the topmost one there that is the card's own or hangs on it, such as a question or a list. `all`: those of the app, from front to back.
+/// Another document that merely lies there is passed over. The picture on the card does not show it either.
+struct Lies { let number: UInt32, frame: CGRect, hangs: Bool }
+func topmost(_ all: [Lies], card: UInt32, at point: CGPoint) -> Lies? { for one in all where one.frame.contains(point) && (one.hangs || one.number == card) { return one }; return nil }
 /// What lies at a point of a window, asked of that window alone, also when another one of the same app lies over it. From the window down to the innermost thing.
 func dig(_ window: AXUIElement, _ point: CGPoint) -> [AXUIElement] {
     var line = [window], asked = 0
@@ -1583,6 +1587,21 @@ final class Reach {
         return .cannotComplete
     }
 
+    /// Where an event at a point of the window has to go: to this window, or to one that hangs on it and lies over it there.
+    struct Aim { let number: UInt32, frame: CGRect, element: AXUIElement?, isOwn: Bool }
+    private func aim(_ point: CGPoint, _ window: Window) -> Aim? {
+        guard let card = seat.number(window.element), let own = frame(window.element) else { return nil }
+        let listed = (value(seat.top, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { w in seat.number(w).map { ($0, w) } }; var all: [Lies] = []
+        for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [] where w[kCGWindowOwnerPID as String] as? Int == Int(seat.pid) && (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 > 0 {
+            guard let number = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value, let box = (w[kCGWindowBounds as String] as? [String: Any]).flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) }) else { continue }; if number == card { break } // what lies beneath it hides nothing
+            // A document says that it is one. What the app does not even list is a sheet, a list or a hint, and smaller than the window it belongs to.
+            let its = listed.first { $0.0 == number }?.1, hangs = its.map { value($0, kAXSubroleAttribute) as? String != kAXStandardWindowSubrole as String } ?? (box.width <= own.width + 40 && box.height <= own.height + 40 && box.intersects(own))
+            all.append(Lies(number: number, frame: box, hangs: hangs))
+        }
+        guard let top = topmost(all + [Lies(number: card, frame: own, hangs: false)], card: card, at: point) else { return nil }
+        return top.number == card ? Aim(number: card, frame: own, element: window.element, isOwn: true) : Aim(number: top.number, frame: top.frame, element: listed.first { $0.0 == top.number }?.1, isOwn: false)
+    }
+
     // MARK: What must not be touched
 
     /// The same for one window: another one of this app may lie over it, and would answer instead.
@@ -1597,11 +1616,15 @@ final class Reach {
         return last
     }
     private func above(_ element: AXUIElement) -> [AXUIElement] { var out: [AXUIElement] = [], now: AXUIElement? = element; while let it = now, out.count < 250 { out.append(it); now = parent(it) }; return out }
-    /// What speaks against using what lies at a point: it does not belong to this window, or it holds a secret, or lies in a page that does.
+    private func hit(_ point: CGPoint, _ window: Window, _ aim: Aim) -> AXUIElement? {
+        if aim.isOwn { return hit(point, window) }; let now = hit(point); guard let its = aim.element, !(now.map { isIn($0, its) } ?? false) else { return now }; return dig(its, point).last
+    }
+    /// What speaks against using what lies at a point: it does not belong to this window or to what hangs on it, or it holds a secret, or lies in a page that does.
     private func isBarred(_ point: CGPoint, _ window: Window) -> Bad? {
-        var whose: pid_t = 0; guard let hit = hit(point, window), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return "gone" }
+        guard let aim = aim(point, window) else { return "gone" }
+        var whose: pid_t = 0; guard let hit = hit(point, window, aim), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return "gone" }
         let line = above(hit), isPage = { (e: AXUIElement) in value(e, kAXRoleAttribute) as? String == "AXWebArea" }
-        guard line.contains(where: { CFEqual($0, window.element) }) else { return "gone" }
+        guard !aim.isOwn || line.contains(where: { CFEqual($0, window.element) }) else { return "gone" }
         if line.contains(where: { seat.hidden.contains(Ref($0)) }) || line.prefix(4).contains(where: isSecret) { return "secret" }
         if seat.hidden.contains(where: { frame($0.element)?.contains(point) ?? false }) { return "secret" }
         return line.contains { isPage($0) && (value($0, kAXURLAttribute) as? URL).map(isSecret(page:)) ?? false } ? "secret" : nil
@@ -1623,12 +1646,12 @@ final class Reach {
     // MARK: Events for one window
 
     /// The mouse for one gesture. `stop` lets its button go.
-    private func mouse(_ window: Window, with held: CGEventFlags = []) -> Mouse? {
-        guard Inner.place != nil, seat.give(window.element), let number = seat.number(window.element), let box = frame(window.element) else { return nil }
+    private func mouse(_ window: Window, _ aim: Aim? = nil, with held: CGEventFlags = []) -> Mouse? {
+        guard Inner.place != nil, aim?.isOwn == false && aim?.element.map(seat.give) == true || seat.give(window.element), let number = aim?.number ?? seat.number(window.element), let box = aim?.frame ?? frame(window.element) else { return nil }
         let mouse = seat.mouse(number, box, with: held); return pressing.take(mouse, unless: isStopped) ? mouse : nil
     }
-    private func click(_ at: CGPoint, _ window: Window, right: Bool, twice: Bool, with held: CGEventFlags = []) -> Bad? {
-        guard let mouse = mouse(window, with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+    private func click(_ at: CGPoint, _ window: Window, _ aim: Aim? = nil, right: Bool, twice: Bool, with held: CGEventFlags = []) -> Bad? {
+        guard let mouse = mouse(window, aim, with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
         how = "event"; mouse.move(to: at); usleep(15_000)
         for times in twice ? [1, 2] : [1] { guard mouse.down(at, back: at, right: right, times: times) else { return "stopped" }; usleep(20_000); mouse.up(at); if twice && times == 1 { usleep(40_000) } }
         return nil
@@ -1935,10 +1958,10 @@ final class Reach {
     }
     /// A place without a name, such as in a picture.
     func click(_ step: Step, _ window: Window) -> Bad? {
-        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
-        if !step.right, let box = choice(around: hit(place, window)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
+        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }; guard let aim = aim(place, window) else { return "gone" }
+        if !step.right, let box = choice(around: hit(place, window, aim)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
         if card && step.right && window.pageElement == nil { return "front" }
-        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice, with: flags(step.with))
+        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, aim, right: step.right, twice: step.twice, with: flags(step.with))
         return bad ?? (step.right && liftedBy(nil) ? "front" : nil)
     }
     func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
@@ -1957,7 +1980,7 @@ final class Reach {
         guard let whole = frame(window.element) else { return "gone" }; let places = line.compactMap { $0.count == 2 ? point($0[0], $0[1], in: whole) : nil }
         guard places.count == line.count, places.count > 1, let a = places.first, let b = places.last else { return "gone" }; if let bad = isBarred(a, window) ?? isBarred(b, window) { return bad }
         at(CGRect(origin: a, size: .zero), window); if isStopped() { return "stopped" }
-        guard let mouse = mouse(window, with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        guard let mouse = mouse(window, aim(a, window), with: held) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
         how = "event"; mouse.move(to: a); usleep(15_000); guard mouse.down(a, back: a) else { return "stopped" }; usleep(places.count == 2 ? 120_000 : 30_000); let (points, pause) = way(along: places)
         for point in points { if isStopped() || !mouse.drag(to: point) { return "stopped" }; usleep(UInt32(pause * 1_000_000)) }
         for _ in 0..<(places.count == 2 ? 4 : 1) { if isStopped() || !mouse.drag(to: b) { return "stopped" }; usleep(60_000) } // the rest over it
@@ -1966,21 +1989,21 @@ final class Reach {
     /// Only holds the pointer there. The real one stays where it is.
     func hover(_ step: Step, _ window: Window) -> Bad? {
         guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
-        at(CGRect(origin: place, size: .zero), window); guard let mouse = mouse(window) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        at(CGRect(origin: place, size: .zero), window); guard let mouse = mouse(window, aim(place, window)) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
         how = "event"; for part in [CGFloat(4), 2, 0] { mouse.move(to: CGPoint(x: place.x - part, y: place.y)); usleep(15_000) }; return nil // some only notice a pointer that moves
     }
     /// The wheel over one place, for a part of the window that scrolls by itself. Whether it moved is told by what lies there afterwards.
     func scroll(_ step: Step, _ window: Window) -> Bad? {
-        guard let whole = frame(window.element), let place = step.x.isNaN ? CGPoint(x: whole.midX, y: whole.midY) : point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }
-        let line = hit(place, window).map(above) ?? [], around = line.first { ["AXScrollArea", "AXWebArea", "AXList", "AXTable", "AXOutline"].contains(value($0, kAXRoleAttribute) as? String ?? "") }
-        let size = around.flatMap(frame).map { $0.intersection(whole).size } ?? CGSize(width: whole.width / 2, height: whole.height / 2); guard let far = wheel(step.way, size) else { return "did not work" }
+        guard let whole = frame(window.element), let place = step.x.isNaN ? CGPoint(x: whole.midX, y: whole.midY) : point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }; guard let aim = aim(place, window) else { return "gone" }
+        let line = hit(place, window, aim).map(above) ?? [], around = line.first { ["AXScrollArea", "AXWebArea", "AXList", "AXTable", "AXOutline"].contains(value($0, kAXRoleAttribute) as? String ?? "") }
+        let size = around.flatMap(frame).map { $0.intersection(aim.frame).size } ?? CGSize(width: aim.frame.width / 2, height: aim.frame.height / 2); guard let far = wheel(step.way, size) else { return "did not work" }
         at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }
-        guard seat.give(window.element), let number = seat.number(window.element) else { return "did not work" }; how = "event"
+        guard seat.give(window.element) else { return "did not work" }; how = "event"
         let bars = [kAXVerticalScrollBarAttribute, kAXHorizontalScrollBarAttribute].compactMap { name in around.flatMap { element($0, name) } }
-        let looks = { () -> [String] in nudge(self.seat.top, window.element); let now = self.hit(place, window); return bars.map { "\(value($0, kAXValueAttribute) ?? 0 as CFNumber)" } + line.prefix(4).map { "\(frame($0) ?? .zero)" } + [now.map { "\(CFHash($0)) \(value($0, kAXValueAttribute).map { "\($0)".hashValue } ?? 0)" } ?? ""] }, before = looks()
+        let looks = { () -> [String] in nudge(self.seat.top, window.element); let now = self.hit(place, window, aim); return bars.map { "\(value($0, kAXValueAttribute) ?? 0 as CFNumber)" } + line.prefix(4).map { "\(frame($0) ?? .zero)" } + [now.map { "\(CFHash($0)) \(value($0, kAXValueAttribute).map { "\($0)".hashValue } ?? 0)" } ?? ""] }, before = looks()
         for _ in 0..<8 {
             if isStopped() { return "stopped" }
-            if let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: far.0 / 10, wheel2: far.1 / 10, wheel3: 0) { event.location = place; seat.aim(event, number, CGPoint(x: place.x - whole.minX, y: place.y - whole.minY)); seat.send(event); usleep(8_000) }
+            if let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: far.0 / 10, wheel2: far.1 / 10, wheel3: 0) { event.location = place; seat.aim(event, aim.number, CGPoint(x: place.x - aim.frame.minX, y: place.y - aim.frame.minY)); seat.send(event); usleep(8_000) }
         }
         moved = soon(0.5) { looks() != before }; return nil
     }
