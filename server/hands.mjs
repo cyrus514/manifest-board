@@ -292,7 +292,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
         if (!brain) { brain = mind.open(spec(level)); input = start(steps.length ? `\nSomebody quicker began with this and got stuck. What was done so far:\n${wentOf(steps.slice(-20))}\nThe window now:` : ''); }
         // Hardly any words, words that may be old, or lost: then the picture says more.
         bare = isThin(seen); const eyes = wantsPicture || ((bare || isOld(seen)) && !sized) || (bare && acted) || (level === strong && !sized) ? await lookAtIt() : null; const asked = wantsPicture; wantsPicture = false; if (eyes) unproven = []; // now it can be seen
-        const words = `${input}${eyes ? `\n\nThe picture shows the window now. It is ${eyes.w} wide and ${eyes.h} high.` : asked ? '\n\nThere is no picture of this window.' : ''}`; const hand = doer(); const from = clock();
+        const words = `${input}${eyes ? `\n\nThe picture shows the window now. It is ${eyes.w} wide and ${eyes.h} high.${acted ? ' What it shows as done is done: do not do it again.' : ''}` : asked ? '\n\nThere is no picture of this window.' : ''}`; const hand = doer(); const from = clock();
         const answer = await brain.say(words, { on: hand.on, picture: eyes?.data || null, most: Math.max(5000, until() - clock()) }); let { steps: mine, out } = await hand.end(); check(job); log?.({ round, model: level.model, first: answer.first, took: answer.took, did: clock() - from, read: words.length, wrote: answer.text, usage: answer.usage });
         const more = job.more.splice(0); if (more.length) { out = null; unsure = 0; }
         if (out?.error || out?.ask) { if (out.error && level !== strong && !mine.length) { brain.close(); brain = null; level = strong; sized = null; continue; } throw say(out.error || out.ask, { asks: Boolean(out.ask) }); }
@@ -302,7 +302,10 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
           if (pushed) throw say(`${whyStuck(unproven, job.app)}. So the board cannot say that it worked`);
           pushed = true; input = `You wrote "done", but nothing in the window changed after this:\n${wentOf(unproven)}\nTake another way. If there is none, write error and say what stood in the way.`; continue;
         }
-        const was = shown; seen = await body.see(waits.settle); shown = linesSeen(seen); check(job); const news = changesIn(was, shown); const idle = news === '' && mine.some((s) => s.do === 'none' || DOING(s)); job.idle = idle ? mine.filter((s) => s.do === 'press' && !s.problem) : null; const doing = mine.filter((s) => DOING(s) && !s.problem); acted = doing.length > 0; if (news !== '') { unproven = []; if (acted) pushed = false; }
+        const was = shown; const look = async () => { seen = await body.see(waits.settle); shown = linesSeen(seen); check(job); return changesIn(was, shown); }; let news = await look();
+        // Some apps show it a moment later. Who is told too soon that nothing came of it presses again, and that undoes it.
+        for (let i = 0; i < (bare ? 1 : 2) && news === '' && !isOld(seen) && !job.more.length && mine.some((s) => DOING(s) && !s.problem); i += 1) { await pause(waits.look / 2); check(job); news = await look(); }
+        const idle = news === '' && mine.some((s) => s.do === 'none' || DOING(s)); job.idle = idle ? mine.filter((s) => s.do === 'press' && !s.problem) : null; const doing = mine.filter((s) => DOING(s) && !s.problem); acted = doing.length > 0; if (news !== '') { unproven = []; if (acted) pushed = false; }
         // The words show nothing of it. The reader may have noticed something, but a dead button also takes the keyboard, so after a press the picture goes along all the same.
         else if (acted) { const end = doing.at(-1); if (end.seen) unproven = []; else unproven.push(...doing); if (!end.seen || ['press', 'click', 'menu', 'drag'].includes(end.do)) wantsPicture = true; }
         const bad = mine.some((s) => s.problem || s.do === 'none'); odd = bad || idle ? odd + 1 : mine.length ? 0 : odd; unsure = mine.length || wantsPicture || out ? 0 : unsure + 1;

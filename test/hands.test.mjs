@@ -187,6 +187,13 @@ test('while the page sleeps, the window it told last still counts, until that is
   const r = await doing(ticks, { said: 'tick buy milk', card, place: kept }); assert.ok(r.calls.filter((c) => ['see', 'act'].includes(c.do)).every((c) => c.window === 9));
   const gone = await doing(ticks, { said: 'tick buy milk', card, shut: 'no window', place: kept, onOpen: (app) => { app.shut = null; } }); assert.deepEqual([gone.end.state, gone.opened, gone.calls.filter((c) => c.do === 'see').at(-1).window], ['done', 1, undefined], 'an old number is not waited for');
 });
+test('an app that shows it a moment later is not pressed again', async () => {
+  // The press counts at once, but the window goes on showing the old tick for a while.
+  const lag = (s, app) => { const task = app.tasks.find(([name]) => name === s.name); const [, on] = task; queueMicrotask(() => { task[1] = on; }); setTimeout(() => { task[1] = !on; }, 25); return null; };
+  const r = await doing([(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"'], { said: 'tick buy milk', refuses: lag, wait: { look: 80 } });
+  assert.match(r.seen[1], /What changed in the window[^]*Buy milk, on/); assert.doesNotMatch(r.seen[1], /nothing new/); assert.deepEqual([r.steps.length, r.end.state], [1, 'done']);
+});
+
 test('words of a page that may be old are no proof that something is done, so the picture goes along', async () => {
   const picture = async () => ({ data: 'abc', w: 800, h: 600 }); const answers = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const r = await doing(answers, { said: 'tick buy milk', old: true, picture, card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.match(r.seen[0], /may be from a while ago[^]*The picture shows the window now/); assert.equal(r.minds[0].shown, null, 'once is enough');
   const now = await doing(answers, { said: 'tick buy milk', picture }); assert.doesNotMatch(now.seen[0], /a while ago|The picture/);
