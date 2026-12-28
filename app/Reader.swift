@@ -1306,8 +1306,8 @@ final class Seat {
     private(set) var card: UInt32 = 0; private var before: [UInt32: Before] = [:], looks: [UInt32: Look] = [:], elements: [UInt32: AXUIElement] = [:], came: [UInt32: (since: Double?, isTold: Bool)] = [:]
     private struct Look { let shown: [Window], base: [Window], all: Set<Ref>, hidden: Set<Ref> }
     private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
-    init(_ app: NSRunningApplication, _ id: String) {
-        self.app = app; self.id = id; pid = app.processIdentifier; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
+    init(_ app: NSRunningApplication, _ id: String, _ pid: pid_t) { // the number comes along, because an app that started itself anew may still be listed without one
+        self.app = app; self.id = id; self.pid = pid; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
         browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false)
         mine = !asks.contains { value(top, $0) as? Bool ?? false }; watch()
     }
@@ -1956,11 +1956,11 @@ final class Jobs {
 
 /// An app that runs now. What macOS lists for a program that stays can be old for half a minute when an app was closed and opened again: then it still names
 /// the process that is gone, or none. So one counts only while its process is there, and is looked for among all of them before it counts as not open.
-func running(_ id: String) -> NSRunningApplication? {
-    let isThere = { (app: NSRunningApplication) in kill(app.processIdentifier, 0) == 0 || errno == EPERM }
-    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated && isThere($0) }) { return app }
+func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
+    let isThere = { (app: NSRunningApplication) in app.processIdentifier > 0 && (kill(app.processIdentifier, 0) == 0 || errno == EPERM) }
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated && isThere($0) }) { return (app, app.processIdentifier) }
     var pids = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 64); let count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
-    for pid in pids.prefix(max(0, count)).sorted(by: >) where pid > 0 { if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier?.lowercased() == id.lowercased(), app.activationPolicy != .prohibited { return app } }
+    for pid in pids.prefix(max(0, count)).sorted(by: >) where pid > 0 { if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier?.lowercased() == id.lowercased(), app.activationPolicy != .prohibited { return (app, pid) } }
     return nil
 }
 /// An address that is no page: a script, data, a file, or a place in the browser itself.
@@ -2004,9 +2004,9 @@ final class Desk {
     private func seat(_ said: [String: Any]) -> (Seat?, String) {
         let id = said["app"] as? String; if let bad = why(not: id) { return (nil, bad) }; guard AXIsProcessTrusted() else { return (nil, "not allowed") }
         // The same app may run twice, so with a window it is the one that this belongs to.
-        let window = (said["window"] as? NSNumber)?.uint32Value ?? 0, its = window == 0 ? nil : Seat.owner(of: window).flatMap { NSRunningApplication(processIdentifier: $0) }
-        guard let id, let app = window == 0 ? running(id) : its, app.bundleIdentifier?.lowercased() == id.lowercased() else { return (nil, window != 0 && id.flatMap(running) != nil ? "no window" : "not open") }
-        let seat = seats[app.processIdentifier] ?? Seat(app, id); lock.lock(); seats[seat.pid] = seat; lock.unlock(); seat.used = awake()
+        let window = (said["window"] as? NSNumber)?.uint32Value ?? 0, its = window == 0 ? nil : Seat.owner(of: window).flatMap { pid in NSRunningApplication(processIdentifier: pid).map { (app: $0, pid: pid) } }
+        guard let id, let (app, pid) = window == 0 ? running(id) : its, app.bundleIdentifier?.lowercased() == id.lowercased() else { return (nil, window != 0 && id.flatMap(running) != nil ? "no window" : "not open") }
+        let seat = seats[pid] ?? Seat(app, id, pid); lock.lock(); seats[seat.pid] = seat; lock.unlock(); seat.used = awake()
         if said["do"] as? String != "warm" { seat.turn(to: window, begin: said["begin"] as? Bool ?? false) }; if !seat.isWarm { seat.listen() }; return (seat, "")
     }
     private func no(_ problem: String, _ seat: Seat? = nil) -> [String: Any] { return ["ok": false, "problem": problem].merging(seat.map { ["app": $0.name] } ?? [:]) { a, _ in a } }
