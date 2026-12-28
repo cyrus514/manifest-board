@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createLink } from './link.mjs';
 import { hide } from './work.mjs';
 
 export const SCREEN = { id: 'screen', name: 'All your apps', say: 'show what is on my screen in Helium', about: 'what is in any app on this Mac, and web pages they are signed in to' };
@@ -195,7 +196,7 @@ const list = async (reader) => { const { apps, others } = JSON.parse(await start
 const clearOld = () => started('/usr/bin/tccutil', ['reset', 'Accessibility', 'local.manifest.reader'], 8000);
 
 const TYPED_MOST = 80; export const typedAs = (text) => tidy(text).slice(0, TYPED_MOST);
-export function createScreen({ dataDir, reader = findReader(), ask = launch, begin = launchWatch, pace = { look: 250, lease: 3000 }, apps = list, forget = ask === launch ? clearOld : async () => {}, onChange = () => {}, again = 5000, prefer = () => null }) {
+export function createScreen({ dataDir, reader = findReader(), ask = launch, begin = launchWatch, pace = { look: 250, lease: 3000 }, apps = list, forget = ask === launch ? clearOld : async () => {}, onChange = () => {}, again = 5000, prefer = () => null, link = null }) {
   // "My browser" is the one websites are opened in, when that is another one than the Mac has set.
   const given = apps; apps = async (at) => { const all = await given(at); const name = prefer(); const one = name && all.find((a) => a.name === name); if (one) for (const a of all) a.usual = a === one; return all; };
   const file = join(dataDir, 'screen.json'); const room = join(dataDir, 'reads'); mkdirSync(room, { recursive: true, mode: 0o700 });
@@ -239,7 +240,7 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     if (!windows.length) throw Object.assign(say(whyNot('empty', at.app)), { problem: 'empty' });
     return look;
   }
-  function lookOf(at, got, hands = false) { const things = Object.assign([], { now: [], ...(hands && { hands }) }); const all = got.windows || []; const windows = textOf(all, MOST, things); return { ...at, app: got.app || at.app, windows, things, spot: all[0]?.page || all[0]?.title || '' }; }
+  function lookOf(at, got, hands = false, given = null) { const things = given || Object.assign([], { now: [], ...(hands && { hands }) }); const all = got.windows || []; const windows = textOf(all, MOST, things); return { ...at, app: got.app || at.app, windows, things, spot: all[0]?.page || all[0]?.title || '' }; }
 
   /* ---- Following: one reader stays with an app, for as many drawings as want it ---- */
   const watches = new Map(); // app and site -> { heard, end }
@@ -265,6 +266,25 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
     const mine = (look) => onLook(look); w.heard.add(mine); if (w.last) queueMicrotask(() => { if (w.heard.has(mine)) mine(w.last); });
     return () => { w.heard.delete(mine); if (!w.heard.size) w.end(); };
   }
+  /* ---- Doing things: one reader stays, and keeps what it knows of the app between two steps ---- */
+  let stays = link; const stay = () => (stays ||= createLink({ reader, room, onAllowed: (yes) => { if (on && !asking) change({ allowed: yes }); } }));
+  const failed = (got, at) => { if (got.problem === 'not allowed') change({ allowed: false }); return Object.assign(say(whyNot(got.problem, got.app || at.app)), { problem: got.problem }); };
+  /** The window of an app, for one task. Everything in it that can be used has a number, which stays the same for as long as the task goes on. */
+  function bodyOf(at) {
+    const ids = new Map(); const known = []; const about = { app: at.id, site: at.site || null, card: Boolean(at.card) }; let spot = '';
+    const numbers = () => ({ hands: true, now: [], numbers: [], push(t) { const key = `${t.role}\n${t.name}\n${t.nth}`; let no = ids.get(key); if (!no) { no = known.push(t); ids.set(key, no); } else known[no - 1] = t; this.numbers.push(no); return no; } });
+    return {
+      thing: (no) => known[no - 1] || null,
+      /** What the window shows, once it has stopped changing or after `settle` ms. */
+      async see(settle = 0) {
+        may(); let got = await stay().ask({ do: 'see', ...about, ...(settle && { settle }) }); for (let i = 0; i < 2 && !got.ok && ['ended', 'slow'].includes(got.problem); i += 1) got = await stay().ask({ do: 'see', ...about, settle: 400 });
+        if (!got.ok) throw failed(got, at); const look = lookOf(at, got, true, numbers()); last = { app: look.app, at: Date.now() }; change({ allowed: true }); spot = look.spot; if (!look.windows.length) { if (!got.windows?.length) throw failed({ problem: 'no window' }, at); look.windows = [{ title: tidy(got.windows[0].title), page: null, text: '(no words the board can read)', cut: false }]; } return look;
+      },
+      /** One step. `onAt` hears where in the window it is about to happen, as parts of it. */
+      async act(step, onAt = () => {}) { may(); const got = await stay().ask({ do: 'act', ...about, ...(isAddress(spot) && { still: spot }), step }, { at: onAt }); if (!got.ok && ['not allowed', 'not open', 'locked'].includes(got.problem)) throw failed(got, at); return got; },
+      stop() { stay().tell({ do: 'stop' }); },
+    };
+  }
   const endWatches = (problem) => { for (const w of [...watches.values()]) w.end(problem); };
 
   return {
@@ -280,7 +300,10 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
       return state();
     },
     turnOff() { clearTimeout(later); change({ on: false }); endWatches('not allowed'); return state(); },
-    stop() { clearTimeout(later); endWatches(); },
+    stop() { clearTimeout(later); endWatches(); stays?.stop(); },
+    body: async (at) => { may(); return bodyOf(at); },
+    /** An app came onto the board. One made like a browser needs a few seconds until it can say what it shows, so it is asked to now. */
+    async warm(name) { if (!state().ready) return; const all = await openApps(true); const one = appNamed(name, all, true); if (one) await stay().ask({ do: 'warm', app: one.id }); },
     watch,
     find, stillOpen, isOld: () => old,
     /** Opens the app if it has to, and reads its window. One at a time, so two never fight over which app is in front. */
@@ -367,8 +390,12 @@ export const isShorter = (answer, last) => (Array.isArray(last) ? (Array.isArray
 /** The way out of a page, so an app is left where it was found. */
 export const backIn = (things) => things.find((t) => /^(?:go )?back(?: to .{1,40})?$/i.test(t.name)) || null;
 export const STEPS = 8;
-const inside = (text) => text.replace(/<\/?screen>/gi, '');
+export const inside = (text) => text.replace(/<\/?screen>/gi, '');
 const told = (s) => (s.act === 'none' ? `#${s.asked}, which cannot be pressed` : `${s.act === 'wait' ? 'waited' : `${s.act} ${JSON.stringify(inside(veil(s.thing.name)))}${s.text ? ` ${JSON.stringify(inside(s.text))}` : ''}`}${s.failed ? ', which did not work' : s.idle ? ', which changed nothing' : s.numbers ? ', after which only numbers were different' : ''}`);
+/** For the hands (server/hands.mjs): every window as lines, and all of it as Claude reads it. */
+const headOf = (w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}`;
+export const linesSeen = ({ windows }) => windows.flatMap((w) => [headOf(w), ...w.text.split('\n')]);
+export const partOf = (look) => `<screen>\nApp: ${inside(look.app)}\n${inside(linesSeen(look).join('\n'))}\n</screen>`;
 export const screenPart = ({ app, windows, things = null, done = [] }) => `${done.length ? `Steps so far, do not repeat one that did not help: ${done.map(told).join(', then ')}\n\n` : ''}${things && !things.length ? 'Nothing in this window can be pressed, so there are no steps.\n\n' : ''}` + `<screen>\nApp: ${inside(app)}\n${windows.map((w) => `--- Window: ${inside(w.title) || 'no title'}${w.page ? `, page ${w.page}` : ''}${w.cut ? ' (cut short)' : ''}\n${inside(w.text)}`).join('\n\n')}\n</screen>`;
 
 /* ---- The streamers pinned or followed on Twitch: their names then go into the Twitch list, which looks up who is live ---- */
