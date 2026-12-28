@@ -45,7 +45,7 @@ How to work:
 - When what you need is not in view, go there: a page or list by its name, the search box, scrolling.
 - New things go where such things are, in the same form: a new task after the last task, as a task. In an editor made of lines: press the last line, key end, key return, then write. Often / opens a menu of what a line can be, and key return takes the first one.
 - To delete a thing or change what it is, its right-click menu (menu 12) often has it.
-- If a step did not work or nothing changed, do not repeat it. Take another way: the menu, a key, a double click, the picture and click. Give up only after three different ways.
+- If a step did not work or nothing changed, do not repeat it. Take another way: the menu, a key, a double click, the picture and click. Menus that the Mac itself draws, of a right click or of a choice box, cannot open here: use the app's own buttons and shortcuts, or press the choice box's line and write the first letters of the choice. Give up only after three different ways.
 - A step that sends, posts, shares, invites, buys, pays, orders, deletes or signs in or out begins with "final", as in: final press 15. Only when the task asks for it, and it is the last line of its answer.
 - Never type a password, a code or a card number, never change security or payment settings, and never agree to terms.
 
@@ -137,7 +137,7 @@ const plain = (text) => String(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 export const wire = (s) => (s.thing ? { do: s.do, role: s.thing.role, name: s.thing.name, nth: s.thing.nth, ...(s.do === 'type' && { text: s.text, ...(s.add && { add: true }) }), ...(s.twice && { twice: true }), ...(s.by && { by: s.by }), ...(s.to && { to: { role: s.to.role, name: s.to.name, nth: s.to.nth } }) } : { do: s.do, ...(s.key && { key: s.key }), ...(s.with && { with: s.with }), ...(s.way && { way: s.way }), ...(s.do === 'write' && { text: s.text }), ...(s.do === 'click' && { x: s.x, y: s.y, ...(s.twice && { twice: true }), ...(s.right && { right: true }) }) });
 
 const same = (a, b) => a && b && a.role === b.role && a.name === b.name && a.nth === b.nth;
-const WHY = { gone: 'it was not there any more', 'did not work': 'the app did not take it', 'moved on': 'the app shows another page now', person: 'the person was using the app', never: 'the board may not touch that' };
+const WHY = { gone: 'it was not there any more', 'did not work': 'the app did not take it', 'moved on': 'the app shows another page now', person: 'the person was using the app', never: 'the board may not touch that', private: 'the board may not write into that', slow: 'the app did not answer in time', 'not here': 'it is not in this window', 'no window': 'the app shows no window now', stopped: 'it was stopped' };
 const named = (s) => JSON.stringify(tidy(s.thing.name, 120).replace(/<\/?(?:screen|task|about)>/gi, ''));
 const did = (s) => (s.do === 'none' ? s.why : s.do === 'wait' ? 'waited' : s.do === 'write' ? `wrote ${JSON.stringify(tidy(s.text, 80))}` : s.do === 'click' ? `clicked ${s.right ? 'right ' : ''}${s.twice ? 'twice ' : ''}in the picture` : s.do === 'key' ? `pressed the key ${shortKey(s)}` : s.way ? `scrolled ${s.way}` : s.do === 'drag' ? `dragged ${named(s)} onto ${named({ thing: s.to })}` : `${s.twice ? 'double clicked' : { press: 'pressed', type: 'typed into', menu: 'opened the menu of', scroll: 'scrolled to' }[s.do]} ${named(s)}`);
 /** What was done in one answer, and what was not. */
