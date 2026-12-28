@@ -70,6 +70,7 @@ if let cases = given2["chosen"] as? [[String: Any]] { out["chosen"] = cases.map 
     let all = (c["all"] as! [[String: Any]]).map { Its(number: ($0["n"] as! NSNumber).uint32Value, isDialog: $0["dialog"] != nil, since: ($0["since"] as? NSNumber)?.doubleValue, isTold: $0["told"] != nil) }
     return chosen(all, card: (c["card"] as! NSNumber).uint32Value, before: Before(windows: Set((c["before"] as! [NSNumber]).map { $0.uint32Value }), highest: (c["highest"] as! NSNumber).uint32Value)) } }
 out["unseen"] = [[], [whole], [CGRect(x: 0, y: 0, width: 300, height: 900), CGRect(x: 300, y: 0, width: 300, height: 900)], [CGRect(x: 0, y: 0, width: 440, height: 900)]].map { isUnseen(whole, beneath: $0) }
+out["running"] = [running("com.apple.finder") != nil, running("COM.apple.Finder") != nil, running("org.example.nobody") != nil]
 out["elsewhere"] = [isElsewhere(b, [a, b]), isElsewhere(CGPoint(x: 12, y: 11), [a]), isElsewhere(CGPoint(x: 70, y: 40), [a, b])]
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 `);
@@ -184,6 +185,7 @@ test('with the number of a window, only that one, what a step opened and the dia
   assert.deepEqual(chosen({ n: 40, since: 1 }, { n: 5 }), [5], 'one from another desktop is not new'); assert.deepEqual(chosen({ n: 40, since: 1, told: 1 }, { n: 5 }), [40, 5], 'but one that the app kept ready and opened now');
   assert.deepEqual(chosen({ n: 7 }, { n: 91, since: 1 }, { n: 6, dialog: 1 }), [], 'nothing without the window of the card');
 });
+test('an app is found among what runs now, not only in the list that macOS keeps', { skip }, () => { assert.deepEqual(run({}).running, [true, true, false]); assert.doesNotMatch(code.slice(code.indexOf('final class Desk')), /runningApplications\(withBundleIdentifier/); });
 test('a window counts as unseen only when others cover all of it', { skip }, () => { assert.deepEqual(run({}).unseen, [false, true, true, false]); });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);

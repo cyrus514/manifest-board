@@ -159,6 +159,8 @@ export function changesIn(was, now) {
   return out.length > now.length ? null : out.join('\n');
 }
 
+/** What the page could not tell counts as unknown, but a mistake of ours in asking may not stay unseen. */
+const nothing = (error) => { console.error('The page could not be asked:', error); return null; };
 const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 400)).filter(Boolean).slice(0, 40).join('\n').slice(0, 6000).replace(/<\/?(?:screen|task|about)>/gi, '');
 
 /* ---------------- One task after the other ---------------- */
@@ -169,7 +171,7 @@ const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 40
     `placeOf(card, bring)` tells which window lies on a card as { state, number, why }, and with `bring` it fetches it if it is not there,
     and `onWork` everything that happens to a task: with the person's words once, when it begins. */
 export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, placeOf = async () => null, through = () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits: given = {}, quick = QUICK, strong = STRONG, log = null }) {
-  const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, ...given }; const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
+  const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, out: 4000, ...given }; const glances = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
   const view = ({ id, app, task, item, said, then, state, say: words, question, needs, startedAt, endedAt }) => ({ id, app, task, item, said, ...(then && { then }), state, say: words, ...(question && { question }), ...(needs && { needs }), startedAt, ...(endedAt && { endedAt }) });
   const list = () => jobs.map(view); const heard = (...news) => { try { onWork(...news); } catch (error) { console.error(error); } }; const tell = (job, patch) => { Object.assign(job, patch); onChange(list()); heard(view(job)); };
   const running = (job) => ['waiting', 'working', 'asking'].includes(job.state);
@@ -186,15 +188,17 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
   /** The window to work in: the one that lies on the card. An app that is closed, still starts, lies in the Dock or runs without a window gets one, and it is
       waited for: nobody should have to say "open it first" to somebody who can open it. A card fetches its window itself, any other app is opened here. */
   async function reach(job) {
-    const from = clock(); let opened = 0; let waited = false; let last = null; let place = null;
+    const from = clock(); let opened = 0; let small = 0; let waited = false; let last = null; let place = null;
     for (let first = true; ; first = false) {
-      place = job.item ? await Promise.resolve(placeOf(job.item, first)).catch(() => null) : null; check(job);
+      place = job.item ? await Promise.resolve(placeOf(job.item, first)).catch(nothing) : null; check(job);
       if (place?.state !== 'opening') {
         const found = await screen.find({ app: job.mac || job.app, open: null }); check(job);
         if (!found.closed) try {
           const body = await screen.body({ id: found.id, app: found.app, site: job.site || null, card: Boolean(job.item), window: (place?.state === 'there' && place.number) || null }); job.body = body; let seen = await body.see();
-          // One that has just come still fills itself.
-          for (let i = 0; waited && i < 12 && (isLoading(seen) || seen.things.numbers.length < 5); i += 1) { await pause(waits.look); check(job); seen = await body.see(waits.settle); } return { body, seen };
+          // In the Dock a window can be read, but it takes no key and no click. A card has its own way to get it out.
+          if (seen.windows[0]?.small && place?.state !== 'there' && (!small || clock() - small < waits.out)) { if (!small) { small = clock(); await screen.open(found); } await pause(waits.look); check(job); continue; }
+          // One that has just come still fills itself. When it stays as it is, there is just little in it.
+          let same = 0; for (let i = 0; waited && i < 12 && (isLoading(seen) || (seen.things.numbers.length < 5 && same < 3)); i += 1) { const was = linesSeen(seen).join('\n'); await pause(waits.look); check(job); seen = await body.see(waits.settle); same = linesSeen(seen).join('\n') === was ? same + 1 : 0; } return { body, seen };
         } catch (error) { job.body = null; if (!NO_WINDOW.includes(error.problem)) throw error; last = error; }
         // The window of a website is made by its card alone.
         if (job.site && !['there', 'opening'].includes(place?.state)) throw say(place?.why || last?.message || `${job.app} did not open`);
@@ -236,7 +240,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
     try {
       let shown = linesSeen(seen); let input = null; let odd = 0; let unsure = 0;
       const start = (more = '') => `<task>\n${job.task}${job.added.length ? `\nThen they added: ${job.added.map((m) => JSON.stringify(m)).join(', then ')}` : ''}${job.said && job.said !== job.task ? `\nIn the person's own words: ${job.said}` : ''}${job.then ? `\nWhat you say with done is used right after for this, by somebody who does not see the window: ${job.then}\nSo put all of it that is needed into done, on one line of up to 1500 characters. Do not do that part yourself.` : ''}\n</task>\n${job.about ? `\n<about>\nWhat was said before and what else is on their board, only to understand the task:\n${job.about}\n</about>\n` : ''}\nNow: ${new Date(clock()).toString()}\n${more}\n${partOf(seen)}`;
-      const lookAtIt = async () => { const p = job.item || screen.shows ? await picture(job.item).catch(() => null) : null; sized = p && { w: p.w, h: p.h }; return p; };
+      const lookAtIt = async () => { const p = job.item || screen.shows ? await picture(job.item).catch(nothing) : null; sized = p && { w: p.w, h: p.h }; return p; };
       for (let round = 0; round < ROUNDS; round += 1) {
         check(job); if (clock() > until()) throw say(`${job.app} took too long, so the board stopped. ${what(steps)}`);
         for (let i = 0; i < 8 && isLoading(seen); i += 1) { await pause(waits.look); check(job); seen = await body.see(waits.settle); shown = linesSeen(seen); input = input && null; }

@@ -90,7 +90,7 @@ const NUMBERS = /\b\d(?:[ -]?\d){12,18}\b/g;
 const veil = (text) => hide(text).replace(NUMBERS, '[hidden]');
 export function textOf(windows, most = MOST, things = []) {
   let left = most;
-  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(w.old && { old: true }) }; }).filter((w) => w.text);
+  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(w.old && { old: true }), ...(w.small && { small: true }) }; }).filter((w) => w.text);
 }
 
 /* ---------------- Two looks at one window ---------------- */
@@ -202,7 +202,7 @@ const list = async (reader) => { const { apps, others } = JSON.parse(await start
 /** Takes away the reader's own old permission, never anybody else's. A switch that belongs to an older build looks on and does nothing. */
 const clearOld = () => started('/usr/bin/tccutil', ['reset', 'Accessibility', 'local.manifest.reader'], 8000);
 
-/** As a press in the Dock does it, only behind the other windows: it starts, or it is asked for a window if it runs without one. */
+/** As a press in the Dock does it, only behind the other windows: it starts, or it is asked for a window if it runs without one, or the one in the Dock comes out. */
 const pressed = (id) => started('/usr/bin/open', ['-g', '-b', id], 20_000);
 
 const TYPED_MOST = 80; export const typedAs = (text) => tidy(text).slice(0, TYPED_MOST);

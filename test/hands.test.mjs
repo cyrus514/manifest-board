@@ -12,8 +12,8 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
-function madeUp({ allowed = true, refuses = () => null, shut = null, old = false } = {}) {
-  const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, opened: 0 };
+function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false } = {}) {
+  const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, small, opened: 0 };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
   const tree = () => ({ r: 'Window', t: 'Home', k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar')] });
   const carry = (s) => {
@@ -23,7 +23,7 @@ function madeUp({ allowed = true, refuses = () => null, shut = null, old = false
   };
   const room = mkdtempSync(join(tmpdir(), 'manifest-hands-')); let open = true;
   // The reader that stays: it is asked over a line, one thing after the other.
-  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree(), ...(old && { old }) }] }; } };
+  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id: 'x.notion', windows: [{ title: 'Home', tree: tree(), ...(old && { old }), ...(app.small && { small: true }) }] }; } };
   const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS.map((a) => ({ ...a, closed: app.shut === 'not open' })), press: async () => { app.opened += 1; app.onOpen?.(); }, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
   return { app, screen, room };
 }
@@ -132,6 +132,11 @@ test('an app that is closed, still starts or has no window is opened and waited 
   const never = await doing(ticks, { said, shut: 'no window', wait: { open: 20 } }); assert.deepEqual([never.end.state, never.end.say, never.seen.length], ['failed', 'Notion did not show a window, although the board opened it', 0]);
 });
 
+test('a window that lies in the Dock comes out before anything is done in it', async () => {
+  const ticks = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const said = 'tick buy milk'; const out = await doing(ticks, { said, small: true, onOpen: (app) => setTimeout(() => { app.small = false; }, 20) });
+  assert.deepEqual([out.end.state, out.opened, out.tasks[0]], ['done', 1, ['Buy milk', true]]); assert.ok(out.calls.filter((c) => c.do === 'see').length > 2, 'it is waited for');
+  const stays = await doing(ticks, { said, small: true, wait: { out: 10 } }); assert.deepEqual([stays.end.state, stays.opened], ['done', 1], 'one that stays there can still be read, and mostly pressed');
+});
 test('it works in the window that lies on the card, which the card fetches itself', async () => {
   const ticks = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const brought = []; let n = 0;
   const r = await doing(ticks, { said: 'tick buy milk', card, shut: 'no window', place: async (app, bring, id) => { brought.push([id, bring]); n += 1; if (n < 4) return { state: 'opening', number: null }; app.shut = null; return { state: 'there', number: 77 }; } });

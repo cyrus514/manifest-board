@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { cpSync, createReadStream, existsSync, mkdirSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { delimiter, extname, join, normalize, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.mjs';
 import { createSessions } from './sessions.mjs';

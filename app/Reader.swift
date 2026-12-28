@@ -1377,11 +1377,17 @@ final class Seat {
     }
     /// Whether this is not the card's window itself but one that came with it.
     func isBeside(_ window: AXUIElement) -> Bool { return card != 0 && number(window) != card }
-    private func isDialog(_ w: AXUIElement) -> Bool { return ["AXDialog", "AXSystemDialog"].contains(value(w, kAXSubroleAttribute) as? String ?? "") || value(w, kAXModalAttribute) as? Bool == true }
+    /// Every window that lies in the Dock, and every one of an app that is hidden, calls itself a dialog. That does not make it one.
+    private func isDialog(_ w: AXUIElement) -> Bool {
+        if value(w, kAXModalAttribute) as? Bool == true { return true }
+        return ["AXDialog", "AXSystemDialog"].contains(value(w, kAXSubroleAttribute) as? String ?? "") && !isSmall(w) && value(top, kAXHiddenAttribute) as? Bool != true
+    }
+    /// Whether it lies in the Dock. There it can be read, but takes no key and no click.
+    func isSmall(_ w: AXUIElement) -> Bool { return value(w, kAXMinimizedAttribute) as? Bool == true }
     /// The windows that belong to a card: the one in front, or the first that shows the site, and the dialogs of the app.
     private func pick(_ all: [AXUIElement], _ host: String?) -> [AXUIElement] {
         if self.card != 0 { return pick(all) }
-        let plain = all.filter { !isDialog($0) }; let main = plain.first { host == nil || site(page($0)?.host) == site(host) } ?? plain.first
+        let some = all.filter { !isDialog($0) }, plain = some.filter { !isSmall($0) } + some.filter(isSmall); let main = plain.first { host == nil || site(page($0)?.host) == site(host) } ?? plain.first
         return (main.map { [$0] } ?? []) + all.filter(isDialog).prefix(4)
     }
     /// Reads the windows.
@@ -1766,6 +1772,15 @@ final class Jobs {
     func next(_ most: Double) -> ([String: Any], Int)? { lock.lock(); defer { lock.unlock() }; if all.isEmpty { _ = lock.wait(until: Date().addingTimeInterval(most)) }; return all.isEmpty ? nil : all.removeFirst() }
 }
 
+/// An app that runs now. What macOS lists for a program that stays can be old for half a minute when an app was closed and opened again: then it still names
+/// the process that is gone, or none. So one counts only while its process is there, and is looked for among all of them before it counts as not open.
+func running(_ id: String) -> NSRunningApplication? {
+    let isThere = { (app: NSRunningApplication) in kill(app.processIdentifier, 0) == 0 || errno == EPERM }
+    if let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated && isThere($0) }) { return app }
+    var pids = [pid_t](repeating: 0, count: Int(max(0, proc_listallpids(nil, 0))) + 64); let count = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+    for pid in pids.prefix(max(0, count)).sorted(by: >) where pid > 0 { if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier?.lowercased() == id.lowercased(), app.activationPolicy != .prohibited { return app } }
+    return nil
+}
 /// The app that a request is about, or why it is left alone.
 func why(not id: String?) -> String? { guard let id, !id.isEmpty else { return "no app" }; return isNever(app: id) ? "never" : among(neverPressed, id) ? "not here" : nil }
 
@@ -1801,10 +1816,9 @@ final class Desk {
     private func drop(_ pid: pid_t) { lock.lock(); seats[pid] = nil; lock.unlock() }
     private func seat(_ said: [String: Any]) -> (Seat?, String) {
         let id = said["app"] as? String; if let bad = why(not: id) { return (nil, bad) }; guard AXIsProcessTrusted() else { return (nil, "not allowed") }
-        guard let id, let first = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated }) else { return (nil, "not open") }
         // The same app may run twice, so with a window it is the one that this belongs to.
-        let window = (said["window"] as? NSNumber)?.uint32Value ?? 0, its = window == 0 ? first : Seat.owner(of: window).flatMap { NSRunningApplication(processIdentifier: $0) }
-        guard let app = its, !app.isTerminated, app.bundleIdentifier?.lowercased() == id.lowercased() else { return (nil, "no window") }
+        let window = (said["window"] as? NSNumber)?.uint32Value ?? 0, its = window == 0 ? nil : Seat.owner(of: window).flatMap { NSRunningApplication(processIdentifier: $0) }
+        guard let id, let app = window == 0 ? running(id) : its, app.bundleIdentifier?.lowercased() == id.lowercased() else { return (nil, window != 0 && id.flatMap(running) != nil ? "no window" : "not open") }
         let seat = seats[app.processIdentifier] ?? Seat(app, id); lock.lock(); seats[seat.pid] = seat; lock.unlock(); seat.used = awake()
         if said["do"] as? String != "warm" { seat.turn(to: window, begin: said["begin"] as? Bool ?? false) }; if !seat.isWarm { seat.listen() }; return (seat, "")
     }
@@ -1827,7 +1841,7 @@ final class Desk {
         if sawBlocked && all.allSatisfy({ $0.inner == 0 }) { return no("never", seat) }
         seat.base = all; seat.wrote = []; let mine = belonging(all, host, seat), shown = mine.isEmpty ? Array(all.prefix(1)) : mine
         let windows = zip(told(shown), shown).map { out, w -> [String: Any] in
-            var out = out; if let box = frame(w.element) { out["frame"] = [box.minX, box.minY, box.width, box.height].map { Double($0) } }; if !w.isMenu, let number = seat.number(w.element) { out["number"] = Int(number) }; if w.pageElement != nil, wakes.isOld(w.element) { out["old"] = true }; return out
+            var out = out; if let box = frame(w.element) { out["frame"] = [box.minX, box.minY, box.width, box.height].map { Double($0) } }; if !w.isMenu, let number = seat.number(w.element) { out["number"] = Int(number) }; if w.pageElement != nil, wakes.isOld(w.element) { out["old"] = true }; if !w.isMenu, seat.isSmall(w.element) { out["small"] = true }; return out
         }
         return ["ok": true, "app": seat.name, "id": seat.id, "quiet": quiet, "windows": windows].merging(windows.lazy.compactMap { $0["number"] }.first.map { ["window": $0] } ?? [:]) { a, _ in a }
     }
