@@ -1,5 +1,5 @@
 // The words that open an app or a website on the board. Two questions, in this order: is it an app of this Mac? If not, is it a website? Pure, no DOM.
-import { DEFAULT_SIZE } from '../shared/ops.js';
+import { boxOf, DEFAULT_SIZE, findSpace } from '../shared/ops.js';
 import { addressIn, hostOf, isBareAddress, LOOKS, lookup, siteCalled } from '../shared/sites.js';
 import { adder, change, place, SIDE, sideOf } from './add.js';
 import { lookingAt, spaceNear } from './layout.js';
@@ -96,10 +96,15 @@ export function put(sites, ctx, { near = null, browser = null, board = false, ow
 }
 /** A website in a small window: wide enough for most sites, with room for the board around it. */
 const MINI = { w: 860, h: 620 };
+/** Further on at the same side, where a window has room without shoving everything there aside. Null when that is too far. */
+function further(board, { x, y }, { w, h }, side) {
+  const [dx, dy] = { left: [-1, 0], above: [0, -1], below: [0, 1] }[side] || [1, 0]; const frames = board.order.map((id) => board.items[id]).filter((i) => i.type === 'frame').map((i) => boxOf(board, i)); // nor on a frame
+  for (let far = 0; far <= 1600; far += 20) { const at = { x: Math.round((x + dx * far) / 20) * 20, y: Math.round((y + dy * far) / 20) * 20 }; const free = findSpace(board, w, h, { x: at.x + w / 2, y: at.y + h / 2 }, frames); if (free.x === at.x && free.y === at.y) return free; } return null;
+}
 function add(sites, ctx, near) {
   const made = adder(ctx); const ops = []; let { board } = ctx; const moves = [];
   for (const site of sites) {
-    const { w, h } = site.mac && site.url ? MINI : DEFAULT_SIZE.app; let at = null; if (near && !ops.length) { const [spot, room] = place(ctx, { w, h }, { near }); at = spot; moves.push(...room); }
+    const { w, h } = site.mac && site.url ? MINI : DEFAULT_SIZE.app; let at = null; if (near && !ops.length) { const [spot, room] = place(ctx, { w, h }, { near }); const beyond = room.length > 1 ? further(board, spot, { w, h }, near.side) : null; at = beyond || spot; if (!beyond) moves.push(...room); }
     at ||= spaceNear(board, w, h, lookingAt(ctx)); const op = made({ type: 'app', title: site.title, app: { ...(site.mac && { mac: site.mac }), ...(site.url && { url: site.url }) }, x: at.x, y: at.y, w, h }); ops.push(op);
     board = { ...board, items: { ...board.items, [op.item.id]: op.item }, order: [...board.order, op.item.id] };
   }

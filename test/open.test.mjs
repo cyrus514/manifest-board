@@ -61,6 +61,10 @@ test('where a page lies, and what is cut out of it', async () => {
 });
 
 /* ---- Windows of apps on this Mac ---- */
+test('an app that is opened below something shoves nothing aside when there is room further down', () => {
+  const board = boardOf(...[[0, 0, 700, 500], [0, 600, 560, 400], [640, 600, 220, 120], [900, 640, 220, 160]].map(([x, y, w, h], i) => ({ id: `b${i}`, type: 'shape', shape: 'rect', text: `Box ${i}`, x, y, w, h })), { id: 'fr', type: 'frame', title: 'Ideas', x: 0, y: 1100, w: 600, h: 300 });
+  const [step] = parseAll('open Weather below 1', { board, sessions: [], sources: [], selection: [], recent: [], viewport: { x: 0, y: 0, w: 1400, h: 900, scale: 1 }, macApps: ['Weather'], holds: true, macIn: 'board', by: 'claude' }); assert.equal(step.ops.length, 1, 'nothing else moves'); const { x, y } = step.ops[0].item; assert.ok(x < 700 && y >= 1400, `${x},${y}`);
+});
 const held = (said, more = {}) => { const s = parseAll(said, { board: emptyBoard(), sessions: [], selection: [], recent: [], macApps: ['Notes', 'Spotify', 'Google Chrome', 'Visual Studio Code'], sites: 'browser', holds: true, macIn: 'board', browser: { name: 'Google Chrome' }, browsers: ['Google Chrome', 'Helium'], viewport: { x: 0, y: 0, w: 1440, h: 900, scale: 1 }, ...more })[0]; return s.kind === 'ops' ? s.ops.filter((o) => o.op === 'add').map((o) => o.item.app) : s.kind === 'view' ? s.action : s.kind; };
 test('an app of the Mac opens in its window on the board, where the board can hold one', () => {
   assert.deepEqual(held('open notes'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes on the board'), [{ mac: 'Notes' }]); assert.deepEqual(held('open notes and vs code'), [{ mac: 'Notes' }, { mac: 'Visual Studio Code' }]); assert.deepEqual(held('open the spotify app'), [{ mac: 'Spotify' }]);
