@@ -334,7 +334,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
     return findSpace(from, w, h, point, reserved());
   }
 
-  const isPlaced = (attrs) => attrs.beside !== undefined && (attrs.side !== undefined || attrs.rel !== undefined);
+  const isPlaced = (attrs) => attrs.beside !== undefined && (attrs.side !== undefined || attrs.rel !== undefined || refs(attrs.beside).length > 1);
   /** Where something new goes when its place was named: "at the right edge of 3". Tried on a copy, so the place shows before the thing is there. */
   function spotFor({ w, h }, attrs) {
     const want = isPlaced(attrs) && wantOf(attrs, []); if (!want?.to) return null;
@@ -364,7 +364,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   }
   /** A repair is always of the drawing that needs it, whatever number the answer gives. */
   const aimed = (attrs) => { if (!mend) return attrs; const id = numbers.get(String(attrs.replace ?? '').trim().replace(/^#/, '')); return { ...attrs, replace: handles(seen).byId.get(mend.of.has(id) ? id : [...mend.of.keys()][0]) }; };
-  const besideOf = (attrs) => { const item = its(attrs.beside); return item ? { beside: boxOf(board(), item) } : null; };
+  const besideOf = (attrs) => { const item = its(attrs.beside) || refs(attrs.beside).map(its).find(Boolean); return item ? { beside: boxOf(board(), item) } : null; };
 
   /** Words typed into a drawing that looks things up on the web go out, so it is kept apart from everything private. */
   const apart = (wants) => (asksOut(wants) ? wants.filter(isOutside) : wants);
@@ -435,8 +435,6 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
   /** Where a new native item goes: beside a plate, at exact board coordinates, or in the drawing's own coordinates. */
   function placed(attrs, size) {
     const w = Math.round(within(numberOr(attrs.w ?? attrs.width, size.w), 40, 4000)); const h = Math.round(within(numberOr(attrs.h ?? attrs.height, size.h), 24, 4000));
-    // Under two of them, or at a side that was named: the same words as for moving, once it is there.
-    if (attrs.beside !== undefined && /[\s,]\S/.test(String(attrs.beside).trim())) { const { beside, ...rest } = attrs; Object.assign(attrs, { to: attrs.to ?? beside }); attrs = { ...rest, beside: refs(beside)[0] }; }
     if (attrs.beside !== undefined) { const at = besideOf(attrs); if (at) return { box: { w, h, ...(spotFor({ w, h }, attrs) || space(w, h, at)) } }; }
     if (attrs.at === 'board') return { box: { w, h, x: numberOr(attrs.x, 0), y: numberOr(attrs.y, 0) } };
     const x = numberOr(attrs.x, 0); const y = numberOr(attrs.y, 0);

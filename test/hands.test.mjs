@@ -32,8 +32,8 @@ async function doing(answers, { said = '', task = said, mode = 'ask', card = nul
   const made = madeUp(more); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const at = []; let n = 0;
   const mind = { ready() {}, open(spec) { const one = { ...spec, closed: false }; minds.push(one); return { close() { one.closed = true; }, async say(text, { on, picture: shown }) { seen.push(text); one.shown = shown; const next = answers[Math.min(n, answers.length - 1)]; n += 1; const words = typeof next === 'function' ? await next(text, hands, made.app) : next; for (let i = 0; i < words.length; i += 7) { on(words.slice(i, i + 7)); await null; } return { text: words, first: 1, took: 1 }; } }; } };
   const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), mode: () => mode, cardOf: () => card, waits: { ask: 60, look: 1, settle: 1 }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
-  const first = hands.start({ app: 'Notion', task, said }); for (let i = 0; i < 400 && hands.busy(); i += 1) await new Promise((ok) => setTimeout(ok, 5)); await new Promise((ok) => setImmediate(ok));
-  rmSync(made.room, { recursive: true, force: true }); return { ...made.app, seen, states, minds, at, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
+  const first = hands.start({ app: 'Notion', task, said, then: more.then }); for (let i = 0; i < 400 && hands.busy(); i += 1) await new Promise((ok) => setTimeout(ok, 5)); await new Promise((ok) => setImmediate(ok));
+  rmSync(made.room, { recursive: true, force: true }); return { ...made.app, glances: hands.glances(), seen, states, minds, at, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
 }
 const no = (input, words) => Number([...input.matchAll(new RegExp(`#(\\d+): ${words}`, 'g'))].at(-1)?.[1]);
 
@@ -109,6 +109,11 @@ test('a picture comes along when it is asked for, and what was said before from 
 
 test('of a window only what is new is told, and all of it when nearly everything is', () => {
   const was = Array.from({ length: 40 }, (_, i) => `line ${i}`); const now = was.slice(); now[5] = 'line five'; now.splice(20, 1); assert.equal(changesIn(was, was), ''); assert.equal(changesIn(was, now), '  line 4\n- line 5\n+ line five\n  line 19\n- line 20'); assert.equal(changesIn(was, was.map((l) => `${l}!`)), null);
+});
+
+test('what comes of it can be used for the next part, and the board knows later what the window showed', async () => {
+  const r = await doing(['done "Two tasks are open: Buy milk and Call Ada"'], { said: 'write my open tasks on a note', task: 'find the open tasks', then: 'put them on a note', card: { id: 'c', title: 'Notion', mac: 'Notion' } });
+  assert.deepEqual([r.end.then, r.end.say], ['put them on a note', 'Two tasks are open: Buy milk and Call Ada']); assert.match(r.seen[0], /used right after for this[^\n]*: put them on a note/); assert.match(r.glances.get('c').text, /Buy milk/);
 });
 
 test('stop ends it at once, also while it asks and while Claude thinks', async () => {

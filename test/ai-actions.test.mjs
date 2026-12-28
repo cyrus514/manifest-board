@@ -228,6 +228,7 @@ test('a plain command does nothing that nobody asked for, and nothing outside th
   store.commit([{ op: 'add', item: { type: 'note', text: 'C', x: 2100, y: 0 } }], { undoable: false }); const all = see(store); for (const said of ['clear the board', 'delete everything except 3']) { const out = tell(`<do>${said}</do><say>Cleared it.</say>`); assert.equal(see(store), all, said); assert.match(out.say, /stayed on the board/); assert.doesNotMatch(out.say, /Cleared/); }
   assert.match(tell('<do>remove 4</do><say>Closed it.</say>', 'I am done with C').say, /Closed it/, 'one or two may go without a word for it: Undo is beside it'); assert.equal(see(store), before);
   for (const said of ['refresh 3', 'refresh everything', 'play the newest video from Ada', 'open session s1', 'open settings', 'show my apps', 'use the best model', 'draw a map of the city', 'stop', 'keep 3 live', 'update the app', 'https://example.com']) { const out = tell(`<do>${said}</do>`); assert.equal(see(store), before, said); assert.deepEqual([out.changed, out.acts], [false, []], said); }
+  assert.deepEqual(tell('<do>go back to the last view</do>').acts, [{ action: 'lookBack', args: {} }]);
   assert.match(tell('<do>juggle 1 and 2</do><say>Juggled them.</say>').say, /^Nothing was changed\. The board cannot do "juggle 1 and 2"\.$/);
   tell('<do>remove 1</do>', 'get rid of the first note'); assert.equal(see(store), '1 B, 2 Chart');
 });
@@ -244,6 +245,11 @@ test('something new goes to the side that was named', (t) => {
   answer(store, 'a note left of 1', '<note beside="1" side="left">Left</note>', { viewport: VIEW }); assert.ok(at(store, 'Left').x + at(store, 'Left').w <= 0); assert.ok(clear(store));
 });
 
+test('what is still to do with the answer of an app goes along, and a note can stand under two things', (t) => {
+  const store = boardOf(t, [drawing('Costs', { x: 0, y: 0, w: 400, h: 300 }), drawing('Sales', { x: 500, y: 0, w: 400, h: 300 })]); const quick = { quick: true, viewport: VIEW, opens: { hands: true } };
+  const out = answer(store, 'find the mail and put it by the costs', '<act app="Mail">find it</act><then>put it on a note beside 1</then><say>Working in Mail.</say>', quick); assert.deepEqual(out.acts.map((a) => [a.action, a.args.task, a.args.then]), [['hands', 'find it', 'put it on a note beside 1']]);
+  assert.deepEqual(answer(store, 'x', '<then>alone</then>', quick).acts, []); answer(store, 'write under both that they fit', '<note beside="1,2" side="bottom">They fit</note><say>Wrote it.</say>', quick); const note_ = at(store, 'They fit'); assert.ok(note_.y >= 300 && note_.x >= 0 && note_.x < 900, JSON.stringify([note_.x, note_.y]));
+});
 test('a request about what is there gets the short instruction, and one that needs a drawing still gets it', async (t) => {
   const store = boardOf(t, [note('A', { x: 0, y: 0 }), note('B', { x: 900, y: 0 }), drawing('Chart', { x: 0, y: 500, w: 640, h: 480 })]); const { ai, ended } = artist(t, store);
   const claude = fakeClaude(t, `const args = process.argv; const act = args[args.indexOf('--system-prompt') + 1].startsWith('You are the mind'); fs.appendFileSync(args[1] + '.seen', JSON.stringify([act, args[args.indexOf('--model') + 1], input]) + '\\n');
