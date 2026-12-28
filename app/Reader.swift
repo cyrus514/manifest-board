@@ -1406,7 +1406,8 @@ final class Seat {
         for w in all { elements[w.number] = w.element; if before[card]?.windows.contains(w.number) != true { comes(w.number, isTold: false) } }
         lock.lock(); let came = self.came; lock.unlock()
         let take = chosen(all.map { Its(number: $0.number, isDialog: isDialog($0.element), since: came[$0.number]?.since, isTold: came[$0.number]?.isTold ?? false) }, card: card, before: before[card] ?? Before())
-        return take.compactMap { n in all.first { $0.number == n }?.element }
+        let mine = take.compactMap { n in all.first { $0.number == n }?.element }, isBox = { (e: AXUIElement) in boxes.contains(value(e, kAXRoleAttribute) as? String ?? "") }
+        return mine.filter { !isBox($0) } + mine.filter(isBox) // a box that lies over a window is no window to work in
     }
     /// Whether this is not the card's window itself but one that came with it.
     func isBeside(_ window: AXUIElement) -> Bool { return card != 0 && number(window) != card }
@@ -1504,10 +1505,16 @@ final class Seat {
 
     // MARK: Straight to the window
 
+    /// Some apps lay a box that is written in over their window, as a part of none: the Finder does it with the name of a file.
+    static func isOver(_ now: AXUIElement, _ window: AXUIElement) -> Bool {
+        var it = now, steps = 0; while let next = parent(it), value(next, kAXRoleAttribute) as? String != kAXApplicationRole, steps < 40 { it = next; steps += 1 }
+        guard boxes.contains(value(it, kAXRoleAttribute) as? String ?? ""), let its = frame(it), let whole = frame(window) else { return false }; return whole.insetBy(dx: -2, dy: -2).contains(its)
+    }
+    static func has(_ window: AXUIElement, _ now: AXUIElement) -> Bool { return isIn(now, window) || isOver(now, window) }
     /// Gives a window the keyboard within its app, as far as that app knows. On the screen nothing changes, and the person's own app keeps theirs.
     func give(_ window: AXUIElement) -> Bool {
         guard let to = number(window) else { return false }
-        let has = { () -> Bool in guard let now = element(self.top, kAXFocusedWindowAttribute) else { return false }; return isIn(now, window) }
+        let has = { () -> Bool in guard let now = element(self.top, kAXFocusedWindowAttribute) else { return element(self.top, kAXFocusedUIElementAttribute).map { Seat.isOver($0, window) } ?? false }; return isIn(now, window) }
         if (isFront || keyed == to) && has() { return true }
         guard let post = Inner.record, let find = Inner.process else { return false }
         var who = [UInt8](repeating: 0, count: 8); if find(pid, &who) != 0 { return false }
@@ -1778,12 +1785,12 @@ final class Reach {
     /// Types into whatever has the keyboard now.
     func write(_ given: String, _ window: Window, look: () -> Void) -> Bad? {
         guard seat.give(window.element) else { return "no keyboard" }
-        var (now, isFree, isAddress) = focus(window, look: look); let isReady = { isFree && now.map { isIn($0, window.element) } ?? false }
+        var (now, isFree, isAddress) = focus(window, look: look); let isReady = { isFree && now.map { Seat.has(window.element, $0) } ?? false }
         if now.map({ !isSecret($0) }) ?? true { _ = soon(0.5) { if isReady() || isStopped() { return true }; (now, isFree, isAddress) = focus(window, look: look); return isReady() } } // after Return the line is drawn anew, and for a moment nothing has the keyboard
         if isStopped() { return "stopped" }; guard isFree else { return "secret" }
         // Some apps never say what has the keyboard, or name only their window: what they draw themselves, terminals, games. Their window has it, so the letters go there unseen.
-        guard let now, isIn(now, window.element), !CFEqual(now, window.element) else {
-            if IsSecureEventInputEnabled() { return "secret" }; if now != nil && !isIn(now!, window.element) { return "no keyboard" }
+        guard let now, Seat.has(window.element, now), !CFEqual(now, window.element) else {
+            if IsSecureEventInputEnabled() { return "secret" }; if now != nil && !Seat.has(window.element, now!) { return "no keyboard" }
             isBlind = true; how = "event"; at(frame(window.element), window); return keys(given, atOnce: 1) { !IsSecureEventInputEnabled() && (self.seat.isFront || self.seat.keyed == self.seat.number(window.element)) }
         }
         if asksForSecret(now) { return "secret" }
@@ -1791,12 +1798,12 @@ final class Reach {
         if let box = choice(around: now) { at(frame(now), window); return choose(text, box) }
         at(frame(now), window); how = "event"; let was = value(now, kAXValueAttribute) as? String; seat.wrote.insert(Ref(now))
         // What is no box, such as the cells of a drawn table, listens to one key at a time.
-        if let bad = keys(text, atOnce: canSet(now, kAXValueAttribute) ? 12 : 1, { element(self.seat.top, kAXFocusedUIElementAttribute).map { !isSecret($0) && isIn($0, window.element) } ?? false }) { return bad }
+        if let bad = keys(text, atOnce: canSet(now, kAXValueAttribute) ? 12 : 1, { element(self.seat.top, kAXFocusedUIElementAttribute).map { !isSecret($0) && Seat.has(window.element, $0) } ?? false }) { return bad }
         guard let was, canSet(now, kAXValueAttribute) else { // nothing that could be read back, but perhaps it says something else now
             isBlind = !text.isEmpty && !soon(0.4) { nudge(seat.top, window.element); return (value(now, kAXValueAttribute) as? String ?? "") != (was ?? "") }; return nil
         }
         return text.isEmpty || soon(1) { nudge(seat.top, window.element); if (value(now, kAXValueAttribute) as? String) != was { return true }
-            guard let other = element(seat.top, kAXFocusedUIElementAttribute), !CFEqual(other, now), !isSecret(other), isIn(other, window.element) else { return false } // the app may have drawn the line anew
+            guard let other = element(seat.top, kAXFocusedUIElementAttribute), !CFEqual(other, now), !isSecret(other), Seat.has(window.element, other) else { return false } // the app may have drawn the line anew
             return Hands.plain(value(other, kAXValueAttribute) as? String ?? "").contains(Hands.plain(text))
         } ? nil : "not typed"
     }
@@ -1876,7 +1883,7 @@ final class Reach {
     /// The window of the card becomes the one that a command of the app is for. The app stays where it is.
     private func isMain(_ window: Window) -> Bool {
         let given = seat.give(window.element); if value(window.element, kAXMainAttribute) as? Bool != true { AXUIElementSetAttributeValue(window.element, kAXMainAttribute as CFString, kCFBooleanTrue) }
-        return given || soon(0.2) { value(window.element, kAXMainAttribute) as? Bool == true }
+        return given || soon(0.4) { value(window.element, kAXMainAttribute) as? Bool == true || element(self.seat.top, kAXMainWindowAttribute).map { isIn($0, window.element) } ?? false }
     }
     private static func plain(_ name: String) -> String { return tidy(name.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")).lowercased() }
     /// A command of the app's own menu bar, without opening a menu. `items`: what is in the menu where the way ended, when it did not lead to a command.
