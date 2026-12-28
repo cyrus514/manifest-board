@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { createAI, createDrawing, createTagParser, mayRemove } from '../server/ai.mjs';
+import { createAI, createDrawing, createTagParser, mayRemove, SIDE_WORDS } from '../server/ai.mjs';
 import { boardAsSeen, buildMessage, SYSTEM, wishOf } from '../server/prompt.mjs';
 import { createStore } from '../server/store.mjs';
 import { clearView } from '../web/js/shared/place.js';
@@ -281,4 +281,9 @@ test('new things placed beside each other are all there, joined, and nothing is 
   const done = answer(store, 'draw how rain forms in three boxes below 1', '<say>Drawing three boxes for how rain forms, below plate 1.</say><shape id="evap" kind="rect" beside="1" side="below" rel="beside" w="200" h="112">Vapor rises</shape><shape id="cond" kind="rect" beside="evap" side="right" rel="beside" w="200" h="112">Clouds</shape><shape id="rain" kind="rect" beside="cond" side="right" rel="beside" w="200" h="112">Rain</shape><arrow from="evap" to="cond">cools</arrow><arrow from="cond" to="rain">merges</arrow>');
   assert.doesNotMatch(done.say, /There is no|skipped/); const [a, b, c, on] = ['Vapor rises', 'Clouds', 'Rain', 'Tool calls'].map((called) => at(store, called)); assert.ok(a.y >= on.y + on.h, 'below 1'); assert.ok(a.x + a.w <= b.x && b.x + b.w <= c.x, 'in a row'); assert.ok(Math.abs(a.y - b.y) < 2 && Math.abs(b.y - c.y) < 2);
   assert.deepEqual(Object.values(store.board.items).filter((i) => i.type === 'arrow').map((i) => [i.from.id, i.to.id]), [[a.id, b.id], [b.id, c.id]]);
+});
+
+test('words that only sound like a side do not make an answer untrue', () => {
+  const of = (s) => Object.keys(SIDE_WORDS).filter((k) => SIDE_WORDS[k].test(s)).join();
+  for (const [s, want] of [['The note sits right next to your budget now.', ''], ["Right, that's done.", ''], ['All right, moved it.', ''], ['Snug, right up against the plan.', ''], ['I left the rest where it was.', ''], ["Just Notion and Spotify left!", ''], ["What's left is the dentist.", ''], ["It's over there by the budget.", ''], ['Put it to the right of the budget.', 'right'], ['It hangs on the left of the plan.', 'left'], ['Left of the plan it goes.', 'left'], ['Now on its right.', 'right'], ["The logo's left of the plan now.", 'left'], ['Hung it above the plan.', 'top'], ['It is under the calendar.', 'bottom'], ['It sits right under the calendar.', 'bottom']]) assert.equal(of(s), want, s);
 });

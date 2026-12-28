@@ -219,7 +219,8 @@ const ratio = (value) => { const text = String(value ?? '').trim().toLowerCase()
 const PLAIN_KEYS = new Set(['x', 'y', 'w', 'h', 'color', 'size', 'style', 'shape', 'title', 'text', 'label', 'from', 'to']);
 /** Changes of the view, for the page that asked. Nothing here opens an app, a session or an address, or starts reading anything. */
 const VIEWS = new Set(['zoomIn', 'zoomOut', 'zoomScale', 'fit', 'zoomTo', 'scene', 'pan', 'select', 'theme', 'close', 'state', 'site', 'macApp']);
-const SIDE_WORDS = { left: /\bleft\b/i, right: /\bright\b/i, top: /\b(?:top|above|over)\b/i, bottom: /\b(?:bottom|below|under(?:neath)?|beneath)\b/i };
+/** Words that name a side. "Right next to it", "all right", "left it there", "what's left" and "over there" name none. */
+export const SIDE_WORDS = { left: /\bleft of\b|(?<!\b(?:is|are|was|were|\w+['’]s|I|we|I['’]ve|they|(?:nothing|only|just)\b[^.!?]{0,60}) )\bleft\b(?! (?:everything|it|them|that|those|these|the|your|all|as|alone|out|over|to do|for|where)\b)/i, right: /(?<!^\W*)(?<!\b(?:all|you['’]re|that['’]s) )\bright\b(?! (?:next|up|by|beside|against|under|underneath|below|beneath|above|over|on|in|there|here|at|where|now|away|after|before|off|out|into|between|behind|along|with|back)\b)/i, top: /\b(?:top|above|over(?! (?:there|here|in|by|at|to|on)\b))\b/i, bottom: /\b(?:bottom|below|under(?:neath)?|beneath)\b/i };
 /** What makes a thing this thing, whatever its place, size and name: a copy has the same. */
 const core = (item) => JSON.stringify(Object.entries(item).filter(([key]) => !['id', 'n', 'x', 'y', 'w', 'h', 'by', 'at', 'createdAt', 'title', 'points'].includes(key)).sort(([a], [b]) => (a < b ? -1 : 1)));
 
@@ -798,7 +799,7 @@ export function createDrawing({ store, visuals, prompt, label, targets = [], vie
       if (nothing && same.size) return [...same].slice(0, 2).map((line) => (quick ? upperFirst(byName(line)) : line)).join(' ');
       if (nothing && tried && quick) return 'Nothing was changed.';
       const true_ = parts.filter((part) => !wrong.some((rx) => rx.test(part)) && !astray(part));
-      const all = true_.length === parts.length && parts.length ? true_ : [facts(), ...true_].filter(Boolean);
+      const all = true_.length === parts.length && parts.length ? true_ : [quick ? byName(facts()) : facts(), ...true_].filter(Boolean);
       if (nothing && !all.some((part) => /\b(?:no|not|nothing|none|already|cannot|\w+n't)\b/i.test(part)) && (wish || true_.length < parts.length)) all.push('Nothing was changed.');
       if (did.Removed.size && Object.keys(start).some((id) => now[id] && start[id].n && now[id].n !== start[id].n)) all.push('The numbers closed up.');
       return all.join(' ');
