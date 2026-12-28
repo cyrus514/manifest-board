@@ -1378,6 +1378,11 @@ final class Seat {
     }
     /// Notes when a window came, counted from our last step. What the person opens themselves meanwhile is theirs.
     private func comes(_ number: UInt32, isTold: Bool) { let since = acted < 0 ? nil : awake() - acted; lock.lock(); if came[number].map({ isTold && !$0.isTold }) ?? true { came[number] = (since, isTold) }; lock.unlock() }
+    /// Whether a window came that no look has shown yet.
+    func hasNew() -> Bool {
+        guard card != 0, let known = before[card] else { return false }; let seen = Set(shown.compactMap { number($0.element) })
+        return listed().contains { w in number(w).map { $0 != 0 && $0 != card && !known.windows.contains($0) && !seen.contains($0) } ?? false }
+    }
     private func listed() -> [AXUIElement] { return value(top, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
     /// Turns to the window of a card. Two cards can show windows of the same app, and each keeps what was seen in it.
     func turn(to number: UInt32, begin: Bool) {
@@ -1547,7 +1552,7 @@ final class Seat {
 /// One step in a window that may lie beneath another one. `card`: it never comes to the front, whatever happens.
 final class Reach {
     typealias Bad = String // nil: it is done
-    let seat: Seat, card: Bool, isStopped: () -> Bool, show: ([Double]) -> Void; private(set) var how = "ax", isBlind = false, moved: Bool?; private var pointed = false
+    let seat: Seat, card: Bool, isStopped: () -> Bool, show: ([Double]) -> Void; private(set) var how = "ax", isBlind = false, asksNew = false, moved: Bool?; private var pointed = false
     lazy var hand = Hands(pid: seat.pid, app: seat.top, web: seat.web) { [seat] in if let its = seat.app.bundleURL { open(its, front: true, wait: 3) } }
     init(_ seat: Seat, card: Bool, isStopped: @escaping () -> Bool, show: @escaping ([Double]) -> Void) { self.seat = seat; self.card = card; self.isStopped = isStopped; self.show = show }
 
@@ -1833,7 +1838,7 @@ final class Reach {
         guard let code = keyCode(step.key) else { return "did not work" }
         guard seat.give(window.element) else { if card { return "no keyboard" }; how = "front"; return hand.key(step, window) }
         let (now, isFree, isAddress) = focus(window, look: look); if !isFree && !Reach.leads(step) { return "secret" }; if ["up", "down", "space"].contains(step.key) && choice(around: now) != nil { return "front" }
-        if !step.asked, runs(step, isTerminal: now.map(isTerminal) ?? false) { return "runs" }
+        if !step.asked, runs(step, isTerminal: now.map(isTerminal) ?? false) { return "runs" }; asksNew = step.with == ["cmd"] && isNew(step.key, with: 0)
         if isAddress, step.key == "return", let now, isBadAddress(now) { return "no address" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
         // A command goes by its menu: that works also while another app has the keys.
         if step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
@@ -1909,7 +1914,7 @@ final class Reach {
             let inside = seat.items(in: item); if !inside.isEmpty || i == 0 { level = inside; if i == path.count - 1 { return (nil, names(level)) }; continue }
             if i < path.count - 1 { return ("no menu", names(level)) }; if !item.isOn { return ("disabled", nil) }
             if window.secret && !["t", "l", "w", "n", "r", "[", "]"].contains(item.letter) && !item.letter.isEmpty { return ("secret", nil) } // not Copy, Print or Save in a page that holds one
-            how = "menu"; let result = ask(item.element, kAXPressAction); return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
+            how = "menu"; asksNew = isNew(item.letter, with: item.with); let result = ask(item.element, kAXPressAction); return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
         }
         return ("no menu", names(level))
     }
@@ -2010,6 +2015,8 @@ func isTerminal(_ box: AXUIElement) -> Bool { return isTerminal(classes: value(b
 func isTerminal(classes: [String]) -> Bool { return classes.contains { $0.hasPrefix("xterm") } }
 /// Whether a key runs something there. The person is asked before that, and then the step comes again with `asked`.
 func runs(_ step: Step, isTerminal: Bool) -> Bool { return isTerminal && step.act == "key" && (step.key == "return" || (step.with.contains("ctrl") && ["j", "m"].contains(step.key))) }
+/// Whether a command is the one for something new, whatever it is called in the language of the app.
+func isNew(_ letter: String, with: Int) -> Bool { return letter == "n" && with == 0 }
 /// What jumps to an entry when letters are typed, and writes nothing.
 func isListing(_ role: String) -> Bool { return ["AXOutline", "AXTable", "AXList", "AXBrowser", "AXRow", "AXCell", "AXGrid"].contains(role) }
 /// Whether a space presses it, so that nothing may be written while it has the keyboard.
@@ -2123,6 +2130,7 @@ final class Desk {
             return nil
         }
         let reach = Reach(seat, card: card, isStopped: isStopped) { [line] in line.tell(["n": n, "at": $0]) }
+        let had = element(seat.top, kAXFocusedUIElementAttribute) // what had the keyboard before
         let near = { self.belonging(seat.shown, host, seat).filter { !$0.isMenu } }; var bad2: String?, items: [String]?
         var before: (Trace, Window, AXUIElement?)?; let notes = { (window: Window, thing: AXUIElement?) in if step.act != "wait" { before = (Trace(seat, window, thing), window, thing) } }
         if step.act == "wait" { seat.acted = awake(); _ = seat.settle(1, isStopped) }
@@ -2138,7 +2146,7 @@ final class Desk {
             case "menu": let before = seat.shown; bad2 = reach.menu(thing, main) { look(); return seat.shown.contains { $0.isMenu || $0.hasMenu } || changed(before, seat.shown) }
             default: bad2 = "did not work"
             }
-        } else if let window = near().first {
+        } else if let window = { if seat.hasNew() { look() }; return near().first }() { // what came with the step before is worked in now, not what lies behind it
             seat.acted = awake(); if ["key", "write", "click", "pick", "go"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
             switch step.act {
             case "key": bad2 = reach.key(step, window, look: look)
@@ -2150,6 +2158,11 @@ final class Desk {
             default: bad2 = "did not work"
             }
         } else { bad2 = "moved on" }
+        // A new document comes a moment later, in a window of its own or in this one. The words for it are often on their way already, and would land in the one that was open.
+        if bad2 == nil, reach.asksNew, card, let (_, window, _) = before {
+            let isOther = { () -> Bool in guard let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) else { return false }; return had.map { !CFEqual($0, now) } ?? true }
+            if soon(1.5, { seat.hasNew() || isOther() || isStopped() }), seat.hasNew() { look() }
+        }
         var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }; if reach.isBlind { out["blind"] = true }
         let hasChanged = { () -> Bool in guard let (was, window, thing) = before else { return false }; if seat.web { nudge(seat.top, window.element) }; return Trace(seat, window, thing) != was }
         out["changed"] = bad2 == nil && reach.moved != nil ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
