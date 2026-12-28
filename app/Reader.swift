@@ -346,6 +346,13 @@ extension Walk {
     }
     /// The finished tree, with a name and a number on everything that can be used.
     func marked(_ tree: [String: Any]) -> [String: Any] {
+        var tree = tree
+        if !webMade && pageElement == nil && area == nil, let whole = (tree["@"] as? Int).flatMap({ frame(all[$0]) }) {
+            tree = withWords(tree, drafts.count) { at, role in
+                guard let box = frame(self.all[at]), whole.contains(box), box.width * box.height < whole.width * whole.height / 2 else { return nil }
+                self.drafts.append(("AX" + role, self.all[at], false, false)); return self.drafts.count - 1
+            }
+        }
         let top = Part(tree); top.call(); count.secret = []
         let done = top.mark(count) { part, name, nth, near in
             let it = self.drafts[part.at!], from = part.signs.compactMap { ($0.node["@"] as? Int).map { self.all[$0] } }
@@ -784,6 +791,19 @@ final class Part {
         if !kids.isEmpty { out["k"] = kids.map { $0.mark(count, found) } }
         return out
     }
+}
+/// Some apps draw everything themselves and give their buttons out as plain words. When fewer things can be pressed than there are words, pictures and groups with
+/// a name of their own outside of them, those get a mark too, and a press on one is a real click in its middle. An ordinary app gives its labels a value and no name.
+/// `mark` gives the number for one of them, or nil when it is no place to click.
+func withWords(_ tree: [String: Any], _ pressable: Int, _ mark: (Int, String) -> Int?) -> [String: Any] {
+    let isWord = { (node: [String: Any]) in ["StaticText", "Image", "Group"].contains(node["r"] as? String ?? "") && (node["t"] ?? node["d"]) != nil }, kids = { (node: [String: Any]) in node["k"] as? [[String: Any]] ?? [] }
+    func words(_ node: [String: Any]) -> Int { return node["#"] != nil ? 0 : (isWord(node) ? 1 : 0) + kids(node).reduce(0) { $0 + words($1) } }
+    if words(tree) <= pressable { return tree }
+    func go(_ node: [String: Any]) -> [String: Any] {
+        if node["#"] != nil { return node }; var out = node; if isWord(node), let at = node["@"] as? Int, let number = mark(at, node["r"] as? String ?? "") { out["#"] = number; out["x"] = "press" }
+        if !kids(node).isEmpty { out["k"] = kids(node).map(go) }; return out
+    }
+    return go(tree)
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
@@ -1663,7 +1683,11 @@ final class Reach {
     private func middle(_ thing: Thing, _ window: Window) -> CGPoint? {
         for tried in 0..<2 {
             guard let box = frame(thing.element) else { return nil }; let point = CGPoint(x: box.midX, y: box.midY)
-            if isInView(thing, window), let hit = hit(point, window), isIn(hit, thing.element) { return point }
+            if isInView(thing, window), let hit = hit(point, window) {
+                if isIn(hit, thing.element) { return point }
+                // An app that draws everything itself may answer with the window, or with what the thing lies in.
+                if !seat.web, isIn(thing.element, hit), aim(point, window)?.isOwn == true, isBarred(point, window) == nil { return point }
+            }
             if tried == 0 { AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); usleep(120_000) }
         }
         return nil
@@ -1694,7 +1718,7 @@ final class Reach {
     // MARK: The steps
 
     func press(_ thing: Thing, _ window: Window, mouse: Bool, twice: Bool, _ isThere: () -> Bool) -> Bad? {
-        if (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "disabled" }
+        if isOff(thing.role, web: thing.web, enabled: value(thing.element, kAXEnabledAttribute)) { return "disabled" }
         if let box = choice(around: thing.element) { at(thing, window); return isStopped() ? "stopped" : take(box, thing.role == "AXMenuItem" ? thing.name : nil, window) }
         if lifts(thing) { return "front" }; at(thing, window); if isStopped() { return "stopped" }
         let ticks = ["AXCheckBox", "AXSwitch"].contains(thing.role) // these are read back, and a second click would undo the first
@@ -2084,6 +2108,8 @@ func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
 }
 /// A control that is there and cannot be used now. Whoever chooses what to press has to know that. Plain words and groups often say they are off and mean nothing by it.
 func isGreyed(_ role: String, enabled: Any?) -> Bool { return (enabled as? Bool) == false && ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider"].contains(role) }
+/// Whether a press on it is refused. A mere word of a Mac app that is clicked for want of a button says that it is off, and is not.
+func isOff(_ role: String, web: Bool, enabled: Any?) -> Bool { return (enabled as? Bool) == false && (web || !["AXStaticText", "AXImage", "AXGroup"].contains(role)) }
 /// The box of a terminal inside another app, such as an editor: what is written there runs with Return. Apps made of web pages all draw it with the same part, and that gives its box this class.
 func isTerminal(_ box: AXUIElement) -> Bool { return isTerminal(classes: value(box, "AXDOMClassList") as? [String] ?? []) }
 func isTerminal(classes: [String]) -> Bool { return classes.contains { $0.hasPrefix("xterm") } }

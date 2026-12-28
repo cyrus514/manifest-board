@@ -49,6 +49,7 @@ out["along"] = [2, 3, 100, 240].map { n -> [Double] in let line = (0..<n).map { 
 let laid = [Lies(number: 9, frame: CGRect(x: 0, y: 0, width: 50, height: 50), hangs: false), Lies(number: 8, frame: CGRect(x: 0, y: 0, width: 40, height: 40), hangs: true), Lies(number: 1, frame: CGRect(x: 0, y: 0, width: 100, height: 100), hangs: false)]
 out["topmost"] = [CGPoint(x: 10, y: 10), CGPoint(x: 45, y: 45), CGPoint(x: 90, y: 90), CGPoint(x: 200, y: 10)].map { Int(topmost(laid, card: 1, at: $0)?.number ?? 0) }
 out["part"] = [isPart(true, ofAnother: false, isOnScreen: false), isPart(false, ofAnother: false, isOnScreen: true), isPart(false, ofAnother: true, isOnScreen: true), isPart(false, ofAnother: false, isOnScreen: false)]
+if let trees = given2["words"] as? [[String: Any]] { out["words"] = trees.map { tree -> [String] in var n = 100; let top = Part(withWords(tree, tree["presses"] as! Int) { at, _ in n += 1; return at < 0 ? nil : n }); top.call(); var all: [String] = []; _ = top.mark(Count()) { part, name, _, _ in all.append(part.role + " " + name) }; return all } }
 out["wheel"] = ["up", "down", "left", "right", "x"].map { w -> [Int] in wheel(w, CGSize(width: 30, height: 20)).map { [Int($0.0), Int($0.1)] } ?? [] }
 out["pictured"] = [#"{"do":"drag","line":[[0.1,0.2],[0.3,0.4]],"with":["shift"]}"#, #"{"do":"key","key":"right","times":10}"#, #"{"do":"key","key":"return","times":10}"#, #"{"do":"key","key":"down","times":1000}"#].map { t -> String in let s = stepsIn("[" + t + "]")![0]; return "\\(s.act) \\(s.line) \\(s.with) \\(s.times)" }
 out["twice"] = noted { m in [1, 2].flatMap { [m.down(a, back: home, times: $0), m.up(a)] } }
@@ -72,6 +73,7 @@ out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea",
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
+out["off"] = [isOff("AXStaticText", web: false, enabled: false), isOff("AXStaticText", web: true, enabled: false), isOff("AXRow", web: false, enabled: false), isOff("AXButton", web: false, enabled: true)]
 out["greyed"] = [isGreyed("AXButton", enabled: false), isGreyed("AXButton", enabled: true), isGreyed("AXButton", enabled: nil), isGreyed("AXStaticText", enabled: false)]
 if let ids = given2["apps"] as? [String] { out["apps"] = ids.map { why(not: $0) ?? "" } }
 let whole = CGRect(x: 100, y: 50, width: 400, height: 200)
@@ -152,6 +154,12 @@ test('a click in the picture goes to what hangs on the window there, and never t
 test('a thing that does not name its window counts when macOS shows that window there, and one of another window never does', { skip }, () => {
   assert.deepEqual(run({}).part, [true, true, false, false]);
   const barred = code.slice(code.indexOf('private func isBarred('), code.indexOf('private func focus(')); assert.ok(barred.indexOf('whose == seat.pid') < barred.indexOf('isPart(') && barred.indexOf('isPart(') < barred.indexOf('"secret"'), 'secrets are looked for in any case');
+});
+test('words with a name of their own get a mark where hardly anything can be pressed, and nowhere else', { skip }, () => {
+  const word = (d, at = 1) => box('StaticText', { d, '@': at }), drawn = [word('Start'), word('HomePageDraftTitle:One'), word('outside', -1), text('a label'), use('Button', { t: 'Help' }, word('in a button'))];
+  const { words } = run({ words: [box('Window', { presses: 1 }, ...drawn), box('Window', { presses: 3 }, ...drawn), box('Window', { presses: 1 }, box('Group', { d: 'Start', '@': 2 }, word('Start')), word('Two'))] });
+  assert.deepEqual(words[0], ['StaticText Start', 'StaticText HomePageDraftTitle:One', 'Button Help'], 'none outside the window, none inside a button, no mere label'); assert.deepEqual(words[1], ['Button Help'], 'an ordinary app stays as it was'); assert.deepEqual(run({}).off, [false, true, true, false], 'a word that calls itself off can be clicked all the same');
+  assert.deepEqual(words[2], ['StaticText Start', 'StaticText Two'], 'and nothing twice');
 });
 test('a press by mouse, a double click and a drag say so in the step', { skip }, () => {
   const { steps } = run({ steps: ['[{"do":"press","role":"AXRow","name":"A","nth":0,"by":"mouse"}]', '[{"do":"press","role":"AXRow","name":"A","nth":0,"twice":true}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":{"role":"AXRow","name":"B","nth":1}}]', '[{"do":"drag","role":"AXRow","name":"A","nth":0,"to":"B"}]'] });
