@@ -56,6 +56,7 @@ test('where a page lies, and what is cut out of it', async () => {
   globalThis.window ??= {}; const { holesIn, pageBox } = await import('../web/js/board/apps.js'); const size = { left: 0, top: 0, w: 1400, h: 900 };
   assert.deepEqual(pageBox({ x: 100, y: 50, w: 962, h: 680 }, { x: 10, y: 20, z: 1 }, size), { x: 111, y: 112, w: 960, h: 637 }); const half = pageBox({ x: 100, y: 50, w: 962, h: 680 }, { x: 0, y: 0, z: 0.5 }, size); assert.deepEqual([half.w, half.y], [480, 67], 'the head keeps its size when far away');
   assert.deepEqual(holesIn({ x: 100, y: 100, w: 400, h: 300 }, [{ x: 0, y: 0, w: 150, h: 150, r: 999 }, { x: 600, y: 0, w: 10, h: 10 }, { x: 200, y: 200, w: 0, h: 0 }]), [[-100, -100, 150, 150, 75]]);
+  assert.deepEqual(holesIn({ x: 100, y: 100, w: 400, h: 300 }, [{ x: 600, y: 200, w: 10, h: 10 }, { x: 600, y: 700, w: 10, h: 10 }], [{ n: 7, x: 0.5, y: 0, w: 1, h: 0.5 }]), [[500, 100, 10, 10, 0]], 'what covers a question that reaches over the edge of its card counts as well');
   // The head is drawn by the styles, so both have to say the same.
   const css = readFileSync(new URL('../web/apps.css', import.meta.url), 'utf8'); assert.match(css, /\.is-window \{ --grow: 1; \}/, 'a window has the whole rest of its card'); assert.match(css, /--far: max\(1, min\(1 \/ var\(--scale\), var\(--h, 680\) \* 0\.33 \/ 42\)\)/); assert.match(css, /inset: calc\(42px \* var\(--grow\)\) 0 0/);
 });

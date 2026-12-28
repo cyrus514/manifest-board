@@ -132,7 +132,7 @@ final class Apps: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDe
                 let use = app["use"] as? Bool ?? false ? rect(app["at"] as? [NSNumber] ?? []) : nil, holes = (app["holes"] as? [[NSNumber]] ?? []).compactMap { rect($0) }
                 // An address only of the kind a page here may have, and only as an address: the browser gets it as a word of its own.
                 let url = (app["url"] as? String).map { text in URL(string: text).flatMap { Apps.isOutside($0) ? $0.absoluteString : nil } ?? "refused" }
-                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, size: CGSize(width: max(1, number("w")), height: max(1, number("h"))), wide: Int(max(0, min(8000, number("px")))), show: app["show"] as? Bool ?? false, use: use, holes: holes.map { $0.offsetBy(dx: use?.minX ?? 0, dy: use?.minY ?? 0) })
+                return Neighbours.Entry(id: id, name: name, url: url, profile: app["profile"] as? String, size: CGSize(width: max(1, number("w")), height: max(1, number("h"))), wide: Int(max(0, min(8000, number("px")))), show: app["show"] as? Bool ?? false, use: use, holes: holes.map { $0.offsetBy(dx: use?.minX ?? 0, dy: use?.minY ?? 0) }, works: app["works"] as? Bool ?? false)
             })
             lay(all.filter { $0["mac"] == nil })
             return

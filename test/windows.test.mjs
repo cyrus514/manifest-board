@@ -40,6 +40,7 @@ hear(Data(#"{"do":"take","id":"a","name":"../x"}"#.utf8)); out["none"] = said()[
 out["refused"] = [("http://a.example", nil), ("file:///etc/hosts", nil), ("--load-extension=/tmp", nil), ("https://a.example", "../x"), ("https://a.example", "Default --x"), ("https://a.example", "Profile 1\\n")].map { (one: (String, String?)) -> String in take("a", "Calculator", one.0, one.1); return said()["why"] as? String ?? "" }
 later("a", CGRect(x: 1, y: 1, width: 9, height: 9), false); later("a", CGRect(x: 2, y: 1, width: 9, height: 9), true); later("b", CGRect(x: 3, y: 1, width: 9, height: 9), true)
 out["later"] = [next["a"]!.moving ? 1 : 0, Int(next["a"]!.rect.minX), next["b"]!.moving ? 1 : 0]
+out["along"] = along([[7, 22, -3], [8, 1], [9, 1e9, 0]]).map { [Double($0.number), Double($0.by.x), Double($0.by.y)] }
 func at(_ x: Double) -> CGRect { return CGRect(x: x, y: 10, width: 500, height: 400) }
 // By its number, also when it lies exactly on another one.
 out["exact"] = [opened([(1, at(0)), (2, at(0))], before: [1], now: [1: at(0), 2: at(0)]), opened([(2, at(300))], before: [1], now: [1: at(0), 2: at(0)]), opened([(1, at(0))], before: [1], now: [1: at(0), 2: at(0)])].map { $0 ?? -1 }
@@ -47,16 +48,16 @@ func opened(_ all: [CGRect], before: Set<Int>, now: [Int: CGRect]) -> Int? { ret
 // Window 1 was there, 2 is the small one, 3 came at the same moment.
 out["new"] = [opened([at(0), at(50)], before: [1], now: [1: at(0), 2: at(50)]), opened([at(0)], before: [1], now: [1: at(0)]), opened([at(0), at(50), at(90)], before: [1], now: [1: at(0), 2: at(50), 3: at(90)]), opened([at(0)], before: [1], now: [1: at(0), 2: at(0)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: at(700)]), opened([at(50)], before: [1], now: [1: at(0), 2: at(50), 3: CGRect(x: 0, y: 0, width: 1920, height: 38)])].map { $0 ?? -1 }
 aim = Aim(id: "a", number: 0, picture: CGRect(x: 100, y: 100, width: 500, height: 300), scale: 0.5, at: CGPoint(x: 40, y: 60))
-var carried: [[Double]] = []; drag = { _, _, to, _ in carried.append([Double(to.x), Double(to.y)]) }
+aim?.over = [CGRect(x: 600, y: 380, width: 50, height: 50)]; var carried: [[Double]] = []; drag = { _, _, to, _ in carried.append([Double(to.x), Double(to.y)]) }
 func steered(_ kind: CGEventType, _ x: Double, _ y: Double) -> [Double] { let made = kind == .scrollWheel ? .mouseMoved : kind, e = CGEvent(mouseEventSource: nil, mouseType: made, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!; steer(kind, e); return [Double(e.location.x), Double(e.location.y)] + (e.type == made ? [] : [Double(e.type.rawValue)]) }
-out["steer"] = [steered(.mouseMoved, 200, 150), steered(.leftMouseDown, 200, 150), steered(.leftMouseDragged, 210, 150), steered(.leftMouseUp, 700, 150), steered(.mouseMoved, 700, 150), steered(.leftMouseDown, 700, 150), steered(.leftMouseDragged, 690, 150), steered(.scrollWheel, 200, 150)]
+out["steer"] = [steered(.mouseMoved, 200, 150), steered(.leftMouseDown, 200, 150), steered(.leftMouseDragged, 210, 150), steered(.leftMouseUp, 700, 150), steered(.mouseMoved, 700, 150), steered(.leftMouseDown, 700, 150), steered(.leftMouseDragged, 690, 150), steered(.scrollWheel, 200, 150), steered(.scrollWheel, 640, 420)]
 out["carried"] = carried
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 ` });
-  assert.deepEqual(got.steer, [[200, 150], [240, 160], [210, 150, 5], [1240, 160], [700, 150], [700, 150], [690, 150], [240, 160]], 'a click and the wheel go where the thing under the pointer is in the window, the pointer itself stays, and nothing outside the picture is touched'); assert.deepEqual(got.carried, [[220, 100]], 'a drag goes to the window by itself');
+  assert.deepEqual(got.steer, [[200, 150], [240, 160], [210, 150, 5], [1240, 160], [700, 150], [700, 150], [690, 150], [240, 160], [1120, 700]], 'a click and the wheel go where the thing under the pointer is in the window, the pointer itself stays, and nothing outside the picture is touched'); assert.deepEqual(got.carried, [[220, 100]], 'a drag goes to the window by itself');
   assert.deepEqual(got.later, [0, 2, 1], 'a place that is waited for is answered, also when the card moves on at once');
   assert.deepEqual(got.new, [1, -1, -1, -1, -1, -1, 0], 'only a window that surely was opened for the card is taken, because it is closed again with it');
-  assert.deepEqual(got.exact, [1, 0, -1]);
+  assert.deepEqual(got.exact, [1, 0, -1]); assert.deepEqual(got.along, [[7, 22, -3]]);
   assert.equal(got.calculator, '/System/Applications/Calculator.app'); assert.deepEqual(got.bad, []); assert.equal(got.usual, true); assert.deepEqual(got.unusual, []);
   assert.deepEqual(got.ours, [true, true, true, false]); assert.equal(got.none, 'failed');
   assert.deepEqual(got.refused, Array(6).fill('This address cannot be opened here'));
@@ -81,11 +82,11 @@ MainActor.assumeIsolated {
     out["large"] = nums(CGRect(origin: Neighbours.spot(0, of: 1, CGSize(width: 2000, height: 600), board: room, screen: screen), size: .zero))
     let used = CGRect(x: 0, y: 38, width: 1100, height: 900), beside = CGRect(origin: Neighbours.spot(0, of: 1, sizes[0], board: room, screen: screen, used: used), size: sizes[0]); out["beside"] = !used.contains(beside) && room.contains(beside)
     // 5 lies on a card, 6 was there before, 7 is what 5 asks, 8 is another app.
-    out["question"] = [[one(7, 9), one(1, 1), one(5, 9)], [one(1, 1), one(7, 9), one(5, 9)], [one(1, 1), one(6, 9), one(8, 3), one(5, 9), one(7, 9)]].map { Neighbours.question($0, window: 5, pid: 9, known: [5, 6]) ?? -1 }
+    out["question"] = [[one(7, 9), one(1, 1), one(5, 9)], [one(1, 1), one(7, 9), one(5, 9)], [one(1, 1), one(6, 9), one(8, 3), one(5, 9), one(7, 9)]].map { Neighbours.over($0, window: 5, pid: 9, known: [5, 6]).map { $0.number } }
     let p = CGPoint(x: 300, y: 200), pic = CGRect(x: 100, y: 100, width: 400, height: 300)
     out["origin"] = [Neighbours.origin(p, pic, scale: 1), Neighbours.origin(p, pic, scale: 0.5), Neighbours.origin(p, pic, scale: 2)].map { [Double($0.x), Double($0.y)] }
     let edge = CGRect(x: 240, y: 98, width: 1440, height: 932)
-    out["within"] = [Neighbours.within(CGPoint(x: 492, y: -29), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 1600, y: 900), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 300, y: 200), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 0, y: 0), CGSize(width: 1500, height: 408), edge)].map { [Double($0.x), Double($0.y)] }
+    out["within"] = [Neighbours.within(CGPoint(x: 492, y: -29), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 1600, y: 900), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 300, y: 200), CGSize(width: 230, height: 408), edge), Neighbours.within(CGPoint(x: 0, y: 0), CGSize(width: 1500, height: 408), edge), Neighbours.within(CGPoint(x: 1440, y: 600), CGSize(width: 230, height: 408), edge, with: CGRect(x: -10, y: 0, width: 300, height: 500))].map { [Double($0.x), Double($0.y)] }
 
     let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)); window.contentView = view
@@ -119,7 +120,7 @@ MainActor.assumeIsolated {
     out["pictures"] = [waits, early.code, early.got.count, wrong.code, still, second.code, Int(second.got.first ?? 0), gone.code]; out["next"] = asks; _ = does()
 
     // In use: the board floats, and the pointer goes through it exactly where the picture is.
-    var pointer = CGPoint(x: 10, y: 10), pressed = false, front: pid_t = 1; near.pointer = { pointer }; near.isPressed = { pressed }; near.front = { front }
+    var pointer = CGPoint(x: 10, y: 10), pressed = false, front: pid_t = 1; near.pointer = { pointer }; near.isPressed = { pressed }; near.front = { front }; var hand = 0.0; near.since = { _ in hand }
     let at = CGRect(x: 50, y: 60, width: 150, height: 100), hole = CGRect(x: 180, y: 60, width: 20, height: 100); func inUse(_ x: Double = 50) -> [Neighbours.Entry] { return [entry("a", use: at.offsetBy(dx: x - 50, dy: 0), holes: [hole])] }
     func state() -> [Any] { return [window.level == .floating, window.ignoresMouseEvents] }
     func aims() -> [[Double]] { defer { sent = [] }; return sent.filter { $0["do"] as? String == "aim" }.map { [Double($0["x"] as! CGFloat), Double($0["y"] as! CGFloat) - first, Double($0["scale"] as! CGFloat)] } }
@@ -135,10 +136,22 @@ MainActor.assumeIsolated {
     // They take the window by its upper edge.
     pressed = true; near.tick(); its = Shown(number: 777, pid: 5, frame: its.frame.offsetBy(dx: 30, dy: 8)); near.tick(); pointer.x = 900; near.tick(); pressed = false; near.tick()
     out["grip"] = told.filter { $0["type"] as? String == "moved" }.map { [$0["dx"] ?? 0, $0["dy"] ?? 0, $0["w"] ?? 0, $0["done"] ?? 0] as [Any] }; pointer.x = 220; near.tick(); aimed(); sent = []; told = []
-    all = [Shown(number: 31, pid: 5, frame: CGRect(x: 0, y: 0, width: 300, height: 90)), Shown(number: window.windowNumber, pid: 1, frame: .infinite), its]; usleep(260_000); near.tick(); out["asked"] = state(); all = []; usleep(260_000); near.tick(); out["answered"] = state()
-    // One that hangs on its window cannot have the board behind it: then the window itself is used, and nothing is worked out for the pointer.
-    for _ in 0..<3 { all = [Shown(number: window.windowNumber, pid: 1, frame: .infinite), Shown(number: 32, pid: 5, frame: CGRect(x: 0, y: 0, width: 300, height: 90)), its]; usleep(260_000); near.tick() }; near.tick(); out["hangs"] = [state(), does().contains("loose a")]; all = []; usleep(260_000); near.tick(); near.tick(); aimed(); out["after"] = state()
+    // A question of the app: the board goes on floating, and the card gets a picture of it at its place. Only when none comes the real one is shown.
+    let sheet = Shown(number: 31, pid: 5, frame: CGRect(x: its.frame.minX + 40, y: its.frame.minY + 150, width: 300, height: 90)); func covers() { all = [Shown(number: window.windowNumber, pid: 1, frame: .infinite), sheet, its] }
+    func overs() -> [[Double]] { defer { told = [] }; return told.filter { $0["type"] as? String == "over" }.map { ($0["list"] as! [[String: Int]]).flatMap { [Double($0["n"]!), Double($0["x"]!), Double($0["y"]!), Double($0["w"]!), Double($0["h"]!)] } } }
+    covers(); usleep(60_000); near.tick(); let hung = does(); near.hear(["id": "a", "hangs": 31, "kind": "question"]); near.hear(["id": "a.31", "picture": 2], Data([0x89, 1])); let its31 = Task_("\(base)/a.31?after=0"); pictures.webView(web, start: its31); near.tick(); out["asked"] = [state(), hung.filter { !$0.hasPrefix("aim") }, overs(), its31.got.count]
+    let beyond = sent.last { $0["do"] as? String == "aim" } ?? [:]; out["over"] = [beyond["over"] ?? [], beyond["along"] ?? []]; usleep(600_000); near.tick(); out["pictured"] = [state(), near.use?.real ?? true]
+    all = []; sent = []; usleep(60_000); near.tick(); out["answered"] = [state(), overs(), does().contains("live a.31")]
+    let blind = Shown(number: 32, pid: 5, frame: sheet.frame); all = [Shown(number: window.windowNumber, pid: 1, frame: .infinite), blind, its]; usleep(60_000); near.tick(); near.hear(["id": "a", "hangs": 32, "kind": "sheet"]); usleep(600_000); near.tick(); near.tick(); out["hangs"] = [state(), told.filter { $0["type"] as? String == "front" }.map { $0["on"] ?? 0 }]
+    all = []; told = []; usleep(60_000); near.tick(); near.tick(); aimed(); out["after"] = [state(), told.filter { $0["type"] as? String == "front" }.map { $0["on"] ?? 0 }]
+    // A second window that opened somewhere else comes over the card's first.
+    all = [Shown(number: window.windowNumber, pid: 1, frame: .infinite), Shown(number: 33, pid: 5, frame: CGRect(x: 1500, y: 900, width: 300, height: 200)), its]; usleep(60_000); near.tick(); told = []; near.hear(["id": "a", "hangs": 33, "kind": "window"]); out["second"] = overs(); all = []; usleep(60_000); near.tick(); near.tick(); aimed(); told = []; sent = []
     front = 8; usleep(600_000); near.tick(); out["elsewhere"] = [state(), told.filter { $0["type"] as? String == "left" }.count, near.use == nil]; told = []; near.lay(inUse()); out["late"] = near.use == nil; near.lay([entry("a")]); front = 5; near.lay(inUse()); out["anew"] = near.use != nil; near.lay([entry("a")]); out["done"] = [near.use == nil, state(), told.filter { $0["type"] as? String == "left" }.count]; told = []; sent = []
+
+    // The board's AI works in it, and the app comes to the front by itself: the board floats, and gets the keys back. Not when they went there.
+    @MainActor func working(_ on: Bool) { var one = entry("a"); one.works = on; near.lay([one]) }
+    front = getpid(); near.check(); RunLoop.main.run(until: Date().addingTimeInterval(0.4)); sent = []; hand = 9; working(true); let floats = state(); front = 5; near.check(); let back = sent.last { $0["do"] as? String == "front" }?["pid"] as? Int == Int(getpid()); working(false); usleep(150_000); sent = []; hand = 0; near.check(); near.check(); out["works"] = [floats, back, state(), does()]
+    front = 8; near.check(); working(true); let third = state(); hand = 9; front = 5; usleep(150_000); sent = []; near.check(); out["third"] = [third, state(), sent.last { $0["do"] as? String == "front" }?["pid"] ?? 0]; working(false); front = getpid(); near.check(); sent = []; told = []
 
     near.hear(["id": "a", "state": "dark", "number": 777, "person": true]); out["stopped"] = [states(), does()]; near.act("reload", "a"); out["reload"] = [does(), states()]
     near.hear(["id": "a", "state": "gone"]); out["gone"] = [states()]; sent = []; near.lay([entry("a", 310)]); out["quiet"] = [does()]
@@ -153,18 +166,19 @@ MainActor.assumeIsolated {
 }
 ` });
   assert.deepEqual(got.flip, [[10, 680, 300, 200], [-1500, -300, 300, 200]]); assert.equal(got.free, true, 'no window covers another completely, so all go on drawing'); assert.deepEqual(got.large, [1914, 1237, 0, 0]); assert.equal(got.beside, true);
-  assert.deepEqual(got.question, [0, 1, -1]); assert.deepEqual(got.origin, [[100, 100], [-100, 0], [200, 150]]);
-  assert.deepEqual(got.within, [[492, 98], [1450, 622], [300, 200], [0, 98]], 'a card may reach over the edge of the board, its window not');
+  assert.deepEqual(got.question, [[7], [7], []]); assert.deepEqual(got.origin, [[100, 100], [-100, 0], [200, 150]]);
+  assert.deepEqual(got.within, [[492, 98], [1450, 622], [300, 200], [0, 98], [1390, 530]], 'a card may reach over the edge of the board, its window not');
   assert.deepEqual(got.hidden, [[], []]); assert.deepEqual(got.first, [['take a'], ['a opening']]); assert.deepEqual(got.asks, [[], ['a asks icon']], 'the icon comes once');
   assert.deepEqual(got.allowed, [['end ', 'take a', 'forget ', 'end ', 'ask ', 'take a'], ['a opening', 'a asks', 'a opening']], 'a fresh helper looks first, then the switch of an older build goes');
   assert.deepEqual(got.place, [1, 300, 200, true]); assert.deepEqual(got.lies, [300, 200, 300]); assert.deepEqual(got.landed, [['live a'], ['a there']]);
   assert.deepEqual(got.numbers, [[777], 0, ['there 778']], 'the page knows the number of the window');
   assert.deepEqual(got.zoom, ['live 300x200', 'live 200x134', 'live 640x426'], 'the board going nearer never changes the window'); assert.deepEqual(got.resized, ['place 420.0']); assert.deepEqual(got.again, ['430.0'], 'the newest size counts');
   assert.deepEqual(got.pictures, [0, 1200, 3, 1404, 0, 1200, 4, 0]); assert.deepEqual(got.next, ['next a'], 'the next one is asked for once the last is drawn');
-  assert.deepEqual(got.early, [], 'its app waits until the board floats'); assert.deepEqual(got.begins, [['raise a'], [true, false]]); assert.deepEqual(got.outside, [true, false]); assert.deepEqual(got.between, [[true, false], 0], 'a press never reaches another window'); assert.deepEqual(got.open, [true, true]); assert.deepEqual(got.hangs, [[false, false], true]); assert.deepEqual(got.after, [true, true]); assert.deepEqual(got.inside, [[true, false], [[100, -690, 0.5]]]); assert.equal(got.press, 1, 'the press that began it reaches the window, once');
+  assert.deepEqual(got.early, [], 'its app waits until the board floats'); assert.deepEqual(got.begins, [['raise a'], [true, false]]); assert.deepEqual(got.outside, [true, false]); assert.deepEqual(got.between, [[true, false], 0], 'a press never reaches another window'); assert.deepEqual(got.open, [true, true]); assert.deepEqual(got.hangs, [[false, false], [true]], 'without a picture of it the real question is shown, and none of the card'); assert.deepEqual(got.after, [[true, true], [false]]); assert.deepEqual(got.second, [[33, 22, 22, 300, 200]]); assert.deepEqual(got.inside, [[true, false], [[100, -690, 0.5]]]); assert.equal(got.press, 1, 'the press that began it reaches the window, once');
   assert.deepEqual(got.rests, [0, [[110, -690, 0.5]]]); assert.equal(got.along, 1); assert.deepEqual(got.covered, [[true, false], ['loose a']]);
-  assert.deepEqual(got.grip, [[30, 8, 300, false], [30, 8, 300, false], [30, 8, 300, true]]); assert.deepEqual(got.asked, [false, true], 'a question of the app is seen'); assert.deepEqual(got.answered, [true, true]);
-  assert.deepEqual(got.elsewhere, [[false, false], 1, true]); assert.equal(got.late, true, 'a page that has not heard it yet does not begin again'); assert.equal(got.anew, true); assert.deepEqual(got.done, [true, [false, false], 0]);
+  assert.deepEqual(got.grip, [[30, 8, 300, false], [30, 8, 300, false], [30, 8, 300, true]]); assert.deepEqual(got.asked, [[true, true], ['kind a', 'live a.31'], [[31, 40, 150, 300, 90]], 2], 'a question of the app has a picture of its own'); assert.deepEqual(got.over, [[[170, got.over[0][0][1], 150, 45]], [[31, 40, 150]]]); assert.deepEqual(got.pictured, [[true, true], false]); assert.deepEqual(got.answered, [[true, true], [[]], true]);
+  assert.deepEqual(got.works, [[true, false], true, [false, false], []], 'an app that comes forward by itself goes back, one they went to stays'); assert.deepEqual(got.third, [[false, false], [false, false], 8], 'the board never floats over an app they are in');
+  assert.deepEqual(got.elsewhere, [[false, false], 1, true]); assert.equal(got.late, true, 'a page that has not heard it yet does not begin again'); assert.equal(got.anew, true); assert.deepEqual(got.done, [true, [true, false], 0], 'the board floats until it really has the front again');
   assert.deepEqual(got.stopped, [['a stopped'], []]); assert.deepEqual(got.reload, [['take a'], ['a opening']]); assert.deepEqual(got.gone, [['a gone']]); assert.deepEqual(got.quiet, [[]], 'a closed window is not opened again by itself');
   assert.deepEqual(got.address, ['https://a.example/', 'Default']); assert.deepEqual(got.other, [['back a', 'take b']]); assert.deepEqual(got.old, [[], ['b opening']]); assert.equal(got.opened, 3); assert.deepEqual(got.allowedPictures, ['ask', 'on']);
   assert.deepEqual(got.kept, ['end ', 'take c', 'place c'], 'what is allowed already is not taken away'); assert.deepEqual(got.twice, ['end ', 'take c', 'ask ']);

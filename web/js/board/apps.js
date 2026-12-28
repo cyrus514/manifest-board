@@ -24,8 +24,10 @@ const boards = new Set();
 export const quietApps = (on) => { for (const hush of boards) hush(on); };
 
 /** What lies over a card's page, in the page's own corner: [x, y, w, h, radius]. */
-export function holesIn(page, covers) {
-  return covers.filter((c) => c.w > 0 && c.h > 0 && c.x < page.x + page.w && c.x + c.w > page.x && c.y < page.y + page.h && c.y + c.h > page.y)
+export function holesIn(page, covers, over = []) {
+  // What hangs on its window reaches over its edge, and the pointer goes to it there as well.
+  const on = [page, ...over.map((o) => ({ x: page.x + o.x * page.w, y: page.y + o.y * page.h, w: o.w * page.w, h: o.h * page.h }))];
+  return covers.filter((c) => c.w > 0 && c.h > 0 && on.some((p) => c.x < p.x + p.w && c.x + c.w > p.x && c.y < p.y + p.h && c.y + c.h > p.y))
     .map((c) => [c.x - page.x, c.y - page.y, c.w, c.h, Math.min(c.r || 0, c.w / 2, c.h / 2)].map((v) => Math.round(v * 2) / 2)).slice(0, 40);
 }
 /** The part of a card under its head, on the screen. The head grows when the board is far away, as `--grow` does in the styles. */
@@ -184,7 +186,7 @@ export function createApps(ctx) {
       if (!moving || !view.px) view.px = Math.min(Math.ceil((box.w * devicePixelRatio) / 64) * 64, Math.ceil((view.real?.w || view.size.w) * devicePixelRatio)); // as sharp as it is seen, and no sharper
       if (seen && pictures !== 'ask' && view.state === 'there') live.start(view.id, view.live, () => { view.frames += 1; if (view.frames === 1) face(view); }); else live.stop(view.id); for (const o of view.over) if (live.runs(view.id)) live.start(o.id, o.canvas, () => { o.canvas.hidden = false; }); else live.stop(o.id);
       const inUse = using === view.id && seen; if (using === view.id && !seen) { using = null; face(view); }
-      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: seen, w: view.size.w, h: view.size.h, px: view.px, ...(worksIn(view.id) && { works: true }), ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)]) }) });
+      apps.push({ id: view.id, mac: name, ...(url && { url }), ...(url && profile && { profile }), show: seen, w: view.size.w, h: view.size.h, px: view.px, ...(worksIn(view.id) && { works: true }), ...(inUse && { use: true, at: [box.x, box.y, box.w, box.h].map((v) => Math.round(v * 100) / 100), holes: holesIn(box, [...floating, ...covering(view)], view.over.map((o) => o.at)) }) });
     }
     for (const view of views.values()) { if (saved(view.id)?.app.mac) continue; const asleep = !awake.has(view.id) && Boolean(view.lying); if (view.asleep !== asleep) { view.asleep = asleep; face(view); } }
     const text = JSON.stringify(apps); if (text !== sent) { sent = text; send({ do: 'lay', apps }); }

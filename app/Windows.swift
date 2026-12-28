@@ -234,25 +234,37 @@ func take(_ id: String, _ name: String, _ address: String?, _ profile: String?) 
     }
     look()
 }
-var next: [String: (rect: CGRect, moving: Bool)] = [:]
+/// Another window of the app that hangs over the one on a card but does not move with it by itself, such as a second one that was opened there: how far it lies from the card's own.
+struct Along { let number: Int, by: CGPoint }
+func along(_ said: Any?) -> [Along] {
+    return (said as? [[NSNumber]] ?? []).prefix(12).compactMap { $0.count == 3 && $0[1...].allSatisfy { $0.doubleValue.isFinite && abs($0.doubleValue) < 100_000 } ? Along(number: $0[0].intValue, by: CGPoint(x: $0[1].doubleValue, y: $0[2].doubleValue)) : nil }
+}
+/// A window of the app on this card, by its number.
+func window(_ no: Int, of one: Held) -> AXUIElement? {
+    let element = application(one.app.processIdentifier), all = value(element, kAXWindowsAttribute).found as? [AXUIElement] ?? []
+    return all.first { number(of: $0) == no }
+}
+func take(_ company: [Along], with one: Held, to at: CGPoint) { for it in company { if let other = window(it.number, of: one) { move(other, CGPoint(x: at.x + it.by.x, y: at.y + it.by.y)) } } }
+
+var next: [String: (rect: CGRect, moving: Bool, along: [Along])] = [:]
 var due = false
 /// Places can come faster than an app can follow. Only the newest one of each window counts, so it never runs behind.
-func later(_ id: String, _ rect: CGRect, _ moving: Bool) {
-    next[id] = (rect, moving && (next[id]?.moving ?? true)) // one that waits for its answer still gets it, for the newest place
+func later(_ id: String, _ rect: CGRect, _ moving: Bool, _ along: [Along] = []) {
+    next[id] = (rect, moving && (next[id]?.moving ?? true), along) // one that waits for its answer still gets it, for the newest place
     guard !due else { return }
     due = true
     DispatchQueue.main.async {
         due = false
         let all = next
         next = [:]
-        for (id, one) in all { place(id, one.rect, one.moving) }
+        for (id, one) in all { place(id, one.rect, one.moving, one.along) }
     }
 }
 var placed: [String: Date] = [:]
 var places: [String: Int] = [:] // the latest place of each card, so that telling an older one again stops
 /// Every place is answered with where the window really is now, because an app need not get as small as it is told to. Not when it only goes along with the
 /// board's own window: then the place is set and nothing else.
-func place(_ id: String, _ rect: CGRect, _ moving: Bool, told: [Double] = [0.15, 0.25, 0.6]) {
+func place(_ id: String, _ rect: CGRect, _ moving: Bool, _ company: [Along] = [], told: [Double] = [0.15, 0.25, 0.6]) {
     guard moving || AXIsProcessTrusted() else { tell(["id": id, "state": "asks"]); return }
     guard let one = held[id] else { tell(["id": id, "state": "gone"]); return }
     placed[id] = Date()
@@ -260,12 +272,13 @@ func place(_ id: String, _ rect: CGRect, _ moving: Bool, told: [Double] = [0.15,
     places[id] = turn
     calm(one.app) // one that glides would say where it is on its way, and miss the next place
     if moving || one.size == rect.size { move(one.window, rect.origin) } else { put(one.window, rect) }
+    take(company, with: one, to: rect.origin)
     if moving { return }
     guard var now = frame(one.window) else { drop(id); return }
     if one.size == rect.size, abs(now.minX - rect.minX) > 2 || abs(now.minY - rect.minY) > 2 || now.size != rect.size { put(one.window, rect); now = frame(one.window) ?? now }
     // A window that has only just opened does not listen yet and keeps the size it came with. It is told again before that counts as its own.
     if one.made, now.size != rect.size, now.size == one.was.size, -one.since.timeIntervalSinceNow < 3, let wait = told.first {
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { if places[id] == turn, held[id] != nil { place(id, rect, false, told: Array(told.dropFirst())) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { if places[id] == turn, held[id] != nil { place(id, rect, false, company, told: Array(told.dropFirst())) } }
         return
     }
     held[id]?.size = now.size == rect.size ? rect.size : nil
@@ -294,7 +307,8 @@ func glideAgain(now: Bool = false) {
 // MARK: The pointer over a card in use
 
 /// The window whose card is in use: where its picture lies on the screen, how large that is compared with the window, and where the window really lies.
-struct Aim { let id: String, number: Int; var picture: CGRect; var scale: CGFloat; var at: CGPoint; var asked = Date() }
+/// `over`: where the pictures lie of what hangs on that window. They may reach over its edge, and the pointer goes through there in the same way.
+struct Aim { let id: String, number: Int; var picture: CGRect; var scale: CGFloat; var at: CGPoint; var over: [CGRect] = [], along: [Along] = []; var asked = Date(); func covers(_ point: CGPoint) -> Bool { return picture.contains(point) || over.contains { $0.contains(point) } } }
 var aim: Aim?
 var tap: CFMachPort?
 var pressed: (from: CGPoint, to: CGPoint)? // a press goes on where it began, whatever moves meanwhile
@@ -311,7 +325,7 @@ func take(aim new: Aim) {
     var now = new
     calm(one.app)
     placed[new.id] = Date()
-    if aim?.id != new.id || aim.map({ abs($0.at.x - new.at.x) >= 0.5 || abs($0.at.y - new.at.y) >= 0.5 }) ?? true { move(one.window, new.at); now.at = frame(one.window)?.origin ?? new.at } else { now.at = place(of: new.number) ?? aim!.at }
+    if aim?.id != new.id || aim.map({ abs($0.at.x - new.at.x) >= 0.5 || abs($0.at.y - new.at.y) >= 0.5 }) ?? true { move(one.window, new.at); now.at = frame(one.window)?.origin ?? new.at; take(new.along, with: one, to: now.at) } else { now.at = place(of: new.number) ?? aim!.at }
     aim = now
     // When picture and window are the same size and lie in the same place there is nothing to work out, and the pointer is left alone.
     listen(abs(now.scale - 1) > 0.002 || abs(now.at.x - now.picture.minX) > 1 || abs(now.at.y - now.picture.minY) > 1)
@@ -347,7 +361,7 @@ func steer(_ kind: CGEventType, _ event: CGEvent) {
     if pressed == nil, presses || -aim.asked.timeIntervalSinceNow > 0.1 { aim.at = place(of: aim.number) ?? aim.at; aim.asked = Date(); remember(aim) }
     switch kind {
     case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-        guard aim.picture.contains(point) else { return }
+        guard aim.covers(point) else { return }
         let to = through(point, aim)
         pressed = (point, to)
         event.location = to
@@ -357,7 +371,7 @@ func steer(_ kind: CGEventType, _ event: CGEvent) {
         if [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(kind) { event.location = to; pressed = nil; return }
         drag(kind, event, CGPoint(x: to.x - aim.at.x, y: to.y - aim.at.y), aim)
         event.type = .mouseMoved
-    case .scrollWheel: if aim.picture.contains(point) { event.location = through(point, aim) }
+    case .scrollWheel: if aim.covers(point) { event.location = through(point, aim) }
     default: break // a move without a press: the window comes under the pointer as soon as that rests
     }
 }
@@ -393,8 +407,9 @@ final class Live: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
     private var asked = 2 // pictures the board still wants
     private var newest: CVPixelBuffer?
     private var session: VTCompressionSession?, made = (0, 0)
+    private let hangs: Bool, paint = CIContext() // what hangs on a window has round corners, and through those the picture beneath has to be seen
 
-    init(id: String, number: Int) { self.id = id; self.number = number }
+    init(id: String, number: Int, hangs: Bool) { self.id = id; self.number = number; self.hangs = hangs }
     func want(_ wide: Int, _ high: Int) {
         queue.async { [self] in
             guard wide != self.wide || high != self.high else { return }
@@ -418,6 +433,7 @@ final class Live: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         how.capturesAudio = false
         how.ignoreShadowsSingleWindow = true
         how.captureResolution = .best
+        if #available(macOS 14.2, *) { how.includeChildWindows = false } // each of those has a picture of its own
         return how
     }
     private func start() {
@@ -452,6 +468,12 @@ final class Live: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendabl
         guard asked > 0, !ended, let buffer = newest else { return }
         asked -= 1
         newest = nil
+        if hangs {
+            let image = CIImage(cvPixelBuffer: buffer)
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB), let data = paint.pngRepresentation(of: image, format: .RGBA8, colorSpace: space) else { asked += 1; return }
+            tell(["id": id, "picture": data.count], data)
+            return
+        }
         // Its encoder keeps the colours only when it knows them.
         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
@@ -477,12 +499,14 @@ var lives: [String: Live] = [:]
 /// `number` is how macOS counts the window that lies on this card. Without a size its picture ends.
 func watch(_ id: String, _ number: Int, _ wide: Int, _ high: Int) {
     if let one = lives[id], one.number != number || wide < 2 || high < 2 { one.end(); lives[id] = nil }
-    guard held[id] != nil, number > 0, wide >= 2, high >= 2, wide <= 8000, high <= 8000 else { return }
+    // "<card>.<number>" is what hangs on the window of a card.
+    let card = held[id] == nil ? id.split(separator: ".").dropLast().joined(separator: ".") : id, hangs = card != id
+    guard let one = held[card], number > 0, wide >= 2, high >= 2, wide <= 8000, high <= 8000 else { return }
     guard CGPreflightScreenCaptureAccess() else { tell(["id": id, "pictures": "ask"]); return }
     // Only a window of the app on this card, whatever number was said.
     let owner = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(number)) as? [[String: Any]])?.first?[kCGWindowOwnerPID as String] as? Int
-    guard owner == held[id].map({ Int($0.app.processIdentifier) }) else { return }
-    if lives[id] == nil { lives[id] = Live(id: id, number: number); tell(["id": id, "pictures": "on"]) }
+    guard owner == Int(one.app.processIdentifier) else { return }
+    if lives[id] == nil { lives[id] = Live(id: id, number: number, hangs: hangs); if !hangs { tell(["id": id, "pictures": "on"]) } }
     lives[id]?.want(wide, high)
 }
 var begged = false
@@ -495,11 +519,39 @@ func beg(_ id: String) {
 
 // MARK: In front, and back
 /// In front of the other windows of its app, so that this one comes up when the app does. With `front` the app comes up as well, for when macOS did not let the board hand that on.
-func raise(_ id: String, front: Bool = false) {
+func raise(_ id: String, front: Bool = false, _ company: [Along] = []) {
     guard let one = held[id], AXIsProcessTrusted() else { return }
     AXUIElementSetAttributeValue(one.window, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(one.window, kAXRaiseAction as CFString)
+    for it in company { if let other = window(it.number, of: one) { AXUIElementPerformAction(other, kAXRaiseAction as CFString) } } // what lay over it does so again
     if front { AXUIElementSetAttributeValue(application(one.app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue) }
+}
+/// Whether there is a button in it. Suggestions and hints have none, and a question that hangs on its window without being called one has.
+func asks(_ it: AXUIElement) -> Bool {
+    var row = [it], seen = 0
+    while !row.isEmpty, seen < 80 {
+        let one = row.removeFirst()
+        seen += 1
+        if value(one, kAXRoleAttribute).found as? String == kAXButtonRole { return true }
+        row += value(one, kAXChildrenAttribute).found as? [AXUIElement] ?? []
+    }
+    return false
+}
+/// What came over the window of a card: a "window" of its own or a "question", which both stay where they are when the card's window moves, a "sheet" that asks
+/// something and goes along with it, or only a "bubble".
+func kind(_ number: Int, _ id: String) -> String? {
+    guard let one = held[id], AXIsProcessTrusted() else { return nil }
+    if let it = window(number, of: one) {
+        let kind = value(it, kAXSubroleAttribute).found as? String ?? ""
+        return kind == kAXStandardWindowSubrole ? "window" : [kAXDialogSubrole, kAXSystemDialogSubrole, "AXSheet"].contains(kind) || isOn(it, kAXModalAttribute) ? "question" : asks(it) ? "sheet" : "bubble"
+    }
+    let sheets = (value(one.window, kAXChildrenAttribute).found as? [AXUIElement] ?? []).filter { value($0, kAXRoleAttribute).found as? String == kAXSheetRole }
+    return sheets.isEmpty ? "bubble" : "sheet"
+}
+/// The app the person was in comes back, when one that lies on a card came to the front by itself. macOS does not let the board do that from behind.
+func bring(_ pid: pid_t) {
+    guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular else { return }
+    AXUIElementSetAttributeValue(application(pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
 }
 /// An app's window goes back to where it was. One that was opened for its card is closed: a page with something unsaved still asks first, as with any press on that button.
 func giveBack(_ id: String) {
@@ -518,7 +570,7 @@ func leave() {
     glideAgain(now: true)
 }
 /// Its window is not to be seen or used any more.
-func dark(_ id: String) { lives.removeValue(forKey: id)?.end(); if aim?.id == id { loose() } }
+func dark(_ id: String) { for one in lives.keys where one == id || one.hasPrefix(id + ".") { lives.removeValue(forKey: one)?.end() }; if aim?.id == id { loose() } }
 func drop(_ id: String) { held[id] = nil; dark(id); tell(["id": id, "state": "gone"]) }
 
 /// Until when an app that did not answer is left alone: asked every second, it would hold up the windows of all the others.
@@ -555,13 +607,15 @@ func hear(_ data: Data) {
         _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         return
     }
+    if what == "front" { if let pid = said["pid"] as? NSNumber { bring(pid.int32Value) }; return }
     guard let id = said["id"] as? String else { return }
     func number(_ key: String) -> CGFloat? { return (said[key] as? NSNumber).map { CGFloat($0.doubleValue) }.flatMap { $0.isFinite && abs($0) < 100_000 ? $0 : nil } }
     switch what {
     case "take": take(id, said["name"] as? String ?? "", said["url"] as? String, said["profile"] as? String)
-    case "place": if let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w >= 1, h >= 1 { later(id, CGRect(x: x, y: y, width: w, height: h), said["moving"] as? Bool ?? false) }
-    case "raise": raise(id, front: said["front"] as? Bool ?? false)
-    case "aim": if let x = number("x"), let y = number("y"), let left = number("left"), let top = number("top"), let w = number("w"), let h = number("h"), let scale = number("scale"), w >= 1, h >= 1, scale > 0.01 { take(aim: Aim(id: id, number: (said["number"] as? NSNumber)?.intValue ?? 0, picture: CGRect(x: left, y: top, width: w, height: h), scale: scale, at: CGPoint(x: x, y: y))) }
+    case "place": if let x = number("x"), let y = number("y"), let w = number("w"), let h = number("h"), w >= 1, h >= 1 { later(id, CGRect(x: x, y: y, width: w, height: h), said["moving"] as? Bool ?? false, along(said["along"])) }
+    case "raise": raise(id, front: said["front"] as? Bool ?? false, along(said["along"]))
+    case "aim": if let x = number("x"), let y = number("y"), let left = number("left"), let top = number("top"), let w = number("w"), let h = number("h"), let scale = number("scale"), w >= 1, h >= 1, scale > 0.01 { take(aim: Aim(id: id, number: (said["number"] as? NSNumber)?.intValue ?? 0, picture: CGRect(x: left, y: top, width: w, height: h), scale: scale, at: CGPoint(x: x, y: y), over: (said["over"] as? [[NSNumber]] ?? []).prefix(12).compactMap { $0.count == 4 ? CGRect(x: $0[0].doubleValue, y: $0[1].doubleValue, width: $0[2].doubleValue, height: $0[3].doubleValue) : nil }, along: along(said["along"]))) }
+    case "kind": if let it = said["number"] as? NSNumber, let kind = kind(it.intValue, id) { tell(["id": id, "hangs": it.intValue, "kind": kind]) }
     case "loose": if aim?.id == id { loose() }
     case "click": if aim?.id == id { click() }
     case "fetch": fetch(id)
