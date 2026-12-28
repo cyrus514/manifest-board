@@ -1805,8 +1805,9 @@ final class Reach {
         return text.isEmpty || soon(1) { nudge(seat.top, window.element); if (value(now, kAXValueAttribute) as? String) != was { return true }
             guard let other = element(seat.top, kAXFocusedUIElementAttribute), !CFEqual(other, now), !isSecret(other), Seat.has(window.element, other) else { return false } // the app may have drawn the line anew
             return Hands.plain(value(other, kAXValueAttribute) as? String ?? "").contains(Hands.plain(text))
-        } ? nil : "not typed"
+        } ? nil : seat.web ? unseen() : "not typed" // an editor in a page may never say what is in it. Once more would be too much then
     }
+    private func unseen() -> Bad? { isBlind = true; return nil }
     /// A terminal shows its question for a password in plain words, in the last line of all its text.
     private func asksForSecret(_ box: AXUIElement) -> Bool {
         guard seat.browser == false, value(box, kAXRoleAttribute) as? String == "AXTextArea", let text = value(box, kAXValueAttribute) as? String else { return false }
