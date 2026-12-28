@@ -77,6 +77,8 @@ const TALKS = rx('message|messages|reply|comment|chat|mail|e-?mail|post|tweet|dm
 /** What the person sees on a thing. The reader may know it by another name, and looks it up by that. */
 const shownAs = (thing) => thing.says || thing.name;
 const shortKey = (step) => [...(step.with || []), step.key].join('+');
+/** On a calculator nothing is lost by these. */
+const SUMS = /^(?:all clear|clear entry|ac|ce)$/i;
 /** Buttons that only keep or close what the person asked for. */
 const HARMLESS = /^(?:save|add|create|done|ok(?:ay)?|close|back|next|new|open|edit|rename|move|set|update|apply|insert)\b/i;
 /** What a step would do that cannot be taken back: 'pay', 'send', 'delete', 'account' or null. A task called "Pay the rent" in a list is no such thing, its button "Pay" is. */
@@ -87,7 +89,7 @@ export function deedOf(step, last = null) {
   }
   if (step.do === 'drag') return DEEDS.delete.test(step.to.name) && step.to.name.split(/\s+/).length <= 6 ? 'delete' : step.final ? 'account' : null;
   if (step.do !== 'press') return null; const { role } = step.thing; const name = shownAs(step.thing); const short = [...new Set([step.thing.name, name])].filter((n) => n.split(/\s+/).length <= 6);
-  if (NAMED.has(role)) for (const kind of ['pay', 'delete', 'send', 'account']) if (short.some((n) => DEEDS[kind].test(n))) return kind;
+  if (SUMS.test(name)) return null; if (NAMED.has(role)) for (const kind of ['pay', 'delete', 'send', 'account']) if (short.some((n) => DEEDS[kind].test(n))) return kind;
   return step.final && !HARMLESS.test(name) ? 'account' : null;
 }
 /** Whether the person has to be asked first. `granted` are the kinds they said yes to in this task. */
@@ -159,6 +161,12 @@ export function changesIn(was, now) {
   return out.length > now.length ? null : out.join('\n');
 }
 
+/** Which window lies on which card. The page is asked, and also tells it by itself when it changes: while another app covers the whole board, macOS lets the page sleep
+    and it answers nobody. Then what it told last still counts, marked as `kept`, because the reader notices when that window is gone. */
+export function createPlaces(ask) {
+  const known = new Map(); const tell = (id, { state, number = null, why = '' }) => { known.delete(id); known.set(id, { state, number, why }); if (known.size > 200) known.delete(known.keys().next().value); };
+  return { tell, async of(id, bring = false) { const now = await ask(id, { bring }); if (now) { tell(id, now); return now; } const was = known.get(id); return was?.state === 'there' && was.number ? { ...was, kept: true } : null; } };
+}
 /** What the page could not tell counts as unknown, but a mistake of ours in asking may not stay unseen. */
 const nothing = (error) => { console.error('The page could not be asked:', error); return null; };
 const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 400)).filter(Boolean).slice(0, 40).join('\n').slice(0, 6000).replace(/<\/?(?:screen|task|about)>/gi, '');
@@ -188,9 +196,9 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
   /** The window to work in: the one that lies on the card. An app that is closed, still starts, lies in the Dock or runs without a window gets one, and it is
       waited for: nobody should have to say "open it first" to somebody who can open it. A card fetches its window itself, any other app is opened here. */
   async function reach(job) {
-    const from = clock(); let opened = 0; let small = 0; let waited = false; let last = null; let place = null;
+    const from = clock(); let opened = 0; let small = 0; let waited = false; let last = null; let place = null; let lost = 0;
     for (let first = true; ; first = false) {
-      place = job.item ? await Promise.resolve(placeOf(job.item, first)).catch(nothing) : null; check(job);
+      place = job.item ? await Promise.resolve(placeOf(job.item, first)).catch(nothing) : null; check(job); if (place?.kept && place.number === lost) place = null; // that window is gone, and nobody could tell
       if (place?.state !== 'opening') {
         const found = await screen.find({ app: job.mac || job.app, open: null }); check(job);
         if (!found.closed) try {
@@ -199,7 +207,7 @@ export function createHands({ screen, mind, mode = () => 'ask', cardOf = () => n
           if (seen.windows[0]?.small && place?.state !== 'there' && (!small || clock() - small < waits.out)) { if (!small) { small = clock(); await screen.open(found); } await pause(waits.look); check(job); continue; }
           // One that has just come still fills itself. When it stays as it is, there is just little in it.
           let same = 0; for (let i = 0; waited && i < 12 && (isLoading(seen) || (seen.things.numbers.length < 5 && same < 3)); i += 1) { const was = linesSeen(seen).join('\n'); await pause(waits.look); check(job); seen = await body.see(waits.settle); same = linesSeen(seen).join('\n') === was ? same + 1 : 0; } return { body, seen };
-        } catch (error) { job.body = null; if (!NO_WINDOW.includes(error.problem)) throw error; last = error; }
+        } catch (error) { job.body = null; if (!NO_WINDOW.includes(error.problem)) throw error; last = error; if (place?.kept) { lost = place.number; continue; } }
         // The window of a website is made by its card alone.
         if (job.site && !['there', 'opening'].includes(place?.state)) throw say(place?.why || last?.message || `${job.app} did not open`);
         if (place?.state !== 'there' && clock() - opened >= waits.again) { opened = clock(); await screen.open(found); }

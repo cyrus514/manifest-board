@@ -10,7 +10,7 @@ import { createStore } from './store.mjs';
 import { createSessions } from './sessions.mjs';
 import { cleanEnv, createAI, findClaude } from './ai.mjs';
 import { createFeeds } from './feeds.mjs';
-import { createHands } from './hands.mjs';
+import { createHands, createPlaces } from './hands.mjs';
 import { createMind } from './mind.mjs';
 import { READY } from './ready.mjs';
 import { createSettings } from './settings.mjs';
@@ -74,11 +74,11 @@ const through = (id) => { const { use } = browsers.state(); const it = store.boa
 /** What only the page knows, from the Mac app: it is asked, and answers with the same key. Null when no page does. */
 const asked = new Map(); const askPage = (name, id, more = {}) => new Promise((ok) => { if (!id || !streams.size) { ok(null); return; } const key = randomUUID(); const end = (p) => { clearTimeout(late); asked.delete(key); ok(p); }; const late = setTimeout(end, 1500, null); asked.set(key, end); broadcast(name, { ...more, key, id }); });
 /** The picture a card shows right now, and the window that lies on it. */
-const pictureOf = (id) => askPage('shot', id); const placeOf = (id, bring) => askPage('place', id, { bring });
+const pictureOf = (id) => askPage('shot', id); const places = createPlaces((id, more) => askPage('place', id, more));
 /** What helps to understand a task in an app: what was said lately, and what else lies on the board. */
 const aroundIt = (job) => { const said = ai.thread().slice(-8).map((e) => `They said: ${e.asked}${e.state === 'working' ? ' | Not done yet' : e.say ? ` | The board${e.state === 'failed' ? ', it did not work' : ''}: ${e.say}` : ''}`); const things = store.board.order.map((id) => store.board.items[id]).filter((i) => i && i.id !== job.item && i.n).slice(-25).map((i) => `${i.n} ${i.type}: ${String(i.title || i.text || i.app?.mac || '').slice(0, 160)}`); return [...said, ...(things.length ? ['On their board:', ...things] : [])].join('\n'); };
 const mind = createMind({ find: findClaude, env: cleanEnv, room: join(DATA, 'reads') });
-const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, cardOf, about: aroundIt, picture: pictureOf, placeOf, through, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onWork: (work, said) => ai.works(work, said) });
+const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, cardOf, about: aroundIt, picture: pictureOf, placeOf: places.of, through, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onWork: (work, said) => ai.works(work, said) });
 const ai = createAI({ glances: hands.glances, memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { hands: feeds.screen.state().there, macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
 
 store.on('board', (change) => broadcast('board', change));
@@ -276,7 +276,7 @@ async function route(req, res) {
     const body = await readJson(req);
     try { return json(res, 200, body.do === 'start' ? hands.start(body) : body.do === 'stop' ? { stopped: hands.stop(body.id || null) } : hands.answer(body.id, body.do === 'yes')); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
   }
-  if (key === 'POST /api/hands/place') { const { key: which, state, number, why } = await readJson(req); asked.get(which)?.(typeof state === 'string' ? { state: state.slice(0, 20), number: Number.isInteger(number) && number > 0 ? number : null, why: String(why || '').slice(0, 200) } : null); return json(res, 200, {}); }
+  if (key === 'POST /api/hands/place') { const { key: which, id, state, number, why } = await readJson(req); const place = typeof state === 'string' ? { state: state.slice(0, 20), number: Number.isInteger(number) && number > 0 ? number : null, why: String(why || '').slice(0, 200) } : null; if (which) asked.get(which)?.(place); else if (place && store.board.items[id]?.type === 'app') places.tell(id, place); return json(res, 200, {}); }
   if (key === 'POST /api/hands/shot') { const { key: which, data, w, h } = await readJson(req); const good = typeof data === 'string' && /^[\w+/=]{100,}$/.test(data) && w > 0 && h > 0; asked.get(which)?.(good ? { data, w: Math.round(w), h: Math.round(h) } : null); return json(res, 200, {}); }
   if (key === 'POST /api/twitch/pins') {
     // The streamers their own browser shows as pinned go into the list, in front of the ones they typed.

@@ -201,7 +201,7 @@ export function createApps(ctx) {
     if (news.type === 'left') { if (using === view.id) { using = null; view.leftAt = Date.now(); face(view); lay(); } return; }
     if (news.type === 'moved') { if (held.has(view.id)) follow(view, news, news.done === true); return; }
     if (news.type === 'window') {
-      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); view.number = view.state === 'there' && news.number > 0 ? Math.round(news.number) : null; if (view.state !== 'there') { view.frames = 0; if (using === view.id) using = null; } lay(); }
+      if (Object.hasOwn(DOORS, news.state) && news.state !== 'away') { view.state = news.state; view.why = String(news.why || '').slice(0, 200); view.number = view.state === 'there' && news.number > 0 ? Math.round(news.number) : null; client.place({ id: view.id, state: view.state, number: view.number, why: view.why }).catch(() => {}); if (view.state !== 'there') { view.frames = 0; if (using === view.id) using = null; } lay(); }
       if (/^data:image\/png;base64,[\w+/=]+$/.test(news.icon || '')) { const img = make('img', 'app-icon'); img.src = news.icon; img.alt = ''; view.globe.replaceChildren(img); } face(view); return;
     }
     if (news.type === 'page') { view.page = { title: String(news.title || '').slice(0, 200), url: String(news.url || ''), back: news.back === true }; view.failed = null; }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { calledSo, changesIn, createHands, deedOf, lineStep, mustAsk, QUICK, STRONG, wire } from '../server/hands.mjs';
+import { calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, QUICK, STRONG, wire } from '../server/hands.mjs';
 import { createScreen } from '../server/screen.mjs';
 import { parseAll } from '../web/js/command/parse.js';
 import { yesOrNo } from '../web/js/command/hands.js';
@@ -82,7 +82,7 @@ test('what they say while it works goes to whoever works there', async () => {
 test('Return after writing a message counts as sending, a task called "Pay rent" does not count as paying', () => {
   const box = { name: 'Message Ada', role: 'AXTextArea', types: true }; const typed = { do: 'type', thing: box }; const enter = { do: 'key', key: 'return' };
   assert.equal(deedOf(enter, typed), 'send'); assert.equal(deedOf(enter, { do: 'type', thing: { name: 'Add a task' } }), null); assert.equal(deedOf({ ...enter, with: ['cmd'] }), 'send'); assert.equal(deedOf({ do: 'key', key: 'q', with: ['cmd'] }), 'delete');
-  const press = (role, name, more) => deedOf({ do: 'press', thing: { role, name }, ...more });
+  const press = (role, name, more) => deedOf({ do: 'press', thing: { role, name }, ...more }); assert.deepEqual([press('AXButton', 'All Clear', { final: true }), press('AXButton', 'Clear'), press('AXButton', 'Clear all')], [null, 'delete', 'delete'], 'on a calculator nothing is lost');
   assert.deepEqual([press('AXCheckBox', 'Pay rent'), press('AXRow', 'Delete old mails'), press('AXButton', 'Pay'), press('AXButton', 'Delete'), press('AXMenuItem', 'Move to Trash'), press('AXButton', 'Sign out'), press('AXButton', 'Next'), press('AXLink', 'How to send large files to somebody by mail'), press('AXButton', 'Go', { final: true }), press('AXButton', 'Save', { final: true })], [null, null, 'pay', 'delete', 'delete', 'account', null, null, 'account', null]);
   const ask = (kind, said, more = {}) => mustAsk(kind, { do: 'press', thing: { name: kind === 'account' ? 'Accept' : 'x' } }, { said, ...more });
   assert.deepEqual([ask('delete', 'get rid of the first one'), ask('delete', 'archive it'), ask('send', 'reply that I am in'), ask('account', 'accept the invitation'), ask('account', 'open it'), ask('pay', 'pay it'), ask('delete', 'x', { granted: new Set(['delete']) }), ask(null, 'x')], [false, true, false, false, true, true, false, false]);
@@ -145,6 +145,13 @@ test('it works in the window that lies on the card, which the card fetches itsel
   const site = await doing(ticks, { said: 'archive it', card: { ...card, title: 'Gmail', mac: 'Notion', site: 'mail.google.com' }, shut: 'no window', place: async () => ({ state: 'failed', number: null, why: 'Gmail did not show a window' }) }); assert.deepEqual([site.end.state, site.end.say, site.opened], ['failed', 'Gmail did not show a window', 0], 'a browser without that page is no help');
 });
 
+test('while the page sleeps, the window it told last still counts, until that is gone', async () => {
+  let awake = false; const asked = []; const places = createPlaces(async (id, { bring }) => { asked.push([id, bring]); return awake ? { state: 'there', number: 7, why: '' } : null; }); assert.equal(await places.of('c'), null, 'nothing is known yet');
+  awake = true; assert.equal((await places.of('c', true)).number, 7); assert.deepEqual(asked.at(-1), ['c', true]); awake = false; assert.deepEqual(await places.of('c'), { state: 'there', number: 7, why: '', kept: true }); places.tell('c', { state: 'there', number: 9 }); assert.equal((await places.of('c')).number, 9); places.tell('c', { state: 'gone' }); assert.equal(await places.of('c'), null);
+  const ticks = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const kept = async () => ({ state: 'there', number: 9, why: '', kept: true });
+  const r = await doing(ticks, { said: 'tick buy milk', card, place: kept }); assert.ok(r.calls.filter((c) => ['see', 'act'].includes(c.do)).every((c) => c.window === 9));
+  const gone = await doing(ticks, { said: 'tick buy milk', card, shut: 'no window', place: kept, onOpen: (app) => { app.shut = null; } }); assert.deepEqual([gone.end.state, gone.opened, gone.calls.filter((c) => c.do === 'see').at(-1).window], ['done', 1, undefined], 'an old number is not waited for');
+});
 test('words of a page that may be old are no proof that something is done, so the picture goes along', async () => {
   const picture = async () => ({ data: 'abc', w: 800, h: 600 }); const answers = [(i) => `press ${no(i, 'Buy milk')}`, 'done "Ticked it"']; const r = await doing(answers, { said: 'tick buy milk', old: true, picture, card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.match(r.seen[0], /may be from a while ago[^]*The picture shows the window now/); assert.equal(r.minds[0].shown, null, 'once is enough');
   const now = await doing(answers, { said: 'tick buy milk', picture }); assert.doesNotMatch(now.seen[0], /a while ago|The picture/);
