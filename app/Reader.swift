@@ -360,11 +360,13 @@ func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? { var v: CFType
 /// A page in a window that is covered no longer says what changed on it, until something asks it a question it has to work out. So it is
 /// asked what is in the middle of the window. That only reads, and the answer does not matter: the next look sees what is new.
 func nudge(_ app: AXUIElement, _ window: AXUIElement) {
+    if stays && wakes.wake(window) { return }
     var corner = CGPoint.zero, size = CGSize.zero, hit: AXUIElement?
     guard let a = value(window, kAXPositionAttribute), let b = value(window, kAXSizeAttribute), CFGetTypeID(a) == AXValueGetTypeID(), CFGetTypeID(b) == AXValueGetTypeID() else { return }
     AXValueGetValue(a as! AXValue, .cgPoint, &corner); AXValueGetValue(b as! AXValue, .cgSize, &size)
     AXUIElementCopyElementAtPosition(app, Float(corner.x + size.width / 2), Float(corner.y + size.height / 2), &hit)
 }
+var stays = false // whether this is the reader that stays
 var known: [AXUIElement] = [] // the windows of the last look. An app on another desktop does not list them, but they still answer
 
 /// The window in front first, then the others. At most five, or those that `pick` takes.
@@ -1190,6 +1192,16 @@ func parts(_ given: CGRect, of window: CGRect) -> [Double] { let seen = given.in
 /// And back. Nil when it is no place in it.
 func point(_ x: Double, _ y: Double, in window: CGRect) -> CGPoint? { return (0...1).contains(x) && (0...1).contains(y) ? CGPoint(x: window.minX + min(window.width - 1, window.width * x), y: window.minY + min(window.height - 1, window.height * y)) : nil }
 
+/// The windows that a card's steps may use, out of all that its app has: what a step opened, the newest first, then the card's own, then the dialogs. None when its own is gone.
+/// Never another one that was there before, whatever it shows. `before`: those that were there when the task began, and the highest number then. `since`: how long after a step of ours a window came, if one came before it.
+struct Its { let number: UInt32, isDialog: Bool; var since: Double? = nil, isTold = false }
+struct Before { var windows: Set<UInt32> = [], highest: UInt32 = 0 }
+func chosen(_ all: [Its], card: UInt32, before: Before) -> [UInt32] {
+    guard all.contains(where: { $0.number == card }) else { return [] }
+    let fresh = all.filter { w in !w.isDialog && w.number != card && w.number != 0 && !before.windows.contains(w.number) && (w.number > before.highest || w.isTold) && w.since.map { (0...10).contains($0) } ?? false }
+    return fresh.map { $0.number }.sorted(by: >).prefix(3) + [card] + all.filter { $0.isDialog && $0.number != card }.prefix(4).map { $0.number }
+}
+
 func parent(_ of: AXUIElement) -> AXUIElement? { return element(of, kAXParentAttribute) }
 
 /// Parts of macOS that no header names. Each may be missing, then what needs it says so.
@@ -1199,6 +1211,7 @@ enum Inner {
     static let number = find("_AXUIElementGetWindow", (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self)
     static let post = find("SLEventPostToPid", (@convention(c) (pid_t, CGEvent) -> Void).self)
     static let place = find("CGEventSetWindowLocation", (@convention(c) (CGEvent, CGPoint) -> Void).self)
+    static let token = find("_AXUIElementCreateWithRemoteToken", (@convention(c) (CFData) -> Unmanaged<AXUIElement>?).self)
     static let process = find("GetProcessForPID", (@convention(c) (pid_t, UnsafeMutableRawPointer) -> Int32).self)
     static let record = find("SLPSPostEventRecordTo", (@convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Int32).self)
 }
@@ -1210,14 +1223,77 @@ func record(_ kind: UInt8, _ window: UInt32, _ more: UInt8 = 0) -> [UInt8] {
     return out
 }
 
+/// The number of a window, as macOS counts them.
+func numbered(_ window: AXUIElement) -> UInt32? { var out: UInt32 = 0; if let get = Inner.number, get(window, &out) == 0, out != 0 { return out }; return nil }
+/// Whether nothing of a window can be seen: it is on no screen, or others cover all of it. A window that lets a little through, such as the board, covers nothing.
+func isUnseen(_ frame: CGRect, beneath: [CGRect]) -> Bool {
+    let steps = (0..<12).map { (CGFloat($0) + 0.5) / 12 }
+    return steps.allSatisfy { x in steps.allSatisfy { y in let at = CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y); return beneath.contains { $0.contains(at) } } }
+}
+/// What lies at a point of a window, asked of that window alone, also when another one of the same app lies over it. From the window down to the innermost thing.
+func dig(_ window: AXUIElement, _ point: CGPoint) -> [AXUIElement] {
+    var line = [window], asked = 0
+    while line.count < 250 {
+        guard let next = (value(line[line.count - 1], kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed().first(where: { asked += 1; return asked < 3000 && frame($0)?.contains(point) ?? false }) else { break }
+        line.append(next)
+    }
+    return line
+}
+/// A page that nobody can see does not even answer `nudge`: its description stays as it was, for as long as it is hidden. But it does bring it up to date when it
+/// is told to do something. So it is told to show a thing that is in view already, and that moves nothing.
+final class Wakes {
+    private var hidden: [UInt32: (at: Double, is: Bool)] = [:], told: [UInt32: Double] = [:], things: [UInt32: AXUIElement] = [:]
+    /// Whether the usual question does not reach this window.
+    func isHidden(_ window: AXUIElement) -> Bool {
+        guard let number = numbered(window) else { return false }; if let was = hidden[number], awake() - was.at < 0.25 { return was.is }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [], box = { (w: [String: Any]) in (w[kCGWindowBounds as String] as? [String: Any]).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } }
+        var out = true
+        if let i = list.firstIndex(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == number }), let its = box(list[i]), CGDisplayIsAsleep(CGMainDisplayID()) == 0 {
+            let over = list[..<i], owner = list[i][kCGWindowOwnerPID as String] as? Int, middle = CGPoint(x: its.midX, y: its.midY)
+            out = isUnseen(its, beneath: over.filter { ($0[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1 >= 1 }.compactMap(box)) || over.contains { $0[kCGWindowOwnerPID as String] as? Int == owner && box($0)?.contains(middle) ?? false }
+        }
+        hidden[number] = (awake(), out); return out
+    }
+    /// Whether its page may say what was true a while ago, because it is hidden and could not be told.
+    func isOld(_ window: AXUIElement) -> Bool { return isHidden(window) && numbered(window).flatMap { things[$0] } == nil }
+    /// The next one is told at once, however short ago it was.
+    func again() { told = [:] }
+    /// True when it was hidden and has been told.
+    func wake(_ window: AXUIElement) -> Bool {
+        guard isHidden(window), let number = numbered(window) else { return false }; if let was = told[number], awake() - was < 0.04 { return true }
+        guard let thing = things[number].flatMap({ isInView($0) ? $0 : nil }) ?? find(window) else { things[number] = nil; return false }
+        things[number] = thing; told[number] = awake(); return AXUIElementPerformAction(thing, "AXScrollToVisible" as CFString) == .success
+    }
+    private func find(_ window: AXUIElement) -> AXUIElement? {
+        guard let whole = frame(window) else { return nil }; let isPage = { (e: AXUIElement) in value(e, kAXRoleAttribute) as? String == "AXWebArea" }
+        for (x, y) in [(0.5, 0.5), (0.5, 0.35), (0.3, 0.5)] {
+            let line = dig(window, CGPoint(x: whole.minX + whole.width * x, y: whole.minY + whole.height * y))
+            if let page = line.lastIndex(where: isPage), let thing = line[(page + 1)...].last(where: isInView) { return thing }
+        }
+        var rest = [(window, false)], i = 0 // a page with little on it: one after the other
+        while i < rest.count, i < 1500 { let (it, isInside) = rest[i]; i += 1; if isInside, isInView(it) { return it }; let inside = isInside || isPage(it); rest += (value(it, kAXChildrenAttribute) as? [AXUIElement] ?? []).map { ($0, inside) } }
+        return nil
+    }
+    /// Whether all of it lies within everything that it is a part of, so that nothing has to move to show it.
+    private func isInView(_ thing: AXUIElement) -> Bool {
+        guard let box = frame(thing), box.width > 1, box.height > 1 else { return false }; var now = element(thing, kAXParentAttribute), steps = 0
+        while let it = now, steps < 250 { if value(it, kAXRoleAttribute) as? String == kAXApplicationRole { return true }; if let around = frame(it), around.width > 0, !around.insetBy(dx: -1, dy: -1).contains(box) { return false }; now = element(it, kAXParentAttribute); steps += 1 }
+        return steps > 0
+    }
+}
+let wakes = Wakes()
+
 /// One app that the board works in.
 final class Seat {
     let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, web: Bool, browser: Bool
     var shown: [Window] = [], base: [Window] = [] // the last look, and the last one that the board knows
     var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
-    var acted = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
+    var acted = -1.0, began = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
     var keyed: UInt32? // the window that was given the keyboard, though the app is not in front
     private let lock = NSLock(); private var moved = -1.0, drew = -1.0, menus = 0, observer: AXObserver?
+    // The card's window that the requests are about now, 0 without one; what was there when its task began; and what the last look at each card came across.
+    private(set) var card: UInt32 = 0; private var before: [UInt32: Before] = [:], looks: [UInt32: Look] = [:], elements: [UInt32: AXUIElement] = [:], came: [UInt32: (since: Double?, isTold: Bool)] = [:]
+    private struct Look { let shown: [Window], base: [Window], all: Set<Ref>, hidden: Set<Ref> }
     private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
     init(_ app: NSRunningApplication, _ id: String) {
         self.app = app; self.id = id; pid = app.processIdentifier; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
@@ -1231,8 +1307,9 @@ final class Seat {
     private static let small = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification, kAXMenuClosedNotification, kAXValueChangedNotification, kAXTitleChangedNotification, kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification, kAXApplicationDeactivatedNotification, "AXExpandedChanged"]
     /// Lets the app tell by itself when something in it changes. Not every app does, so `glance` looks as well.
     private func watch() {
-        let told: AXObserverCallback = { _, _, what, me in
+        let told: AXObserverCallback = { _, it, what, me in
             let seat = Unmanaged<Seat>.fromOpaque(me!).takeUnretainedValue(), what = what as String
+            if what == kAXWindowCreatedNotification, let number = seat.number(it) { seat.comes(number, isTold: true) }
             if what == kAXApplicationDeactivatedNotification { seat.keyed = nil }; seat.stir(drawn: !Seat.small.contains(what), menu: what == kAXMenuOpenedNotification)
         }
         guard AXObserverCreate(pid, told, &observer) == .success, let observer else { return }
@@ -1254,7 +1331,7 @@ final class Seat {
     /// Whether a menu that macOS draws is open. It is a window of its own, above all others.
     var showsMenu: Bool { return (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).contains { $0[kCGWindowOwnerPID as String] as? Int == Int(pid) && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)) } }
     func number(_ window: AXUIElement) -> UInt32? {
-        var out: UInt32 = 0; if let get = Inner.number, get(window, &out) == 0, out != 0 { return out }
+        if let out = numbered(window) { return out }
         guard let box = frame(window) else { return nil } // by its place, when only one lies there
         let same = (CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).filter { w in w[kCGWindowOwnerPID as String] as? Int == Int(pid) && (w[kCGWindowBounds as String] as? [String: Any]).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } == box }
         return same.count == 1 ? same[0][kCGWindowNumber as String] as? UInt32 : nil
@@ -1265,18 +1342,54 @@ final class Seat {
         while !line.isEmpty && seen < 300 { let one = line.removeFirst(); seen += 1; if value(one, kAXRoleAttribute) as? String == "AXWebArea" { return value(one, kAXURLAttribute) as? URL }; line += value(one, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
         return nil
     }
+    /// Notes when a window came, counted from our last step. What the person opens themselves meanwhile is theirs.
+    private func comes(_ number: UInt32, isTold: Bool) { let since = acted < 0 ? nil : awake() - acted; lock.lock(); if came[number].map({ isTold && !$0.isTold }) ?? true { came[number] = (since, isTold) }; lock.unlock() }
+    private func listed() -> [AXUIElement] { return value(top, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
+    /// Turns to the window of a card. Two cards can show windows of the same app, and each keeps what was seen in it.
+    func turn(to number: UInt32, begin: Bool) {
+        if number != card { looks[card] = Look(shown: shown, base: base, all: all, hidden: hidden); card = number; let was = looks[number]; shown = was?.shown ?? []; base = was?.base ?? []; all = was?.all ?? []; hidden = was?.hidden ?? []; print = shown.isEmpty ? [] : glance() }
+        if number == 0 || !(begin || before[number] == nil) { return }
+        let now = listed().compactMap(self.number); before[number] = Before(windows: Set(now), highest: max(now.max() ?? 0, Seat.numbers().max() ?? 0))
+    }
+    private static func numbers() -> [UInt32] { return (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value } }
+    /// The app a window belongs to. Nil when there is no such window any more.
+    static func owner(of number: UInt32) -> pid_t? { // all of them, because one that is minimised is not found by its number alone
+        return ((CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []).first { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == number }?[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+    }
+    /// A window that the app does not list, because it is on another desktop. It still answers to who knows it, so it is looked for by its number.
+    private func far(_ number: UInt32) -> AXUIElement? {
+        if let it = elements[number], self.number(it) == number, value(it, kAXRoleAttribute) != nil { return it }
+        guard Seat.owner(of: number) == pid, let make = Inner.token else { return nil }; let end = awake() + 1
+        for i in UInt64(0)..<3000 where awake() < end {
+            var token = Data(count: 20); token.withUnsafeMutableBytes { $0.storeBytes(of: pid, toByteOffset: 0, as: pid_t.self); $0.storeBytes(of: 0x636f636f, toByteOffset: 8, as: Int32.self); $0.storeBytes(of: UInt32(i), toByteOffset: 12, as: UInt32.self) }
+            if let it = make(token as CFData)?.takeRetainedValue(), self.number(it) == number, value(it, kAXRoleAttribute) as? String == kAXWindowRole { return it }
+        }
+        return nil
+    }
+    /// The windows that a request with a number may use.
+    private func pick(_ given: [AXUIElement]) -> [AXUIElement] {
+        var all = given.compactMap { w in number(w).map { (number: $0, element: w) } }
+        if !all.contains(where: { $0.number == card }), let it = far(card) { all.append((card, it)) }
+        for w in all { elements[w.number] = w.element; if before[card]?.windows.contains(w.number) != true { comes(w.number, isTold: false) } }
+        lock.lock(); let came = self.came; lock.unlock()
+        let take = chosen(all.map { Its(number: $0.number, isDialog: isDialog($0.element), since: came[$0.number]?.since, isTold: came[$0.number]?.isTold ?? false) }, card: card, before: before[card] ?? Before())
+        return take.compactMap { n in all.first { $0.number == n }?.element }
+    }
+    /// Whether this is not the card's window itself but one that came with it.
+    func isBeside(_ window: AXUIElement) -> Bool { return card != 0 && number(window) != card }
+    private func isDialog(_ w: AXUIElement) -> Bool { return ["AXDialog", "AXSystemDialog"].contains(value(w, kAXSubroleAttribute) as? String ?? "") || value(w, kAXModalAttribute) as? Bool == true }
     /// The windows that belong to a card: the one in front, or the first that shows the site, and the dialogs of the app.
     private func pick(_ all: [AXUIElement], _ host: String?) -> [AXUIElement] {
-        let isDialog = { (w: AXUIElement) -> Bool in ["AXDialog", "AXSystemDialog"].contains(value(w, kAXSubroleAttribute) as? String ?? "") || value(w, kAXModalAttribute) as? Bool == true }
+        if self.card != 0 { return pick(all) }
         let plain = all.filter { !isDialog($0) }; let main = plain.first { host == nil || site(page($0)?.host) == site(host) } ?? plain.first
         return (main.map { [$0] } ?? []) + all.filter(isDialog).prefix(4)
     }
     /// Reads the windows.
     func look(card: Bool, host: String?, _ most: Double = 6) {
-        sawPrivate = false; sawBlocked = false; sawSlow = false; hands = true; quiet = false; inBrowser = browser; webMade = web; keepsKinds = true
+        began = awake(); sawPrivate = false; sawBlocked = false; sawSlow = false; hands = true; quiet = false; inBrowser = browser; webMade = web; keepsKinds = true
         if kinds.count > 80_000 { kinds = [:] }
         known = shown.filter { !$0.isMenu }.map { $0.element }
-        shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card ? { self.pick($0, host) } : nil)
+        shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card || self.card != 0 ? { self.pick($0, host) } : nil)
         all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; print = glance()
     }
     /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still. First what is there and where, then what it says.
@@ -1297,6 +1410,13 @@ final class Seat {
             for it in [w.pageElement].compactMap({ $0 }) + stride(from: 0, to: w.things.count, by: step).map({ w.things[$0].element }) { one(it, corner, false) }
         }
         return [out, says]
+    }
+    /// Whether nobody can see a page of it now.
+    var isHidden: Bool { return shown.contains { !$0.isMenu && $0.pageElement != nil && wakes.isHidden($0.element) } }
+    /// A page tells of a change a moment after it was asked. So before a read it is asked, and gets that moment.
+    func freshen() {
+        if !web { return }; let plain = shown.filter { !$0.isMenu }.map { $0.element }; if plain.isEmpty { return }
+        wakes.again(); let from = awake(); _ = soon(0.2) { for w in plain { nudge(top, w) }; return awake() - from >= 0.04 && awake() - changed >= 0.03 }
     }
     /// Waits until the app stands still. False when it did not in that time.
     func settle(_ most: Double, _ isStopped: () -> Bool) -> Bool {
@@ -1365,6 +1485,11 @@ final class Reach {
 
     // MARK: What must not be touched
 
+    /// The same for one window: another one of this app may lie over it, and would answer instead.
+    private func hit(_ point: CGPoint, _ window: Window) -> AXUIElement? {
+        let now = hit(point); if let now { guard !isIn(now, window.element), let over = above(now).first(where: { value($0, kAXRoleAttribute) as? String == kAXWindowRole }), value(over, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole, !CFEqual(over, window.element) else { return now } }
+        return dig(window.element, point).last
+    }
     /// What of this app lies at a point of its window. A page says at first what lay there before, so it is asked until two answers are the same.
     private func hit(_ point: CGPoint) -> AXUIElement? {
         var last: AXUIElement?
@@ -1374,7 +1499,7 @@ final class Reach {
     private func above(_ element: AXUIElement) -> [AXUIElement] { var out: [AXUIElement] = [], now: AXUIElement? = element; while let it = now, out.count < 250 { out.append(it); now = parent(it) }; return out }
     /// Whether nothing speaks against using what lies at a point: it belongs to this window, holds no secret, and is no page or address that is left out.
     private func isFree(_ point: CGPoint, _ window: Window) -> Bool {
-        var whose: pid_t = 0; guard !window.shut, let hit = hit(point), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return false }
+        var whose: pid_t = 0; guard !window.shut, let hit = hit(point, window), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return false }
         let line = above(hit), isPage = { (e: AXUIElement) in value(e, kAXRoleAttribute) as? String == "AXWebArea" }
         guard line.contains(where: { CFEqual($0, window.element) }), !line.contains(where: { seat.hidden.contains(Ref($0)) }), !line.prefix(4).contains(where: isSecret) else { return false }
         if seat.hidden.contains(where: { frame($0.element)?.contains(point) ?? false }) { return false }
@@ -1407,7 +1532,7 @@ final class Reach {
     private func middle(_ thing: Thing, _ window: Window) -> CGPoint? {
         for tried in 0..<2 {
             guard let box = frame(thing.element) else { return nil }; let point = CGPoint(x: box.midX, y: box.midY)
-            if isInView(thing, window), let hit = hit(point), isIn(hit, thing.element) { return point }
+            if isInView(thing, window), let hit = hit(point, window), isIn(hit, thing.element) { return point }
             if tried == 0 { AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); usleep(120_000) }
         }
         return nil
@@ -1571,7 +1696,10 @@ final class Reach {
         // What is no box, such as the cells of a drawn table, listens to one key at a time.
         if let bad = keys(text, atOnce: canSet(now, kAXValueAttribute) ? 12 : 1, { element(self.seat.top, kAXFocusedUIElementAttribute).map { !isSecret($0) && isIn($0, window.element) } ?? false }) { return bad }
         guard let was, canSet(now, kAXValueAttribute) else { return nil } // nothing that could be read back
-        return text.isEmpty || soon(1) { nudge(seat.top, window.element); return (value(now, kAXValueAttribute) as? String) != was } ? nil : "did not work"
+        return text.isEmpty || soon(1) { nudge(seat.top, window.element); if (value(now, kAXValueAttribute) as? String) != was { return true }
+            guard let other = element(seat.top, kAXFocusedUIElementAttribute), !CFEqual(other, now), !isSecret(other), isIn(other, window.element) else { return false } // the app may have drawn the line anew
+            return Hands.plain(value(other, kAXValueAttribute) as? String ?? "").contains(Hands.plain(text))
+        } ? nil : "did not work"
     }
     func key(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
         guard let code = keyCode(step.key), !window.shut else { return "did not work" }
@@ -1582,7 +1710,7 @@ final class Reach {
     /// A place without a name, such as in a picture.
     func click(_ step: Step, _ window: Window) -> Bad? {
         guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole), isFree(place, window) else { return "did not work" }
-        if !step.right, let box = choice(around: hit(place)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
+        if !step.right, let box = choice(around: hit(place, window)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
         if card && step.right && window.pageElement == nil { return "did not work" }
         at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice)
         return bad ?? (step.right && liftedBy(nil) ? "did not work" : nil)
@@ -1673,8 +1801,12 @@ final class Desk {
     private func drop(_ pid: pid_t) { lock.lock(); seats[pid] = nil; lock.unlock() }
     private func seat(_ said: [String: Any]) -> (Seat?, String) {
         let id = said["app"] as? String; if let bad = why(not: id) { return (nil, bad) }; guard AXIsProcessTrusted() else { return (nil, "not allowed") }
-        guard let id, let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated }) else { return (nil, "not open") }
-        let seat = seats[app.processIdentifier] ?? Seat(app, id); lock.lock(); seats[seat.pid] = seat; lock.unlock(); seat.used = awake(); if !seat.isWarm { seat.listen() }; return (seat, "")
+        guard let id, let first = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated }) else { return (nil, "not open") }
+        // The same app may run twice, so with a window it is the one that this belongs to.
+        let window = (said["window"] as? NSNumber)?.uint32Value ?? 0, its = window == 0 ? first : Seat.owner(of: window).flatMap { NSRunningApplication(processIdentifier: $0) }
+        guard let app = its, !app.isTerminated, app.bundleIdentifier?.lowercased() == id.lowercased() else { return (nil, "no window") }
+        let seat = seats[app.processIdentifier] ?? Seat(app, id); lock.lock(); seats[seat.pid] = seat; lock.unlock(); seat.used = awake()
+        if said["do"] as? String != "warm" { seat.turn(to: window, begin: said["begin"] as? Bool ?? false) }; if !seat.isWarm { seat.listen() }; return (seat, "")
     }
     private func no(_ problem: String, _ seat: Seat? = nil) -> [String: Any] { return ["ok": false, "problem": problem].merging(seat.map { ["app": $0.name] } ?? [:]) { a, _ in a } }
 
@@ -1688,16 +1820,19 @@ final class Desk {
         let card = said["card"] as? Bool ?? false, host = said["site"] as? String, isStopped = { self.jobs.isStopped(round) }, most = min(10_000, max(0, (said["settle"] as? NSNumber)?.doubleValue ?? 0)) / 1000
         var quiet = true, isRead = false
         if !seat.isWarm { meet(seat, card, host, isStopped); isRead = true }
-        if most > 0 { let was = seat.print; quiet = seat.settle(most, isStopped); isRead = isRead && was == seat.print }
+        let was = seat.print; if most > 0 { quiet = seat.settle(most, isStopped) } else { seat.freshen() }; isRead = isRead && was == seat.print && seat.changed < seat.began && !seat.isHidden // a hidden page has only now been told to say what is new
         if isStopped() { return no("stopped", seat) }
         if !isRead { seat.look(card: card, host: host); if seat.web && !sawBlocked && !seat.shown.contains(where: { $0.inner > 0 }) { meet(seat, card, host, isStopped) } }
         let all = seat.shown; if all.isEmpty { return no(sawBlocked ? "never" : sawPrivate ? "private" : sawSlow ? "slow" : "no window", seat) }
         if sawBlocked && all.allSatisfy({ $0.inner == 0 }) { return no("never", seat) }
-        seat.base = all; seat.wrote = []; let mine = belonging(all, host), shown = mine.isEmpty ? Array(all.prefix(1)) : mine
-        return ["ok": true, "app": seat.name, "id": seat.id, "quiet": quiet, "windows": zip(told(shown), shown).map { out, w in out.merging(frame(w.element).map { ["frame": [$0.minX, $0.minY, $0.width, $0.height].map { Double($0) }] } ?? [:]) { a, _ in a } }]
+        seat.base = all; seat.wrote = []; let mine = belonging(all, host, seat), shown = mine.isEmpty ? Array(all.prefix(1)) : mine
+        let windows = zip(told(shown), shown).map { out, w -> [String: Any] in
+            var out = out; if let box = frame(w.element) { out["frame"] = [box.minX, box.minY, box.width, box.height].map { Double($0) } }; if !w.isMenu, let number = seat.number(w.element) { out["number"] = Int(number) }; if w.pageElement != nil, wakes.isOld(w.element) { out["old"] = true }; return out
+        }
+        return ["ok": true, "app": seat.name, "id": seat.id, "quiet": quiet, "windows": windows].merging(windows.lazy.compactMap { $0["number"] }.first.map { ["window": $0] } ?? [:]) { a, _ in a }
     }
-    /// Only where a step belongs: never in a window that shows another site.
-    private func belonging(_ all: [Window], _ host: String?) -> [Window] { guard let host else { return all }; return all.filter { site($0.page?.host) == site(host) || ($0.isMenu && $0.page == nil) } }
+    /// Only where a step belongs: never in a window that shows another site. With the number of the card's window this counts for that one, and what a step opened may show another.
+    private func belonging(_ all: [Window], _ host: String?, _ seat: Seat) -> [Window] { guard let host else { return all }; return all.filter { site($0.page?.host) == site(host) || ($0.isMenu && $0.page == nil) || seat.isBeside($0.element) } }
     /// Where a window is now, asked without reading it again. A window without a page may change its title by what was typed in it, so there it is the window that counts.
     private func stands(_ window: Window, _ left: String?, _ host: String?) -> Bool {
         guard let page = window.pageElement else { return left == nil || (left == window.title && value(window.element, kAXRoleAttribute) != nil) }
@@ -1720,9 +1855,10 @@ final class Desk {
         let look = { seat.look(card: card, host: host, 3) }
         if seat.shown.isEmpty || !seat.isWarm { meet(seat, card, host, isStopped); seat.base = seat.shown }
         if seat.shown.isEmpty { return no(sawPrivate ? "private" : sawBlocked ? "never" : "no window", seat) }
-        let isHere = { (seat.base + seat.shown).contains { !$0.isMenu && self.stands($0, left, host) } }
+        if seat.isHidden { seat.freshen() }
+        let isHere = { (seat.base + seat.shown).contains { !$0.isMenu && self.stands($0, left, seat.isBeside($0.element) ? nil : host) } }
         if !isHere() { look(); if !isHere() { return no("moved on", seat) } }
-        let same = { (all: [Window], step: Step) -> [(Thing, Window)] in self.belonging(all, host).flatMap { w in w.things.filter { $0.role == step.role && $0.name == step.name }.map { ($0, w) } } }
+        let same = { (all: [Window], step: Step) -> [(Thing, Window)] in self.belonging(all, host, seat).flatMap { w in w.things.filter { $0.role == step.role && $0.name == step.name }.map { ($0, w) } } }
         let find = { (step: Step) -> (Thing, Window)? in
             let old = same(seat.base, step), was = old.first { $0.0.nth == step.nth }
             if let (thing, window) = was, thing.sign?.isAlone != true || old.count == 1, self.isSame(thing, window, seat) { return (thing, window) }
@@ -1735,7 +1871,7 @@ final class Desk {
             return nil
         }
         let reach = Reach(seat, card: card, isStopped: isStopped) { [line] in line.tell(["n": n, "at": $0]) }
-        let near = { self.belonging(seat.shown, host).filter { !$0.isMenu } }; var bad2: String?
+        let near = { self.belonging(seat.shown, host, seat).filter { !$0.isMenu } }; var bad2: String?
         if step.act == "wait" { seat.acted = awake(); _ = seat.settle(1, isStopped) }
         else if !step.role.isEmpty || !step.name.isEmpty {
             let target = step.to.first.map(find); guard let (thing, window) = find(step), target == nil || target! != nil else { return no(isStopped() ? "stopped" : "gone", seat) }
@@ -1768,7 +1904,7 @@ final class Desk {
     }
 }
 func stay(_ line: Line) {
-    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 2.5); let desk = Desk(line)
+    stays = true; AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 2.5); let desk = Desk(line)
     // Without this macOS slows down an app that has no window. The Mac may still go to sleep.
     kept = [desk, ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Working for the board")]
     var allowed = AXIsProcessTrusted(); line.tell(["hello": 2, "allowed": allowed])
