@@ -66,6 +66,10 @@ out["points"] = [(0.5, 0.5), (0, 0), (1, 1), (1.01, 0.5), (-0.1, 0.5), (.nan, 0.
 let sent = [record(13, 0x01020304, 1), record(1, 0x01020304)]; out["record"] = sent.map { r in [r.count, Int(r[4]), Int(r[8]), Int(r[0x3C]), Int(r[0x3F]), Int(r[0x8A]), Int(r[0x3A]), Int(r[0x20])] }
 out["jobs"] = { let jobs = Jobs(); jobs.add(["n": 1]); jobs.add(["n": 2]); let one = jobs.next(0)!; let before = jobs.isStopped(one.1); jobs.stop(); let two = jobs.next(0)!; jobs.add(["n": 3]); let three = jobs.next(0)!; return [before, jobs.isStopped(one.1), jobs.isStopped(two.1), jobs.isStopped(three.1), jobs.next(0) == nil] }()
 out["let go"] = noted { m in let p = Pressing(); let took = p.take(m, unless: { false }), down = m.down(a, back: home), over = m.drag(to: b); p.end(); let after = [m.drag(to: b), m.down(a, back: home)]; p.drop(); return [took, down, over] + after + [p.take(m, unless: { true })] }
+if let cases = given2["chosen"] as? [[String: Any]] { out["chosen"] = cases.map { c -> [UInt32] in
+    let all = (c["all"] as! [[String: Any]]).map { Its(number: ($0["n"] as! NSNumber).uint32Value, isDialog: $0["dialog"] != nil, since: ($0["since"] as? NSNumber)?.doubleValue, isTold: $0["told"] != nil) }
+    return chosen(all, card: (c["card"] as! NSNumber).uint32Value, before: Before(windows: Set((c["before"] as! [NSNumber]).map { $0.uint32Value }), highest: (c["highest"] as! NSNumber).uint32Value)) } }
+out["unseen"] = [[], [whole], [CGRect(x: 0, y: 0, width: 300, height: 900), CGRect(x: 300, y: 0, width: 300, height: 900)], [CGRect(x: 0, y: 0, width: 440, height: 900)]].map { isUnseen(whole, beneath: $0) }
 out["elsewhere"] = [isElsewhere(b, [a, b]), isElsewhere(CGPoint(x: 12, y: 11), [a]), isElsewhere(CGPoint(x: 70, y: 40), [a, b])]
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 `);
@@ -172,6 +176,15 @@ test('a stop ends what came before it and nothing after, and lets the button go 
   assert.deepEqual(got['let go'], { sent: ['down 10,10 1', 'drag 130,70 1', 'drag 10,10 1', 'up 10,10 1', 'put 1,2'], good: [true, true, true, false, false, false] });
   assert.deepEqual(got.record, [[248, 248, 13, 4, 1, 1, 0, 0], [248, 248, 1, 4, 1, 0, 16, 255]]);
 });
+test('with the number of a window, only that one, what a step opened and the dialogs are used', { skip }, () => {
+  const before = [5, 7], highest = 90, chosen = (...all) => run({ chosen: [{ all, card: 5, before, highest }] }).chosen[0];
+  assert.deepEqual(chosen({ n: 7 }, { n: 5 }), [5], 'not the one that has the keyboard'); assert.deepEqual(chosen({ n: 7 }, { n: 5 }, { n: 6, dialog: 1 }), [5, 6]);
+  assert.deepEqual(chosen({ n: 7 }, { n: 91, since: 1 }, { n: 5 }, { n: 95, since: 9 }), [95, 91, 5], 'the newest first');
+  assert.deepEqual(chosen({ n: 91 }, { n: 92, since: 40 }, { n: 5 }), [5], 'what the person opens meanwhile is theirs');
+  assert.deepEqual(chosen({ n: 40, since: 1 }, { n: 5 }), [5], 'one from another desktop is not new'); assert.deepEqual(chosen({ n: 40, since: 1, told: 1 }, { n: 5 }), [40, 5], 'but one that the app kept ready and opened now');
+  assert.deepEqual(chosen({ n: 7 }, { n: 91, since: 1 }, { n: 6, dialog: 1 }), [], 'nothing without the window of the card');
+});
+test('a window counts as unseen only when others cover all of it', { skip }, () => { assert.deepEqual(run({}).unseen, [false, true, true, false]); });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
   const raises = [...staying.matchAll(/kAXRaiseAction/g)]; assert.equal(raises.length, 1); assert.match(staying, /front != seat\.pid, let its = element\(AXUIElementCreateApplication\(front\)/); // only the person's own window, back to where it was
@@ -193,7 +206,7 @@ test('it says hello, answers in order, and is gone when the line is closed', { s
     assert.equal(heard[0].hello, 2); assert.equal(typeof heard[0].allowed, 'boolean');
     line.write('{"n":1,"do":"warm","app":"local.manifest.board"}\n{"n":2,"do":"dance"}\n{"n":3,"do":"stop"}\n'); await next(4);
     assert.deepEqual(heard.slice(1), [{ n: 1, ok: false, problem: 'never' }, { n: 2, ok: false, problem: 'unknown' }, { n: 3, ok: true }]);
-    line.write('{"n":4,"do":"see","app":"com.apple.Terminal"}\n{"n":5,"do":"act","app":"org.example.nobody","step":{"do":"press"}}\n'); await next(6);
+    line.write('{"n":4,"do":"see","app":"com.apple.Terminal"}\n{"n":5,"do":"act","app":"org.example.nobody","window":4000000000,"step":{"do":"press"}}\n'); await next(6);
     assert.deepEqual(heard.slice(4).map(({ n, ok, problem }) => [n, ok, problem]), [[4, false, 'not here'], [5, false, heard[0].allowed ? 'not open' : 'not allowed']]);
     line.end(); assert.equal(await ended, 0); clearTimeout(late); server.close();
   } finally { fs.rmSync(at, { recursive: true, force: true }); }

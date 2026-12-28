@@ -151,6 +151,7 @@ final class Neighbours {
         var state = ""
         var pid: pid_t = 0
         var number = 0 // of its window, as macOS counts them
+        var told = 0 // the one that the page knows
         var held = false
         var real: CGRect? // where its window is, and how large it became
         var sent: CGRect? // where it was sent last
@@ -361,9 +362,13 @@ final class Neighbours {
         } else { say(id, "failed", "This Manifest came without the part that moves windows") }
     }
     private func say(_ id: String, _ state: String, _ why: String? = nil, icon: String? = nil) {
-        guard let card = cards[id], card.state != state || icon != nil else { return }
+        guard let card = cards[id] else { return }
+        let number = state == "there" ? card.number : 0 // what is done in the app has to happen in this very window
+        guard card.state != state || icon != nil || (number > 0 && number != card.told) else { return }
         cards[id]?.state = state
+        cards[id]?.told = number
         var news: [String: Any] = ["type": "window", "id": id, "state": state]
+        if number > 0 { news["number"] = number }
         if let why { news["why"] = why }
         if let icon { news["icon"] = icon }
         tell(news)
