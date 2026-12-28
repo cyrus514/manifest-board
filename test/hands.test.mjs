@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addressIn, calledSo, changesIn, createHands, createPlaces, deedOf, lineStep, mustAsk, questionFor, QUICK, STRONG, whyStuck, wire } from '../server/hands.mjs';
 import { keepsOut, machineDeed, saidIt } from '../server/careful.mjs';
-import { createScreen } from '../server/screen.mjs';
+import { createScreen, linesOf } from '../server/screen.mjs';
 import { parseAll } from '../web/js/command/parse.js';
 import { yesOrNo } from '../web/js/command/hands.js';
 import { emptyBoard } from '../web/js/shared/ops.js';
@@ -192,6 +192,9 @@ test('an app that puts another window in place of the one on its card is worked 
   let number = 9; const card = { id: 'c', title: 'Notion', mac: 'Notion' }; const replaced = { said: 'make a new one and tick buy milk', card, place: async () => ({ state: 'there', number }), wait: { look: 10, next: 200 }, refuses: (s, app) => { if (s.do === 'pick') { app.shut = 'no window'; setTimeout(() => { number = 10; app.shut = null; }, 40); } return null; } };
   const r = await doing(['pick "File > New"', (i) => `press ${no(i, 'Buy milk')}`, 'done "Made one and ticked it"'], replaced); assert.deepEqual([r.end.state, r.opened, r.steps.at(-1).name, r.calls.filter((c) => c.do === 'act').at(-1).window], ['done', 0, 'Buy milk', 10]); assert.match(r.seen[1], /The window now:/);
   const closed = await doing(['pick "File > Close"'], { ...replaced, place: async (app) => ({ state: app.shut ? 'gone' : 'there', number: 9 }), refuses: (s, app) => { app.shut = 'no window'; return null; } }); assert.deepEqual([closed.end.state, closed.opened], ['failed', 0], 'one that was closed stays closed');
+});
+test('what is greyed out is shown as that, before anybody presses it', () => {
+  const things = { hands: true, now: [], numbers: [], push() { return 1; } }; const lines = linesOf({ r: 'Window', k: [{ r: 'Button', t: 'Order', p: 'Order', n: 0, off: true }, { r: 'Button', t: 'Keep', p: 'Keep', n: 0 }] }, things).join('\n'); assert.match(lines, /Order, greyed out\)/); assert.doesNotMatch(lines, /Keep, greyed/);
 });
 test('an app that shows it a moment later is not pressed again', async () => {
   // The press counts at once, but the window goes on showing the old tick for a while.

@@ -192,7 +192,7 @@ struct Ref: Hashable { let element: AXUIElement; init(_ element: AXUIElement) { 
 var kinds: [Ref: (kind: String?, at: Double)] = [:], keepsKinds = false
 
 let most = (nodes: 24_000, letters: 160_000, depth: 250)
-let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXURLAttribute, kAXChildrenAttribute, "AXARIACurrent", kAXSelectedAttribute] as [String]
+let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXURLAttribute, kAXChildrenAttribute, "AXARIACurrent", kAXSelectedAttribute, kAXEnabledAttribute] as [String]
 let skipped: Set<String> = ["AXMenuBar", "AXScrollBar", "AXColumn", "AXSecureTextField", "AXGrowArea", "AXSplitter", "AXRuler"]
 let nowhere = URL(string: "about:blank")!
 var quiet = false, inBrowser = false, webMade = false // an app where nothing is pressed; one that opens web pages; one that is made like that
@@ -257,6 +257,7 @@ final class Walk {
         let page = area
         var node: [String: Any] = ["r": role.hasPrefix("AX") ? String(role.dropFirst(2)) : role]
         if subrole.hasPrefix("AXLandmark") { node["s"] = String(subrole.dropFirst(2)) }
+        if stays, isGreyed(role, enabled: all[9]) { node["off"] = true }
         for (key, at, limit) in [("t", 2, 600), ("d", 3, 600), ("v", 4, 20_000)] { if let text = words(all[at], limit) { node[key] = text; letters += text.count; if page != nil { inner += text.count } } }
         // Where a link goes, without the part that may hold a key to somebody's account.
         if role == "AXLink", let link, var parts = URLComponents(url: link, resolvingAgainstBaseURL: true), ["http", "https"].contains(parts.scheme ?? "") { parts.query = nil; parts.fragment = nil; parts.user = nil; parts.password = nil; if let text = parts.string { node["u"] = String(text.prefix(200)) } }
@@ -1992,6 +1993,8 @@ func running(_ id: String) -> (app: NSRunningApplication, pid: pid_t)? {
     for pid in pids.prefix(max(0, count)).sorted(by: >) where pid > 0 { if let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier?.lowercased() == id.lowercased(), app.activationPolicy != .prohibited { return (app, pid) } }
     return nil
 }
+/// A control that is there and cannot be used now. Whoever chooses what to press has to know that. Plain words and groups often say they are off and mean nothing by it.
+func isGreyed(_ role: String, enabled: Any?) -> Bool { return (enabled as? Bool) == false && ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXTextField", "AXTextArea", "AXComboBox", "AXSlider"].contains(role) }
 /// Whether a space presses it, so that nothing may be written while it has the keyboard.
 func isPressed(bySpace role: String) -> Bool { return ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXLink", "AXMenuButton", "AXDisclosureTriangle"].contains(role) }
 /// An address that is no page: a script, data, a file, or a place in the browser itself.
