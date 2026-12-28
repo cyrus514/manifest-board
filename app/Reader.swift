@@ -4,11 +4,14 @@
 // the window shows. There it is made not to do things: `mayPress` lets a button through only when its name is known to lead somewhere, refuses whatever
 // sends, buys, changes or deletes, and it types only into search boxes. No mouse moves and no key is pressed.
 //
-// To do something ("act") it can use an app as the person can: press any button, tick, write into any box, use keys and the right-click menu. That can
+// To do something ("act", "serve") it can use an app as the person can: press any button, tick, write into any box, use keys and the right-click menu. That can
 // send, change and delete things. It happens only for a task the person gave the board, step by step, and the board (server/) asks them before it sends,
 // pays or deletes; this file does not know what a step means and cannot ask. It asks the app first, which moves nothing. When that does not work, and
 // for keys, a double click or a drag, it brings the window forward and uses the mouse or the keyboard for a moment. It stops when the person uses them,
 // and a drag is then let go where it began. A sign on the screen says that it is working.
+//
+// With "serve" it stays and does one step after the other in a window that lies beneath the board. That window is never brought forward, and the pointer
+// is left alone: what the app does not do when it is asked goes as a click or a key straight to that one window. See "Staying".
 //
 // Password boxes, password managers, private browser windows, a browser's own pages and the apps in `neverPressed` are left out here in both ways, before
 // anything reaches the board. It works only after the person turns it on: System Settings, Privacy & Security, Accessibility.
@@ -170,8 +173,14 @@ func mayType(_ role: String, _ subrole: String, _ name: String) -> Bool {
 // MARK: Reading a window
 
 /// How many things of one kind and name came before, over all windows of the app.
-final class Count { var asked = 0, spent = 0.0, menus: [AXUIElement] = []; private var seen: [String: Int] = [:]; func next(_ role: String, _ name: String) -> Int { let key = role + " " + name; let n = seen[key] ?? 0; seen[key] = n + 1; return n } }
-struct Thing { let role: String; let name: String; let nth: Int; let types: Bool; let element: AXUIElement; var now = false; var web = false; var listed = false; var near = "" }
+final class Count { var asked = 0, spent = 0.0, menus: [AXUIElement] = [], secret: [Int] = []; private var seen: [String: Int] = [:]; func next(_ role: String, _ name: String) -> Int { let key = role + " " + name; let n = seen[key] ?? 0; seen[key] = n + 1; return n } }
+struct Thing { let role: String; let name: String; let nth: Int; let types: Bool; let element: AXUIElement; var now = false; var web = false; var listed = false; var near = ""; var sign: Sign?; var isByValue = false }
+/// By what a thing is known again without reading the whole window: the elements that gave it its name, and the words in them.
+struct Sign { let parts: [AXUIElement], words: [String]; var isAlone = false } // `isAlone`: without what stands beside it, so only good for a name that nothing else has
+/// An element as something that can be looked up. macOS says which two are the same.
+struct Ref: Hashable { let element: AXUIElement; init(_ element: AXUIElement) { self.element = element }; static func == (a: Ref, b: Ref) -> Bool { return CFEqual(a.element, b.element) }; func hash(into hasher: inout Hasher) { hasher.combine(CFHash(element)) } }
+/// What each element can do, for as long as the reader stays: asking all of them again takes most of the time of a look.
+var kinds: [Ref: (kind: String?, at: Double)] = [:], keepsKinds = false
 
 let most = (nodes: 24_000, letters: 160_000, depth: 250)
 let wanted = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXURLAttribute, kAXChildrenAttribute, "AXARIACurrent", kAXSelectedAttribute] as [String]
@@ -183,6 +192,7 @@ var sawPrivate = false, sawBlocked = false, sawSlow = false // what the last loo
 var hands = false, menuOpen = false // "act": everything that can be used is marked. And whether a menu is left open for the next step
 final class Walk {
     var drafts: [(role: String, element: AXUIElement, types: Bool, web: Bool)] = [], own = false, hasMenu = false // for "act"
+    var all: [AXUIElement] = [], hidden: [AXUIElement] = [], pageElement: AXUIElement? // everything it came across; what holds a secret; the first page
     private var grips = 0 // how many buttons and the like this is inside of
     var nodes = 0, letters = 0, inner = 0, cut = false, loading = false, blocked = false // `inner` counts what a web page says
     var address: URL? // of the first page in the window
@@ -193,7 +203,7 @@ final class Walk {
     private var setup: Bool // settings, where a choice is not a view
     private var lists = 0, asks = 0, alerts = 0, choices = 0, slow = 0 // how many lists, dialogs and so on this is inside of
     let until: Date, count: Count
-    init(until: Date, count: Count, setup: Bool = false) { self.until = until; self.count = count; self.setup = setup }
+    init(until: Date, count: Count, setup: Bool = false, within: URL? = nil) { self.until = until; self.count = count; self.setup = setup; area = within }
 
     var isInGrip: Bool { return grips > 0 }
     private func words(_ value: Any?, _ limit: Int) -> String? {
@@ -217,15 +227,16 @@ final class Walk {
         if got == .cannotComplete { slow += 1; sawSlow = true } // an app that hangs is not asked again and again
         guard got == .success, let all = found as? [AnyObject], all.count == wanted.count else { return nil }
         let role = all[0] as? String ?? "", subrole = all[1] as? String ?? ""
+        if role == "AXSecureTextField" || subrole == "AXSecureTextField" { hidden.append(element) }
         if skipped.contains(role) || skipped.contains(subrole) || (role == "AXMenu" && area == nil && !hands) { return nil }
         if hands && role == "AXMenu" && area == nil { if frame(element) == nil { return nil }; count.menus.append(element); hasMenu = true } // one that is not open has no place
         let link = all[5] as? URL
-        if ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { let said = wordsIn((words(all[2], 200) ?? "") + " " + (words(all[3], 200) ?? "")); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { return nil } }
+        if ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { let said = wordsIn((words(all[2], 200) ?? "") + " " + (words(all[3], 200) ?? "")); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { hidden.append(element); return nil } }
         let outer = area, tongue = foreign, chosen = setup
         if role == "AXWebArea" {
             if let link, isBrowsersOwn(link) { own = true; return nil }
             if let link, isNever(page: link) { blocked = true; return nil }
-            if address == nil { address = link }
+            if address == nil { address = link; pageElement = element }
             if area == nil {
                 let language = (value(element, "AXLanguage") as? String ?? "").lowercased(); foreign = !english || !(language.isEmpty || language.hasPrefix("en"))
                 area = link ?? nowhere; if !settingPages.isDisjoint(with: wordsIn((link?.path ?? "") + " " + (link?.fragment ?? ""))) { setup = true }
@@ -295,17 +306,20 @@ extension Walk {
             return canSet(element, kAXValueAttribute) || canSet(element, kAXFocusedAttribute) ? "type" : nil
         }
         if usable.contains(role) { return "press" }
+        if keepsKinds, let was = kinds[Ref(element)], awake() - was.at < 30 { return isInGrip ? nil : was.kind }
         // Pages often make buttons out of plain boxes and pictures. Each one has to be asked, so there is an end to it: a page must still read in about two seconds.
         guard isInGrip == false, loose.contains(role), inPage || role != "AXStaticText", count.asked < 4000, count.spent < 1.2 else { return nil }
         let start = Date(); defer { count.asked += 1; count.spent += Date().timeIntervalSince(start) }
-        if role == "AXGroup" && canSet(element, kAXValueAttribute) { return "type" } // a part of a page that can be written in
-        return actions(element).contains("AXPress") ? "press" : nil
+        let kind = role == "AXGroup" && canSet(element, kAXValueAttribute) ? "type" : actions(element).contains("AXPress") ? "press" : nil // the first is a part of a page that can be written in
+        if keepsKinds { kinds[Ref(element)] = (kind, awake()) }
+        return kind
     }
     func draft(_ given: [String: Any], _ element: AXUIElement, _ role: String, _ subrole: String, _ kind: String?, _ all: [AnyObject], _ inPage: Bool, _ kids: [[String: Any]]) -> [String: Any]? {
         var node = given; let quiet = node["t"] == nil && node["d"] == nil
+        node["@"] = self.all.count; self.all.append(element)
         if let kind {
             if kind == "type" {
-                let hint = value(element, kAXPlaceholderValueAttribute) as? String ?? "", said = wordsIn(hint); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { return nil }
+                let hint = value(element, kAXPlaceholderValueAttribute) as? String ?? "", said = wordsIn(hint); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { hidden.append(element); return nil }
                 if !hint.isEmpty { node["h"] = hint }
                 if node["v"] == nil { let text = kids.map { Part($0).text() }.joined(separator: "\n"); if !text.isEmpty { node["v"] = text } }
             } else if quiet, let help = value(element, kAXHelpAttribute) as? String, !help.isEmpty { node["h"] = help }
@@ -319,12 +333,18 @@ extension Walk {
     }
     /// The finished tree, with a name and a number on everything that can be used.
     func marked(_ tree: [String: Any]) -> [String: Any] {
-        let top = Part(tree); top.call()
-        return top.mark(count) { at, name, nth, near in let it = self.drafts[at]; self.things.append(Thing(role: it.role, name: name, nth: nth, types: it.types, element: it.element, web: it.web, near: near)) }
+        let top = Part(tree); top.call(); count.secret = []
+        let done = top.mark(count) { part, name, nth, near in
+            let it = self.drafts[part.at!], from = part.signs.compactMap { ($0.node["@"] as? Int).map { self.all[$0] } }
+            let isSmall = from.count == part.signs.count && part.signs.allSatisfy { $0.size <= 300 }, byItself = part.size <= 300 && !tidy(part.own).isEmpty
+            let sign = isSmall ? Sign(parts: from, words: part.signs.map { $0.sign(byValue: part.isByValue) }) : byItself ? Sign(parts: [it.element], words: [part.sign()], isAlone: true) : nil
+            self.things.append(Thing(role: it.role, name: name, nth: nth, types: it.types, element: it.element, web: it.web, near: near, sign: sign, isByValue: part.isByValue))
+        }
+        hidden += count.secret.map { drafts[$0].element }; return done
     }
 }
 
-struct Window { let title: String; let page: URL?; let tree: [String: Any]; let letters: Int; let inner: Int; let cut: Bool; let loading: Bool; let things: [Thing]; let places: [Thing]; let element: AXUIElement; var shut = false, isMenu = false, hasMenu = false }
+struct Window { let title: String; let page: URL?; let tree: [String: Any]; let letters: Int; let inner: Int; let cut: Bool; let loading: Bool; let things: [Thing]; let places: [Thing]; let element: AXUIElement; var shut = false, isMenu = false, hasMenu = false; var hidden: [AXUIElement] = [], all: [AXUIElement] = [], pageElement: AXUIElement? }
 /// Where a page is, without the part that may hold a key to somebody's account. Only which video it is stays, as in "/watch?v=...".
 func spot(_ w: Window) -> String {
     guard let p = w.page, var parts = URLComponents(url: p, resolvingAgainstBaseURL: true) else { return "" }
@@ -346,8 +366,8 @@ func nudge(_ app: AXUIElement, _ window: AXUIElement) {
 }
 var known: [AXUIElement] = [] // the windows of the last look. An app on another desktop does not list them, but they still answer
 
-/// The window in front first, then the others. At most five.
-func windows(of app: AXUIElement, until: Date) -> [Window] {
+/// The window in front first, then the others. At most five, or those that `pick` takes.
+func windows(of app: AXUIElement, until: Date, pick: (([AXUIElement]) -> [AXUIElement])? = nil) -> [Window] {
     var list: [AXUIElement] = []
     for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] { if let w = value(app, name), CFGetTypeID(w) == AXUIElementGetTypeID() { list.append(w as! AXUIElement) } }
     list += value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
@@ -355,19 +375,23 @@ func windows(of app: AXUIElement, until: Date) -> [Window] {
     var seen: [AXUIElement] = []
     for w in list where !seen.contains(where: { CFEqual($0, w) }) { seen.append(w) }
     let count = Count(); known = Array(seen.prefix(5))
+    if let pick { // the menu could be that of a private window, also of one that is left out
+        if seen.contains(where: { w in let title = (value(w, kAXTitleAttribute) as? String ?? "").lowercased(); return privateWindow.contains { title.contains($0) } }) { sawPrivate = true }
+        known = pick(seen)
+    }
     var out = known.compactMap { w -> Window? in
         let title = value(w, kAXTitleAttribute) as? String ?? ""
         if privateWindow.contains(where: { title.lowercased().contains($0) }) { sawPrivate = true; return nil }
         let walk = Walk(until: until, count: count, setup: wordsIn(title).contains(where: { ["settings", "preferences"].contains($0) }))
         let found = walk.take(w); if walk.blocked { sawBlocked = true }; if webMade { nudge(app, w) }
         guard var tree = found else { return nil }; if hands { tree = walk.marked(tree) }
-        return Window(title: String(title.prefix(300)), page: walk.address, tree: tree, letters: walk.letters, inner: walk.inner, cut: walk.cut, loading: walk.loading, things: walk.things, places: walk.places, element: w, shut: walk.blocked || walk.own, hasMenu: walk.hasMenu)
+        return Window(title: String(title.prefix(300)), page: walk.address, tree: tree, letters: walk.letters, inner: walk.inner, cut: walk.cut, loading: walk.loading, things: walk.things, places: walk.places, element: w, shut: walk.blocked || walk.own, hasMenu: walk.hasMenu, hidden: walk.hidden, all: walk.all, pageElement: walk.pageElement)
     }
     if !hands || sawPrivate { return out } // the menu could be that of a private window
     // A menu that is open belongs to the app and to no window. Nothing else can be used until it is closed.
     for menu in value(app, kAXChildrenAttribute) as? [AXUIElement] ?? [] where value(menu, kAXRoleAttribute) as? String == "AXMenu" && !count.menus.contains(where: { CFEqual($0, menu) }) {
         let walk = Walk(until: until, count: count); guard let tree = walk.take(menu) else { continue }
-        out.append(Window(title: "", page: nil, tree: walk.marked(tree), letters: walk.letters, inner: 0, cut: walk.cut, loading: false, things: walk.things, places: [], element: menu, isMenu: true))
+        out.append(Window(title: "", page: nil, tree: walk.marked(tree), letters: walk.letters, inner: 0, cut: walk.cut, loading: false, things: walk.things, places: [], element: menu, isMenu: true, hidden: walk.hidden, all: walk.all))
     }
     return out
 }
@@ -678,7 +702,8 @@ func follow(_ app: NSRunningApplication, _ element: AXUIElement, _ id: String, _
 /// What the board may use is marked here, and only for "act". Names come from what a thing says itself, then from its hint, from the words in it, and last
 /// from the words beside it, because "tick Buy milk" is what people say. It works on the tree alone, so that a test can check it.
 final class Part {
-    var node: [String: Any]; let kids: [Part]; unowned(unsafe) var over: Part?; let at: Int?, types: Bool, role: String; var name = "", near = "", size = 1
+    var node: [String: Any]; let kids: [Part]; unowned(unsafe) var over: Part?; let at: Int?, types: Bool, role: String; var name = "", near = "", size = 1, isByValue = false
+    lazy var signs: [Part] = [self] // where its name and the words beside it come from
     init(_ node: [String: Any]) {
         self.node = node; kids = (node["k"] as? [[String: Any]] ?? []).map(Part.init); at = node["#"] as? Int; types = node["x"] as? String == "type"; role = node["r"] as? String ?? ""
         for kid in kids { kid.over = self; size += kid.size }
@@ -707,11 +732,11 @@ final class Part {
             let wide = ["Window", "Sheet", "Dialog", "WebArea", "List", "Outline", "Table", "ScrollArea", "SplitGroup", "Menu", "TabGroup", "Toolbar"].contains(over.role)
             if wide || over.kids.contains(where: { $0 !== child && $0.has(role) }) {
                 if wide && ["Row", "Cell"].contains(child.role) { return "" }
-                for j in ["CheckBox", "RadioButton"].contains(role) ? [i + 1, i - 1] : [i - 1, i + 1] where over.kids.indices.contains(j) && !over.kids[j].has(role) { let text = over.kids[j].text(free: true); if !text.isEmpty { return text } }
+                for j in ["CheckBox", "RadioButton"].contains(role) ? [i + 1, i - 1] : [i - 1, i + 1] where over.kids.indices.contains(j) && !over.kids[j].has(role) { let text = over.kids[j].text(free: true); if !text.isEmpty { signs = [self, over.kids[j]]; return text } }
                 return ""
             }
-            let text = over.text(skip: child, free: true, top: true); if !text.isEmpty { return text }
-            let any = over.text(skip: child, top: true); if !any.isEmpty { return any }
+            let text = over.text(skip: child, free: true, top: true); if !text.isEmpty { signs = [over]; return text }
+            let any = over.text(skip: child, top: true); if !any.isEmpty { signs = [over]; return any }
             child = over
         }
         return ""
@@ -723,17 +748,22 @@ final class Part {
         name = tidy(own); if name.isEmpty { name = tidy(hint) }
         if name.isEmpty && !types && !(isLoose && size > 60) { name = role == "PopUpButton" ? near : text(top: true) }
         if name.isEmpty && !(isLoose && size > 60) { name = near }
-        if name.isEmpty { name = tidy(node["v"] as? String ?? "") }
+        if name.isEmpty { name = tidy(node["v"] as? String ?? ""); isByValue = !name.isEmpty }
         if hasState && ["0", "1", "2"].contains(name) { name = "" }
         if isLoose && holdsMarked(name) { name = "" } // the same thing once more, around itself
     }
+    /// The words in it by which it is known again. What somebody typed, and whether something is ticked, may change meanwhile.
+    func sign(byValue: Bool = false) -> String {
+        let said = types ? [own, node["h"] as? String ?? "", byValue ? node["v"] as? String ?? "" : ""] : hasState ? [own] : [own, node["v"] as? String ?? ""]
+        return ([role] + said + (types ? [] : kids.map { $0.sign(byValue: byValue) })).filter { !$0.isEmpty && $0 != "Group" }.joined(separator: "\n")
+    }
     /// Gives the marks out, in the order in which it is read, and says which thing got which.
-    func mark(_ count: Count, _ found: (Int, String, Int, String) -> Void) -> [String: Any] {
-        var out = node; for key in ["#", "x", "h", "now"] { out[key] = nil }
-        if types { let said = wordsIn(name); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { out["v"] = nil; out["k"] = nil; return out } } // a secret, by the words beside it
-        if let at, !name.isEmpty {
+    func mark(_ count: Count, _ found: (Part, String, Int, String) -> Void) -> [String: Any] {
+        var out = node; for key in ["#", "x", "h", "now", "@"] { out[key] = nil }
+        if types { let said = wordsIn(name); if !secrets.isDisjoint(with: said) || holds(said, secretPhrases) { out["v"] = nil; out["k"] = nil; if let at { count.secret.append(at) }; return out } } // a secret, by the words beside it
+        if at != nil, !name.isEmpty {
             let nth = count.next(role, name); out["p"] = name; out["n"] = nth; if types { out["a"] = "type" }; if node["now"] != nil { out["c"] = name }
-            found(at, name, nth, near)
+            found(self, name, nth, near)
         }
         if !kids.isEmpty { out["k"] = kids.map { $0.mark(count, found) } }
         return out
@@ -741,13 +771,13 @@ final class Part {
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step] } // `to`: where a drag ends, one or none
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false; var x = Double.nan, y = Double.nan } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
     return all.map(stepOf)
 }
 func stepOf(_ s: [String: Any]) -> Step {
-    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [])
+    return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan)
 }
 /// The thing a step means, looked up again. A step before it may have changed the list: a tick box goes away or gets another name, and the second one
 /// is the first now. So it goes by which one it was at the start (`was`, one of `many` with that name) and what stood beside it. When in doubt it is gone.
@@ -820,7 +850,7 @@ final class Mouse {
     }
     func end() { let held = up(); lock.lock(); over = true; lock.unlock(); if held { usleep(30_000); put(back) } }
 }
-let mouse = Mouse()
+var mouse = Mouse()
 /// The small steps of a drag. An app takes a jump for no drag at all.
 func way(_ a: CGPoint, _ b: CGPoint) -> [CGPoint] { return (1...12).map { let part = CGFloat($0) / 12; return CGPoint(x: a.x + (b.x - a.x) * part, y: a.y + (b.y - a.y) * part) } }
 /// Whether the pointer is where nothing from here has put it. The last event may still be on its way, so the place before it counts too.
@@ -872,7 +902,7 @@ final class Hands {
         return middle
     }
     /// Clicks on the middle of a thing and puts the pointer back.
-    private func click(_ thing: Thing, _ window: Window, right: Bool = false, twice: Bool = false) -> Bad? {
+    func click(_ thing: Thing, _ window: Window, right: Bool = false, twice: Bool = false) -> Bad? {
         if let bad = bring(window) { return bad }
         AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); usleep(150_000)
         if frame(thing.element) == nil { return "gone" }
@@ -915,10 +945,10 @@ final class Hands {
         own = Date(); usleep(60_000); mouse.put(back); own = Date(); return nil
     }
 
-    private func state(_ thing: Thing) -> Int? { return (value(thing.element, kAXValueAttribute) as? NSNumber)?.intValue }
+    func state(_ thing: Thing) -> Int? { return (value(thing.element, kAXValueAttribute) as? NSNumber)?.intValue }
     /// Waits until a tick box or the like stands differently, or is gone from the list, which is what many lists do with what is done.
-    private func turned(_ thing: Thing, from: Int?) -> Bool {
-        for _ in 0..<14 { usleep(150_000); var now: CFTypeRef?; let got = AXUIElementCopyAttributeValue(thing.element, kAXValueAttribute as CFString, &now); if got == .invalidUIElement || (got == .success && (now as? NSNumber)?.intValue != from) { return true } }
+    func turned(_ thing: Thing, from: Int?, in window: Window? = nil) -> Bool {
+        for i in 0..<140 { usleep(15_000); if thing.web, i % 4 == 3, let window { nudge(app, window.element) }; var now: CFTypeRef?; let got = AXUIElementCopyAttributeValue(thing.element, kAXValueAttribute as CFString, &now); if got == .invalidUIElement || (got == .success && (now as? NSNumber)?.intValue != from) { return true } }
         return false
     }
     /// `isThere`: whether it is still in the list. A list may give the place of a thing that is done to the next one, and that one must not be clicked.
@@ -927,7 +957,7 @@ final class Hands {
         if (mouse || twice) && !ticks { return (value(thing.element, kAXEnabledAttribute) as? Bool) == false ? "did not work" : click(thing, window, twice: twice) }
         if thing.types && !["AXComboBox", "AXTextField", "AXTextArea"].contains(thing.role) { return "did not work" }
         if (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "did not work" }
-        if thing.types { AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); usleep(150_000); return hasFocus(thing) ? nil : click(thing, window) }
+        if thing.types { AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); return soon(0.15) { hasFocus(thing) } ? nil : click(thing, window) }
         let can = actions(thing.element).contains("AXPress")
         if ["AXCheckBox", "AXSwitch", "AXRadioButton"].contains(thing.role), let from = state(thing) {
             if thing.role == "AXRadioButton" && from == 1 { return nil }
@@ -940,8 +970,8 @@ final class Hands {
             return turned(thing, from: from) || !isThere() ? nil : "did not work"
         }
         if thing.role == "AXRow" && !(thing.web && can) {
-            AXUIElementSetAttributeValue(thing.element, kAXSelectedAttribute as CFString, kCFBooleanTrue); usleep(150_000)
-            if value(thing.element, kAXSelectedAttribute) as? Bool == true { return nil }
+            AXUIElementSetAttributeValue(thing.element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+            if soon(0.15, { value(thing.element, kAXSelectedAttribute) as? Bool == true }) { return nil }
         }
         if can { let result = AXUIElementPerformAction(thing.element, kAXPressAction as CFString); if result == .success || result == .cannotComplete { return nil }; if result == .invalidUIElement { return "gone" } } // it may answer late, as with a menu that is open now
         return click(thing, window)
@@ -951,28 +981,34 @@ final class Hands {
         return click(thing, window, right: true)
     }
 
-    private func hasFocus(_ thing: Thing) -> Bool { guard let now = element(app, kAXFocusedUIElementAttribute) else { return false }; return isIn(now, thing.element) }
-    private func said(_ thing: Thing) -> String { let v = value(thing.element, kAXValueAttribute); return (v as? String) ?? (v as? NSAttributedString)?.string ?? "" }
-    static func plain(_ text: String) -> String { return text.unicodeScalars.filter { !["\u{200B}", "\u{FEFF}"].contains($0) }.reduce(into: "") { $0.unicodeScalars.append($1) }.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    func hasFocus(_ thing: Thing) -> Bool { guard let now = element(app, kAXFocusedUIElementAttribute) else { return false }; return isIn(now, thing.element) }
+    func said(_ thing: Thing) -> String { let v = value(thing.element, kAXValueAttribute); return (v as? String) ?? (v as? NSAttributedString)?.string ?? "" }
+    static func plain(_ text: String) -> String { return text.unicodeScalars.filter { !["\u{200B}", "\u{FEFF}"].contains($0) }.reduce(into: "") { $0.unicodeScalars.append($1) }.split(whereSeparator: \.isWhitespace).filter { $0 != "•" }.joined(separator: " ") }
     /// Whether a box says now what it should.
     static func took(_ now: String, _ was: String, _ text: String, add: Bool) -> Bool { let now = plain(now), text = plain(text); return add ? now != plain(was) && now.hasSuffix(text) : now == text }
-    func type(_ given: String, add: Bool, into thing: Thing, _ window: Window) -> Bad? {
-        guard thing.types, !isSecret(thing.element) else { return "did not work" }
-        if ["AXSlider", "AXIncrementor"].contains(thing.role) {
-            guard let number = Double(given) else { return "did not work" }
-            AXUIElementSetAttributeValue(thing.element, kAXValueAttribute as CFString, number as CFNumber); usleep(250_000)
-            return abs(((value(thing.element, kAXValueAttribute) as? NSNumber)?.doubleValue ?? .infinity) - number) < 0.51 ? nil : "did not work"
-        }
-        let text = thing.role == "AXTextArea" ? given : given.components(separatedBy: .newlines).joined(separator: " "), was = said(thing); if add && text.isEmpty { return nil }
-        AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); usleep(80_000)
-        let done = { () -> Bool in for _ in 0..<4 { usleep(120_000); if Hands.took(self.said(thing), was, text, add: add) { return true } }; return false }
+    func slide(_ given: String, _ thing: Thing) -> Bad? {
+        guard let number = Double(given) else { return "did not work" }
+        AXUIElementSetAttributeValue(thing.element, kAXValueAttribute as CFString, number as CFNumber)
+        return soon(0.25) { abs(((value(thing.element, kAXValueAttribute) as? NSNumber)?.doubleValue ?? .infinity) - number) < 0.51 } ? nil : "did not work"
+    }
+    /// Asks a box to take a text. Nil when it did not take any of it, and false when it took a part: once more would be too much then.
+    func put(_ text: String, _ was: String, add: Bool, _ thing: Thing) -> Bool? {
+        AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); _ = soon(0.08) { hasFocus(thing) }
+        let done = { soon(0.5) { Hands.took(self.said(thing), was, text, add: add) } }
         // At the end, what is there already stays as it is, with its links and its bold words. Only a plain box is written as a whole.
         if add && !Hands.plain(was).isEmpty {
             var end = CFRange(location: was.utf16.count, length: 0)
-            if let range = AXValueCreate(.cfRange, &end), AXUIElementSetAttributeValue(thing.element, kAXSelectedTextRangeAttribute as CFString, range) == .success, AXUIElementSetAttributeValue(thing.element, kAXSelectedTextAttribute as CFString, text as CFString) == .success, done() { return nil }
-            if said(thing) == was && !(thing.web && thing.role == "AXTextArea") && AXUIElementSetAttributeValue(thing.element, kAXValueAttribute as CFString, (was + text) as CFString) == .success && done() { return nil }
-        } else if AXUIElementSetAttributeValue(thing.element, kAXValueAttribute as CFString, text as CFString) == .success && done() { return nil }
-        if add && said(thing) != was { return "did not work" } // half of it is there. Once more would be too much
+            if let range = AXValueCreate(.cfRange, &end), AXUIElementSetAttributeValue(thing.element, kAXSelectedTextRangeAttribute as CFString, range) == .success, AXUIElementSetAttributeValue(thing.element, kAXSelectedTextAttribute as CFString, text as CFString) == .success, done() { return true }
+            if said(thing) == was && !(thing.web && thing.role == "AXTextArea") && AXUIElementSetAttributeValue(thing.element, kAXValueAttribute as CFString, (was + text) as CFString) == .success && done() { return true }
+        } else if AXUIElementSetAttributeValue(thing.element, kAXValueAttribute as CFString, text as CFString) == .success && done() { return true }
+        return add && said(thing) != was ? false : nil
+    }
+    func type(_ given: String, add: Bool, into thing: Thing, _ window: Window) -> Bad? {
+        guard thing.types, !isSecret(thing.element) else { return "did not work" }
+        if ["AXSlider", "AXIncrementor"].contains(thing.role) { return slide(given, thing) }
+        let text = thing.role == "AXTextArea" ? given : given.components(separatedBy: .newlines).joined(separator: " "), was = said(thing); if add && text.isEmpty { return nil }
+        if let done = put(text, was, add: add, thing) { return done ? nil : "did not work" }
+        let done = { soon(0.5) { Hands.took(self.said(thing), was, text, add: add) } }
         // With real keys, once the box surely has the keyboard.
         if let bad = bring(window) { return bad }
         if !hasFocus(thing) { AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); usleep(200_000) }
@@ -999,7 +1035,7 @@ final class Hands {
         return key(code, flags(step.with)) ? nil : "did not work"
     }
     /// About one page further. By the bar at the side when there is one, else with the wheel of the mouse over the middle of the window.
-    func scroll(up: Bool, _ window: Window) -> Bad? {
+    func slideBar(up: Bool, _ window: Window) -> Bool {
         var best: (bar: AXUIElement, by: Double, size: CGFloat)?, line = [window.element], seen = 0
         while !line.isEmpty && seen < 500 {
             let one = line.removeFirst(); seen += 1; let role = value(one, kAXRoleAttribute) as? String ?? ""; if ["AXRow", "AXWebArea", "AXMenu"].contains(role) { continue }
@@ -1007,10 +1043,14 @@ final class Hands {
             if role == "AXScrollArea", let bar = element(one, kAXVerticalScrollBarAttribute), let box = frame(one), let all = kids.compactMap({ frame($0)?.height }).max(), all > box.height + 2, box.width * box.height > best?.size ?? 0 { best = (bar, Double(box.height * 0.85 / (all - box.height)), box.width * box.height) }
         }
         if let best, let was = (value(best.bar, kAXValueAttribute) as? NSNumber)?.doubleValue {
-            let to = max(0, min(1, was + (up ? -best.by : best.by))); if abs(to - was) < 0.0001 { return nil } // at the end already
-            AXUIElementSetAttributeValue(best.bar, kAXValueAttribute as CFString, to as CFNumber); usleep(150_000)
-            if abs(((value(best.bar, kAXValueAttribute) as? NSNumber)?.doubleValue ?? was) - was) > 0.0001 { return nil }
+            let to = max(0, min(1, was + (up ? -best.by : best.by))); if abs(to - was) < 0.0001 { return true } // at the end already
+            AXUIElementSetAttributeValue(best.bar, kAXValueAttribute as CFString, to as CFNumber)
+            if soon(0.15, { abs(((value(best.bar, kAXValueAttribute) as? NSNumber)?.doubleValue ?? was) - was) > 0.0001 }) { return true }
         }
+        return false
+    }
+    func scroll(up: Bool, _ window: Window) -> Bad? {
+        if slideBar(up: up, window) { return nil }
         if let bad = bring(window) { return bad }
         guard let box = frame(window.element), let back = CGEvent(source: nil)?.location else { return "did not work" }
         let middle = CGPoint(x: box.midX, y: box.midY); var hit: AXUIElement?, whose: pid_t = 0
@@ -1096,6 +1136,617 @@ func work(_ app: NSRunningApplication, _ element: AXUIElement, _ id: String, _ n
     answer(["ok": true, "app": name, "id": id, "windows": told(mine(all).isEmpty ? here(all) : mine(all)), "did": did])
 }
 
+// MARK: Staying
+//
+// "serve": one reader stays for as long as the board holds the line open, and works in windows that lie beneath the board. It asks the app first, like
+// "act". What the app does not do then goes as an event straight to that one window. macOS sends such an event to no other app, does not move the pointer
+// for it, and leaves the order of the windows alone. So it does not matter here what the person does meanwhile.
+
+/// The line to the board: one JSON value on each line, both ways.
+final class Line {
+    private var file: Int32 = -1; private let lock = NSLock()
+    /// Only a socket of this same person. The board made it in a folder that nobody else can open.
+    func connect(_ path: String) -> Bool {
+        var about = stat(), to = sockaddr_un(); to.sun_family = sa_family_t(AF_UNIX)
+        guard lstat(path, &about) == 0, about.st_mode & S_IFMT == S_IFSOCK, about.st_uid == getuid(), path.utf8.count < MemoryLayout.size(ofValue: to.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &to.sun_path) { $0.copyBytes(from: path.utf8) }
+        file = socket(AF_UNIX, SOCK_STREAM, 0); if file < 0 { return false }
+        var on: Int32 = 1, uid = uid_t.max, gid = gid_t.max; setsockopt(file, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(file, $0, size) } } == 0 && getpeereid(file, &uid, &gid) == 0 && uid == getuid()
+    }
+    func tell(_ news: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: news) else { return }; data.append(10)
+        lock.lock(); defer { lock.unlock() }
+        data.withUnsafeBytes { all in var at = 0; while at < all.count { let n = write(file, all.baseAddress! + at, all.count - at); if n < 0 && errno == EINTR { continue }; if n <= 0 { return }; at += n } }
+    }
+    /// Hands over every line until the other end closes it.
+    func hear(_ each: ([String: Any]) -> Void) {
+        var rest = Lines(), bytes = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let n = Darwin.read(file, &bytes, bytes.count); if n < 0 && errno == EINTR { continue }; if n <= 0 { return }
+            for one in rest.add(Data(bytes[0..<n])) { each(one) }
+        }
+    }
+}
+/// Puts lines together again that came in pieces. What is no JSON object is left out.
+struct Lines {
+    private var rest = Data()
+    mutating func add(_ more: Data) -> [[String: Any]] {
+        rest.append(more); var out: [[String: Any]] = []
+        while let stop = rest.firstIndex(of: 10) { let one = rest[rest.startIndex..<stop]; if let it = (try? JSONSerialization.jsonObject(with: one)) as? [String: Any] { out.append(it) }; rest = Data(rest[rest.index(after: stop)...]) }
+        return out
+    }
+}
+
+/// Whether an app stands still, by when the last step in it began and when something last moved. After a step it gets a moment to begin.
+func isSettled(now: Double, acted: Double, changed: Double) -> Bool { return changed >= acted ? now - changed >= 0.1 : now - acted >= 0.3 }
+/// Asks again and again in small steps, at most for so many seconds.
+func soon(_ most: Double, _ isDone: () -> Bool) -> Bool { let end = awake() + most; while true { if isDone() { return true }; if awake() >= end { return false }; usleep(15_000) } }
+/// A place in a window as parts of it, from 0 to 1.
+func parts(_ given: CGRect, of window: CGRect) -> [Double] { let seen = given.intersection(window), box = seen.isNull ? given : seen; return [(box.minX - window.minX) / window.width, (box.minY - window.minY) / window.height, box.width / window.width, box.height / window.height].map { (Double($0) * 10_000).rounded() / 10_000 } }
+/// And back. Nil when it is no place in it.
+func point(_ x: Double, _ y: Double, in window: CGRect) -> CGPoint? { return (0...1).contains(x) && (0...1).contains(y) ? CGPoint(x: window.minX + min(window.width - 1, window.width * x), y: window.minY + min(window.height - 1, window.height * y)) : nil }
+
+func parent(_ of: AXUIElement) -> AXUIElement? { return element(of, kAXParentAttribute) }
+
+/// Parts of macOS that no header names. Each may be missing, then what needs it says so.
+enum Inner {
+    private static let from = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+    private static func find<T>(_ name: String, _ as_: T.Type) -> T? { _ = from; return dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: T.self) } }
+    static let number = find("_AXUIElementGetWindow", (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self)
+    static let post = find("SLEventPostToPid", (@convention(c) (pid_t, CGEvent) -> Void).self)
+    static let place = find("CGEventSetWindowLocation", (@convention(c) (CGEvent, CGPoint) -> Void).self)
+    static let process = find("GetProcessForPID", (@convention(c) (pid_t, UnsafeMutableRawPointer) -> Int32).self)
+    static let record = find("SLPSPostEventRecordTo", (@convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Int32).self)
+}
+/// What macOS itself sends to an app when a window of it gets the keyboard. Kind 13 says that the app is in use (`more` 1) or not any more (2).
+/// 1 and 2 are a press that only makes the window the one with the keyboard. Sent to that app alone it changes nothing on the screen.
+func record(_ kind: UInt8, _ window: UInt32, _ more: UInt8 = 0) -> [UInt8] {
+    var out = [UInt8](repeating: 0, count: 0xF8); out[4] = 0xF8; out[8] = kind; for i in 0..<4 { out[0x3C + i] = UInt8(truncatingIfNeeded: window >> UInt32(8 * i)) }
+    if kind == 13 { out[0x8A] = more } else { out[0x3A] = 0x10; for i in 0x20..<0x30 { out[i] = 0xFF } }
+    return out
+}
+
+/// One app that the board works in.
+final class Seat {
+    let app: NSRunningApplication, top: AXUIElement, pid: pid_t, id: String, name: String, web: Bool, browser: Bool
+    var shown: [Window] = [], base: [Window] = [] // the last look, and the last one that the board knows
+    var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
+    var acted = -1.0, used = awake(), born = awake(), print = [Int](), looked = false
+    var keyed: UInt32? // the window that was given the keyboard, though the app is not in front
+    private let lock = NSLock(); private var moved = -1.0, menus = 0, observer: AXObserver?
+    private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
+    init(_ app: NSRunningApplication, _ id: String) {
+        self.app = app; self.id = id; pid = app.processIdentifier; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
+        browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false)
+        mine = !asks.contains { value(top, $0) as? Bool ?? false }; watch()
+    }
+    var changed: Double { lock.lock(); defer { lock.unlock() }; return moved }
+    var opened: Int { lock.lock(); defer { lock.unlock() }; return menus } // how many menus have opened
+    func stir(menu: Bool = false) { lock.lock(); moved = awake(); if menu { menus += 1 }; lock.unlock() }
+    /// Lets the app tell by itself when something in it changes. Not every app does, so `glance` looks as well.
+    private func watch() {
+        let told: AXObserverCallback = { _, _, what, me in
+            let seat = Unmanaged<Seat>.fromOpaque(me!).takeUnretainedValue(), what = what as String
+            if what == kAXApplicationDeactivatedNotification { seat.keyed = nil }; seat.stir(menu: what == kAXMenuOpenedNotification)
+        }
+        guard AXObserverCreate(pid, told, &observer) == .success, let observer else { return }
+        for what in [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification, kAXWindowCreatedNotification, kAXSheetCreatedNotification, kAXMenuOpenedNotification, kAXMenuClosedNotification, kAXValueChangedNotification, kAXTitleChangedNotification, kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification, kAXRowCountChangedNotification, kAXUIElementDestroyedNotification, kAXCreatedNotification, kAXLayoutChangedNotification, kAXApplicationDeactivatedNotification, "AXLoadComplete", "AXLiveRegionChanged", "AXExpandedChanged"] { AXObserverAddNotification(observer, top, what as CFString, Unmanaged.passUnretained(self).toOpaque()) }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+    /// Asks an app that is made like a browser to describe its page. Asking again too soon starts its own wait again.
+    func listen() { if !web || awake() - asked < 5 { return }; asked = awake(); for a in asks { AXUIElementSetAttributeValue(top, a as CFString, kCFBooleanTrue) } }
+    var isWarm: Bool { return looked && (!web || shown.contains { $0.inner > 0 }) } // its page describes itself
+    /// Everything back as it was found.
+    func letGo() {
+        rest(); if let observer { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes) }; observer = nil
+        if mine && asked > 0 { for a in asks { AXUIElementSetAttributeValue(top, a as CFString, kCFBooleanFalse) } }
+    }
+
+    // MARK: Looking
+
+    var isFront: Bool { return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+    /// Whether a menu that macOS draws is open. It is a window of its own, above all others.
+    var showsMenu: Bool { return (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).contains { $0[kCGWindowOwnerPID as String] as? Int == Int(pid) && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)) } }
+    func number(_ window: AXUIElement) -> UInt32? {
+        var out: UInt32 = 0; if let get = Inner.number, get(window, &out) == 0, out != 0 { return out }
+        guard let box = frame(window) else { return nil } // by its place, when only one lies there
+        let same = (CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).filter { w in w[kCGWindowOwnerPID as String] as? Int == Int(pid) && (w[kCGWindowBounds as String] as? [String: Any]).flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) } == box }
+        return same.count == 1 ? same[0][kCGWindowNumber as String] as? UInt32 : nil
+    }
+    /// The page of a window, without reading the window.
+    private func page(_ window: AXUIElement) -> URL? {
+        var line = [window], seen = 0
+        while !line.isEmpty && seen < 300 { let one = line.removeFirst(); seen += 1; if value(one, kAXRoleAttribute) as? String == "AXWebArea" { return value(one, kAXURLAttribute) as? URL }; line += value(one, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        return nil
+    }
+    /// The windows that belong to a card: the one in front, or the first that shows the site, and the dialogs of the app.
+    private func pick(_ all: [AXUIElement], _ host: String?) -> [AXUIElement] {
+        let isDialog = { (w: AXUIElement) -> Bool in ["AXDialog", "AXSystemDialog"].contains(value(w, kAXSubroleAttribute) as? String ?? "") || value(w, kAXModalAttribute) as? Bool == true }
+        let plain = all.filter { !isDialog($0) }; let main = plain.first { host == nil || site(page($0)?.host) == site(host) } ?? plain.first
+        return (main.map { [$0] } ?? []) + all.filter(isDialog).prefix(4)
+    }
+    /// Reads the windows.
+    func look(card: Bool, host: String?, _ most: Double = 6) {
+        sawPrivate = false; sawBlocked = false; sawSlow = false; hands = true; quiet = false; inBrowser = browser; webMade = web; keepsKinds = true
+        if kinds.count > 80_000 { kinds = [:] }
+        known = shown.filter { !$0.isMenu }.map { $0.element }
+        shown = windows(of: top, until: Date().addingTimeInterval(most), pick: card ? { self.pick($0, host) } : nil)
+        all = Set(shown.flatMap { $0.all }.map(Ref.init)); hidden = Set(shown.flatMap { $0.hidden }.map(Ref.init)); looked = true; print = glance()
+    }
+    /// A few things that are cheap to ask: when these stay the same and the app tells of no change, it stands still.
+    func glance() -> [Int] {
+        var out: [Int] = []; let plain = shown.filter { !$0.isMenu }
+        if web { for w in plain { nudge(top, w.element) } }
+        let one = { (element: AXUIElement, from: CGPoint) in
+            var found: CFArray?; let got = AXUIElementCopyMultipleAttributeValues(element, [kAXTitleAttribute, kAXValueAttribute, kAXURLAttribute, kAXPositionAttribute, "AXLoaded"] as CFArray, AXCopyMultipleAttributeOptions(), &found)
+            guard got == .success, let all = found as? [AnyObject] else { out.append(Int(got.rawValue)); return }
+            for it in all { // where it lies counts from the corner of its window: the board may move that
+                var at = CGPoint.zero; if CFGetTypeID(it) == AXValueGetTypeID() { out.append(AXValueGetValue(it as! AXValue, .cgPoint, &at) ? Int(at.x - from.x) &* 100_000 &+ Int(at.y - from.y) : 0) } else { out.append("\(it)".hashValue) }
+            }
+        }
+        out.append((value(top, kAXWindowsAttribute) as? [AXUIElement])?.count ?? -1); out.append((value(top, kAXChildrenAttribute) as? [AXUIElement])?.count ?? -1)
+        for (i, w) in plain.enumerated() {
+            let corner = frame(w.element)?.origin ?? .zero, step = max(1, w.things.count / 24); if i == 0, let now = element(top, kAXFocusedUIElementAttribute) { out.append(Int(bitPattern: CFHash(now))); one(now, corner) }
+            for it in [w.pageElement].compactMap({ $0 }) + stride(from: 0, to: w.things.count, by: step).map({ w.things[$0].element }) { one(it, corner) }
+        }
+        return out
+    }
+    /// Waits until the app stands still. False when it did not in that time.
+    func settle(_ most: Double, _ isStopped: () -> Bool) -> Bool {
+        let from = awake()
+        while !isStopped() {
+            let now = glance(); if now != print { print = now; stir() }
+            if isSettled(now: awake(), acted: acted, changed: changed) { return true }
+            if awake() - from >= most { return false }; usleep(15_000)
+        }
+        return false
+    }
+
+    // MARK: Straight to the window
+
+    /// Gives a window the keyboard within its app, as far as that app knows. On the screen nothing changes, and the person's own app keeps theirs.
+    func give(_ window: AXUIElement) -> Bool {
+        guard let to = number(window) else { return false }
+        let has = { () -> Bool in guard let now = element(self.top, kAXFocusedWindowAttribute) else { return false }; return isIn(now, window) }
+        if (isFront || keyed == to) && has() { return true }
+        guard let post = Inner.record, let find = Inner.process else { return false }
+        var who = [UInt8](repeating: 0, count: 8); if find(pid, &who) != 0 { return false }
+        if let old = element(top, kAXFocusedWindowAttribute).flatMap(number), old != to { _ = post(who, record(13, old, 2)); usleep(20_000) }
+        for _ in 0..<2 { if post(who, record(13, to, 1)) == 0, post(who, record(1, to)) == 0, post(who, record(2, to)) == 0, soon(0.25, has) { keyed = to; return true } }
+        return false
+    }
+    /// The app learns that it is not in use any more. Not when it really is by now.
+    func rest() {
+        guard let was = keyed else { return }; keyed = nil; if isFront { return }
+        var who = [UInt8](repeating: 0, count: 8); if let post = Inner.record, let find = Inner.process, find(pid, &who) == 0 { _ = post(who, record(13, was, 2)) }
+    }
+    func send(_ event: CGEvent?) { guard let event else { return }; if let post = Inner.post { event.setIntegerValueField(CGEventField(rawValue: 40)!, value: Int64(pid)); post(pid, event) } else { event.postToPid(pid) } }
+    private static var gesture = Int64(getpid())
+    /// A mouse whose events go to one window only. The real pointer stays where it is.
+    func mouse(_ window: UInt32, _ frame: CGRect) -> Mouse {
+        let mouse = Mouse(); Seat.gesture += 1; let gesture = Seat.gesture; mouse.put = { _ in }
+        mouse.send = { [self] kind, at, times in
+            guard let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: at, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left) else { return }
+            aim(event, window, CGPoint(x: at.x - frame.minX, y: at.y - frame.minY)); event.setIntegerValueField(.mouseEventClickState, value: Int64(kind == .mouseMoved ? 0 : times))
+            event.setIntegerValueField(CGEventField(rawValue: 58)!, value: gesture); send(event)
+        }
+        return mouse
+    }
+    /// Says for which window an event is, and where in it.
+    func aim(_ event: CGEvent, _ window: UInt32, _ at: CGPoint) { event.flags = []; Inner.place?(event, at); for field in [UInt32(51), 91, 92] { event.setIntegerValueField(CGEventField(rawValue: field)!, value: Int64(window)) } }
+}
+
+/// One step in a window that may lie beneath another one. `card`: it never comes to the front, whatever happens.
+final class Reach {
+    typealias Bad = String // nil: it is done
+    let seat: Seat, card: Bool, isStopped: () -> Bool, show: ([Double]) -> Void; private(set) var how = "ax"; private var pointed = false
+    lazy var hand = Hands(pid: seat.pid, app: seat.top, web: seat.web) { [seat] in if let its = seat.app.bundleURL { open(its, front: true, wait: 3) } }
+    init(_ seat: Seat, card: Bool, isStopped: @escaping () -> Bool, show: @escaping ([Double]) -> Void) { self.seat = seat; self.card = card; self.isStopped = isStopped; self.show = show }
+
+    /// Tells the board where it is about to act, once in a step.
+    private func at(_ box: CGRect?, _ window: Window) { if pointed { return }; guard let box, let whole = frame(window.element) else { return }; pointed = true; show(parts(box, of: whole)) }
+    private func at(_ thing: Thing, _ window: Window) { if pointed { return }; bringIntoView(thing, window); at(frame(thing.element), window) }
+    private func isInView(_ thing: Thing, _ window: Window) -> Bool { guard let box = frame(thing.element), let whole = frame(window.element) else { return false }; return whole.contains(CGPoint(x: box.midX, y: box.midY)) }
+    private func bringIntoView(_ thing: Thing, _ window: Window) { if isInView(thing, window) { return }; AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); _ = soon(0.3) { isInView(thing, window) } }
+    /// Asks the app to do something. An app that shows a menu answers only when that is closed again, so the menu itself is answer enough.
+    private func ask(_ element: AXUIElement, _ action: String) -> AXError {
+        final class Box { var result: AXError? }; let box = Box(), done = DispatchSemaphore(value: 0), menus = seat.opened
+        Thread.detachNewThread { box.result = AXUIElementPerformAction(element, action as CFString); done.signal() }
+        for _ in 0..<200 { if done.wait(timeout: .now() + 0.015) == .success { return box.result ?? .failure }; if seat.opened != menus { return .success } }
+        return .cannotComplete
+    }
+
+    // MARK: What must not be touched
+
+    /// What of this app lies at a point of its window. A page says at first what lay there before, so it is asked until two answers are the same.
+    private func hit(_ point: CGPoint) -> AXUIElement? {
+        var last: AXUIElement?
+        for _ in 0..<5 { var now: AXUIElement?; if AXUIElementCopyElementAtPosition(seat.top, Float(point.x), Float(point.y), &now) != .success { return nil }; if let now, let last, CFEqual(now, last) { return now }; last = now; if seat.web { usleep(8_000) } }
+        return last
+    }
+    private func above(_ element: AXUIElement) -> [AXUIElement] { var out: [AXUIElement] = [], now: AXUIElement? = element; while let it = now, out.count < 250 { out.append(it); now = parent(it) }; return out }
+    /// Whether nothing speaks against using what lies at a point: it belongs to this window, holds no secret, and is no page or address that is left out.
+    private func isFree(_ point: CGPoint, _ window: Window) -> Bool {
+        var whose: pid_t = 0; guard !window.shut, let hit = hit(point), AXUIElementGetPid(hit, &whose) == .success, whose == seat.pid else { return false }
+        let line = above(hit), isPage = { (e: AXUIElement) in value(e, kAXRoleAttribute) as? String == "AXWebArea" }
+        guard line.contains(where: { CFEqual($0, window.element) }), !line.contains(where: { seat.hidden.contains(Ref($0)) }), !line.prefix(4).contains(where: isSecret) else { return false }
+        if seat.hidden.contains(where: { frame($0.element)?.contains(point) ?? false }) { return false }
+        let pages = line.filter(isPage); if pages.contains(where: { (value($0, kAXURLAttribute) as? URL).map { isBrowsersOwn($0) || isNever(page: $0) } ?? false }) { return false }
+        return !(seat.browser && pages.isEmpty && line.contains { boxes.contains(value($0, kAXRoleAttribute) as? String ?? "") })
+    }
+    /// What has the keyboard in this app now, when it may be typed into. A box that the last look did not come across is looked at first.
+    private func focus(_ window: Window, look: () -> Void) -> (element: AXUIElement?, isFree: Bool) {
+        guard let now = element(seat.top, kAXFocusedUIElementAttribute) else { return (nil, true) }; if isSecret(now) { return (now, false) }
+        let line = above(now), role = value(now, kAXRoleAttribute) as? String ?? "", isBox = boxes.contains(role) || canSet(now, kAXValueAttribute)
+        if isBox && !seat.all.contains(Ref(now)) { look() }
+        if line.contains(where: { seat.hidden.contains(Ref($0)) }) || (isBox && !seat.all.contains(Ref(now))) { return (now, false) }
+        let isInPage = line.contains { value($0, kAXRoleAttribute) as? String == "AXWebArea" }
+        return (now, !(seat.browser && isBox && !isInPage))
+    }
+
+    // MARK: Events for one window
+
+    /// The mouse for one gesture. `stop` lets its button go.
+    private func mouse(_ window: Window) -> Mouse? {
+        guard Inner.place != nil, seat.give(window.element), let number = seat.number(window.element), let box = frame(window.element) else { return nil }
+        let mouse = seat.mouse(number, box); return pressing.take(mouse, unless: isStopped) ? mouse : nil
+    }
+    private func click(_ at: CGPoint, _ window: Window, right: Bool, twice: Bool) -> Bad? {
+        guard let mouse = mouse(window) else { return isStopped() ? "stopped" : "did not work" }; defer { pressing.drop() }
+        how = "event"; mouse.move(to: at); usleep(15_000)
+        for times in twice ? [1, 2] : [1] { guard mouse.down(at, back: at, right: right, times: times) else { return "stopped" }; usleep(20_000); mouse.up(at); if twice && times == 1 { usleep(40_000) } }
+        return nil
+    }
+    private func middle(_ thing: Thing, _ window: Window) -> CGPoint? {
+        for tried in 0..<2 {
+            guard let box = frame(thing.element) else { return nil }; let point = CGPoint(x: box.midX, y: box.midY)
+            if isInView(thing, window), let hit = hit(point), isIn(hit, thing.element) { return point }
+            if tried == 0 { AXUIElementPerformAction(thing.element, "AXScrollToVisible" as CFString); usleep(120_000) }
+        }
+        return nil
+    }
+    /// A click on a thing: straight to the window, and by the real pointer only when that cannot be done and the window may come forward.
+    private func click(_ thing: Thing, _ window: Window, right: Bool = false, twice: Bool = false) -> Bad? {
+        if window.shut { return "did not work" }; if frame(thing.element) == nil { return "gone" }
+        if let point = middle(thing, window) { let bad = click(point, window, right: right, twice: twice); if bad == nil || bad == "stopped" { return bad } }
+        if card || isStopped() { return isStopped() ? "stopped" : "did not work" }
+        how = "front"; return hand.click(thing, window, right: right, twice: twice)
+    }
+    private func key(_ code: CGKeyCode, _ with: CGEventFlags = [], _ said: String = "") {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: code, keyDown: down); event?.flags = with
+            if !said.isEmpty { let all = Array(said.utf16); event?.keyboardSetUnicodeString(stringLength: all.count, unicodeString: all) }
+            seat.send(event); usleep(4_000)
+        }
+    }
+    /// Types letters, as long as `isMine` says that they still go where they should.
+    private func keys(_ text: String, _ isMine: () -> Bool) -> Bad? {
+        for (i, line) in text.components(separatedBy: "\n").enumerated() {
+            if i > 0 { if isStopped() { return "stopped" }; if !isMine() { return "did not work" }; key(36, .maskShift, "\r") } // alone, this key sends the message in a chat
+            var rest = Substring(line); while !rest.isEmpty { if isStopped() { return "stopped" }; if !isMine() { return "did not work" }; key(0, [], String(rest.prefix(12))); rest = rest.dropFirst(12) }
+        }
+        return nil
+    }
+
+    // MARK: The steps
+
+    func press(_ thing: Thing, _ window: Window, mouse: Bool, twice: Bool, _ isThere: () -> Bool) -> Bad? {
+        if window.shut || (value(thing.element, kAXEnabledAttribute) as? Bool) == false { return "did not work" }; if lifts(thing) { return "did not work" }; at(thing, window); if isStopped() { return "stopped" }
+        let ticks = ["AXCheckBox", "AXSwitch"].contains(thing.role) // these are read back, and a second click would undo the first
+        if (mouse || twice) && !ticks { return click(thing, window, twice: twice) }
+        if thing.types {
+            guard ["AXComboBox", "AXTextField", "AXTextArea"].contains(thing.role) || thing.web else { return "did not work" }
+            return takeFocus(thing, window)
+        }
+        let can = actions(thing.element).contains("AXPress")
+        if ticks || thing.role == "AXRadioButton", let from = hand.state(thing) {
+            if thing.role == "AXRadioButton" && from == 1 { return nil }
+            if can {
+                let result = ask(thing.element, kAXPressAction); if hand.turned(thing, from: from, in: window) || !isThere() || hand.state(thing) != from { return nil }
+                // It is busy, and may still do it; and a page took it, but does not say so while nobody can see it. A second time would undo it.
+                if result == .cannotComplete || (thing.web && result == .success) { return "did not work" }
+            }
+            if let bad = click(thing, window) { return bad }
+            return hand.turned(thing, from: from, in: window) || !isThere() ? nil : "did not work"
+        }
+        if thing.role == "AXRow" && !(thing.web && can) {
+            AXUIElementSetAttributeValue(thing.element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+            if soon(0.15, { value(thing.element, kAXSelectedAttribute) as? Bool == true }) { return nil }
+        }
+        if can { let result = ask(thing.element, kAXPressAction); if result == .success || result == .cannotComplete { return nil }; if result == .invalidUIElement { return "gone" } }
+        return click(thing, window)
+    }
+    /// Puts the keyboard into a box.
+    private func takeFocus(_ thing: Thing, _ window: Window) -> Bad? {
+        let given = seat.give(window.element); if !given && card { return "did not work" }
+        if hand.hasFocus(thing) { return nil }
+        AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); if soon(0.2, { hand.hasFocus(thing) }) { return nil }
+        // One line of a larger box, such as a point in a list, never has the keyboard itself. After a click on it the box around it does.
+        if let bad = click(thing, window) { return bad }; let isAround = { () -> Bool in guard thing.web, let now = element(self.seat.top, kAXFocusedUIElementAttribute), value(now, kAXRoleAttribute) as? String != "AXWebArea" else { return false }; return isIn(thing.element, now) }
+        return soon(0.4) { hand.hasFocus(thing) || isAround() } ? nil : "did not work"
+    }
+    func menu(_ thing: Thing, _ window: Window, _ isOpen: () -> Bool) -> Bad? {
+        if window.shut || lifts(thing, isMenu: true) { return "did not work" }; at(thing, window); if isStopped() { return "stopped" }
+        if actions(thing.element).contains(kAXShowMenuAction) {
+            let menus = seat.opened, result = ask(thing.element, kAXShowMenuAction)
+            if thing.web && result == .success { return liftedBy(thing) ? "did not work" : nil } // the page was told. A second time could close its menu again
+            if soon(0.25, { seat.opened != menus }) || isOpen() { return nil }
+        }
+        return click(thing, window, right: true) ?? (liftedBy(thing) ? "did not work" : nil)
+    }
+
+    // MARK: Menus of the Mac
+
+    /// A menu that macOS draws, not the page, takes the keyboard from the person's app and brings its window to the front. Nothing can keep it from
+    /// that, so for a card it is not opened: the menus of Mac apps, and a choice in a page. A page's own menu buttons have no value.
+    private func lifts(_ thing: Thing, isMenu: Bool = false) -> Bool {
+        if !card { return false }; if isMenu { return !thing.web || seat.lifted.contains(Ref(thing.element)) }; if thing.role == "AXMenuButton" { return !thing.web }
+        return thing.role == "AXPopUpButton" && (!thing.web || !((value(thing.element, kAXValueAttribute) as? String) ?? "").isEmpty)
+    }
+    /// Whether such a menu came all the same, as on a page that has none of its own at that place. It is closed, and the window that was in front comes back.
+    private func liftedBy(_ thing: Thing?) -> Bool {
+        if !card || !soon(0.35, { seat.showsMenu }) { return false }; if let thing { seat.lifted.insert(Ref(thing.element)) }
+        key(53); _ = soon(0.5) { !seat.showsMenu }
+        if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front != seat.pid, let its = element(AXUIElementCreateApplication(front), kAXFocusedWindowAttribute) { AXUIElementPerformAction(its, kAXRaiseAction as CFString) }
+        return true
+    }
+    func type(_ given: String, add: Bool, into thing: Thing, _ window: Window, look: () -> Void) -> Bad? {
+        guard thing.types, !window.shut, !isSecret(thing.element), !seat.hidden.contains(Ref(thing.element)) else { return "did not work" }
+        at(thing, window); if isStopped() { return "stopped" }
+        if ["AXSlider", "AXIncrementor"].contains(thing.role) { return hand.slide(given, thing) }
+        let text = thing.role == "AXTextArea" || thing.role == "AXGroup" ? given : given.components(separatedBy: .newlines).joined(separator: " "), was = said(thing); if add && text.isEmpty { return nil }
+        seat.wrote.insert(Ref(thing.element))
+        // A page takes a text that is put into it often only by looks, and forgets it. So there real keys come first.
+        if !thing.web { if let done = hand.put(text, was, add: add, thing) { return done ? nil : "did not work" } }
+        if let bad = takeFocus(thing, window) { if thing.web, bad != "stopped", let done = hand.put(text, was, add: add, thing) { return done ? nil : "did not work" }; return bad }
+        guard focus(window, look: look).isFree, let box = element(seat.top, kAXFocusedUIElementAttribute) else { return "did not work" }
+        how = "event"; let isMine = { element(self.seat.top, kAXFocusedUIElementAttribute).map { CFEqual($0, box) && !isSecret($0) } ?? false }, isWhole = isIn(box, thing.element), all = Hands.plain(was)
+        if !all.isEmpty {
+            // Only what stands in this box may be written over, so what is marked is read first. Some editors mark the whole page.
+            let isMarked = { () -> Bool in if thing.web { nudge(self.seat.top, window.element) }; return Hands.plain(value(box, kAXSelectedTextAttribute) as? String ?? "") == all }
+            let mark = { (from: Int, count: Int) -> Bool in var range = CFRange(location: from, length: count); guard isWhole, let it = AXValueCreate(.cfRange, &range) else { return false }; return AXUIElementSetAttributeValue(box, kAXSelectedTextRangeAttribute as CFString, it) == .success }
+            if add { if !mark(was.utf16.count, 0) || !soon(0.1, { self.caret(box) == was.utf16.count }) { if isWhole { key(125, .maskCommand) }; key(124, .maskCommand) } }
+            else {
+                let byKeys = { (keys: [(CGKeyCode, CGEventFlags)]) -> Bool in for (code, with) in keys { self.key(code, with) }; return soon(0.6, isMarked) }, both: CGEventFlags = [.maskCommand, .maskShift]
+                let line: [(CGKeyCode, CGEventFlags)] = isWhole ? [(CGKeyCode(126), CGEventFlags.maskCommand), (CGKeyCode(125), both)] : [(CGKeyCode(123), CGEventFlags.maskCommand), (CGKeyCode(124), both)]
+                guard (mark(0, was.utf16.count) && soon(0.3, isMarked)) || byKeys(line) else { key(124); return "did not work" }
+                if text.isEmpty { key(51) }
+            }
+        }
+        if let bad = keys(text, isMine) { return bad }
+        // An editor may make something else of what is typed, such as a tick box of "[] ", or draw the box anew. The last word is there all the same.
+        let word = Hands.plain(text).split(separator: " ").last.map(String.init) ?? ""
+        let isDone = { () -> Bool in
+            nudge(self.seat.top, window.element); if value(thing.element, kAXRoleAttribute) == nil { return !word.isEmpty && (value(box, kAXValueAttribute) as? String ?? "").contains(word) }
+            let now = self.said(thing); return Hands.took(now, was, text, add: add) || (thing.web && now != was && !word.isEmpty && Hands.plain(now).hasSuffix(word))
+        }
+        if soon(1.5, isDone) { return nil }
+        if said(thing) != was || !all.isEmpty { return "did not work" } // half of it may be there. Once more would be too much
+        how = "ax"; if let done = hand.put(text, was, add: add, thing) { return done ? nil : "did not work" }
+        if card { return "did not work" }; how = "front"; return hand.type(given, add: add, into: thing, window)
+    }
+    /// Where the next letter goes, when nothing is marked.
+    private func caret(_ box: AXUIElement) -> Int? { var range = CFRange(); guard let it = value(box, kAXSelectedTextRangeAttribute), CFGetTypeID(it) == AXValueGetTypeID(), AXValueGetValue(it as! AXValue, .cfRange, &range), range.length == 0 else { return nil }; return range.location }
+    /// What stands in a box. Some parts of a page that can be written in have no value of their own, only the words in them.
+    private func said(_ thing: Thing) -> String {
+        let own = hand.said(thing); if !own.isEmpty || !thing.web { return own }
+        func words(_ e: AXUIElement, _ depth: Int) -> [String] { if depth > 12 { return [] }; if value(e, kAXRoleAttribute) as? String == "AXStaticText" { return [value(e, kAXValueAttribute) as? String ?? ""] }; return (value(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap { words($0, depth + 1) } }
+        return words(thing.element, 0).joined(separator: "\n")
+    }
+    /// Types into whatever has the keyboard now.
+    func write(_ text: String, _ window: Window, look: () -> Void) -> Bad? {
+        guard !window.shut, seat.give(window.element) else { return "did not work" }
+        let (now, isFree) = focus(window, look: look); guard isFree, let now, isIn(now, window.element) else { return "did not work" }
+        at(frame(now), window); how = "event"; let was = value(now, kAXValueAttribute) as? String; seat.wrote.insert(Ref(now))
+        if let bad = keys(text, { element(self.seat.top, kAXFocusedUIElementAttribute).map { !isSecret($0) && isIn($0, window.element) } ?? false }) { return bad }
+        guard let was, canSet(now, kAXValueAttribute) else { return nil } // nothing that could be read back
+        return text.isEmpty || soon(1) { nudge(seat.top, window.element); return (value(now, kAXValueAttribute) as? String) != was } ? nil : "did not work"
+    }
+    func key(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
+        guard let code = keyCode(step.key), !window.shut else { return "did not work" }
+        guard seat.give(window.element) else { if card { return "did not work" }; how = "front"; return hand.key(step, window) }
+        let (now, isFree) = focus(window, look: look); if !isFree { return "did not work" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
+        how = "event"; key(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : ""); return nil
+    }
+    /// A place without a name, such as in a picture.
+    func click(_ step: Step, _ window: Window) -> Bad? {
+        guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole), isFree(place, window) else { return "did not work" }
+        if card && step.right && window.pageElement == nil { return "did not work" }
+        at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, right: step.right, twice: step.twice)
+        return bad ?? (step.right && liftedBy(nil) ? "did not work" : nil)
+    }
+    func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
+        if window.shut || other.shut || CFEqual(thing.element, to.element) || !CFEqual(window.element, other.element) { return front(thing, window, to, other) }
+        at(thing, window); guard let a = middle(thing, window), let b = middle(to, window), let now = middle(thing, window), now == a else { return "gone" } // not both in view
+        guard let mouse = mouse(window) else { return isStopped() ? "stopped" : front(thing, window, to, other) }; defer { pressing.drop() }
+        how = "event"; mouse.move(to: a); usleep(15_000); guard mouse.down(a, back: a) else { return "stopped" }; usleep(120_000)
+        let looks = { [seat] in (seat.glance(), [thing, to].map { "\(frame($0.element) ?? .zero) \(called($0.element))" }) }, before = looks(), began = awake()
+        for point in way(a, b) + [b, b, b, b] { guard mouse.drag(to: point) else { return "stopped" }; usleep(point == b ? 60_000 : 16_000) } // the last ones are the rest over it
+        if !mouse.up(b) { return "stopped" }
+        // Some apps hand a drag over to macOS, and that one follows the real mouse and ends at once. Then nothing in the window has changed.
+        return soon(0.8) { [seat] in if seat.changed > began { return true }; let now = looks(); return now.0 != before.0 || now.1 != before.1 } ? nil : "did not work"
+    }
+    private func front(_ thing: Thing, _ window: Window, _ to: Thing, _ other: Window) -> Bad? { if card { return "did not work" }; how = "front"; return hand.drag(thing, window, to: to, other) }
+    /// About one page further: by the bar at the side, else by asking for something that lies a page away, else with the wheel.
+    func scroll(up: Bool, _ window: Window) -> Bad? {
+        if window.shut { return "did not work" }; guard let whole = frame(window.element) else { return "gone" }; at(whole, window); if isStopped() { return "stopped" }
+        if hand.slideBar(up: up, window) { return nil }
+        // A page gives no place to what is out of view, only its order. So what comes a little after the last thing in view is asked to come into the middle.
+        let all = window.all, step = max(1, all.count / 400), place = { (e: AXUIElement) -> CGFloat? in guard let box = frame(e), box.minX <= whole.midX, box.maxX >= whole.midX, box.height < whole.height / 2, whole.intersects(box) else { return nil }; return box.minY }
+        let seen = stride(from: 0, to: all.count, by: step).filter { place(all[$0]) != nil }, marks = seen.map { (all[$0], place(all[$0]) ?? 0) }
+        let hasMoved = { () -> Bool in nudge(self.seat.top, window.element); return marks.filter { mark, was in guard let now = place(mark) else { return true }; return up ? now > was + 4 : now < was - 4 }.count * 2 > marks.count }
+        if window.pageElement != nil, let first = seen.first, let last = seen.last {
+            let far = max(step, (last - first) / 3), aim = up ? first - far : last + far
+            for i in [aim, aim + 1, aim - 1, aim + 2, aim - 2] where all.indices.contains(i) { if AXUIElementPerformAction(all[i], "AXScrollToVisible" as CFString) == .success { if soon(0.3, hasMoved) { return nil }; break } }
+        }
+        if isStopped() { return "stopped" }
+        if seat.give(window.element), let number = seat.number(window.element) {
+            how = "event"; let middle = CGPoint(x: whole.midX, y: whole.midY), inside = CGPoint(x: whole.width / 2, y: whole.height / 2)
+            for _ in 0..<8 { if let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 1, wheel1: Int32(whole.height * 0.1) * (up ? 1 : -1), wheel2: 0, wheel3: 0) { event.location = middle; seat.aim(event, number, inside); seat.send(event); usleep(8_000) } }
+            if soon(0.5, hasMoved) || card { return nil } // at the end of a page nothing moves
+        }
+        if card { return "did not work" }; how = "front"; return hand.scroll(up: up, window)
+    }
+}
+/// The gesture that is under way, so that `stop` can let the button go from another thread.
+final class Pressing {
+    private let lock = NSLock(); private var now: Mouse?
+    func take(_ mouse: Mouse, unless isStopped: () -> Bool) -> Bool { lock.lock(); defer { lock.unlock() }; if isStopped() { return false }; now = mouse; return true }
+    func drop() { lock.lock(); let was = now; now = nil; lock.unlock(); was?.up() }
+    func end() { lock.lock(); let was = now; lock.unlock(); was?.end() }
+}
+let pressing = Pressing()
+
+/// What waits to be done. A stop ends everything that came before it, also what has not begun.
+final class Jobs {
+    private let lock = NSCondition(); private var all: [([String: Any], Int)] = [], round = 0
+    func add(_ one: [String: Any]) { lock.lock(); all.append((one, round)); lock.signal(); lock.unlock() }
+    func stop() { lock.lock(); round += 1; lock.unlock() }
+    func isStopped(_ mine: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return mine != round }
+    func next(_ most: Double) -> ([String: Any], Int)? { lock.lock(); defer { lock.unlock() }; if all.isEmpty { _ = lock.wait(until: Date().addingTimeInterval(most)) }; return all.isEmpty ? nil : all.removeFirst() }
+}
+
+/// The app that a request is about, or why it is left alone.
+func why(not id: String?) -> String? { guard let id, !id.isEmpty else { return "no app" }; return isNever(app: id) ? "never" : among(neverPressed, id) ? "not here" : nil }
+
+final class Desk {
+    let line: Line, jobs = Jobs(); private var seats: [pid_t: Seat] = [:]; private let lock = NSLock(); private var sign: NSPanel?, signs = 0
+    init(_ line: Line) { self.line = line }
+    /// For as long as the board is there. When it goes, everything is put back, and that may not take long.
+    func leave() -> Never {
+        Thread.detachNewThread { usleep(700_000); _exit(0) }
+        jobs.stop(); pressing.end(); mouse.end(); AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
+        lock.lock(); let all = Array(seats.values); lock.unlock(); for seat in all { seat.letGo() }; _exit(0)
+    }
+    func hear(_ said: [String: Any]) {
+        let n = said["n"] as? Int ?? 0
+        switch said["do"] as? String ?? "" {
+        case "stop": jobs.stop(); pressing.end(); mouse.end(); line.tell(["n": n, "ok": true])
+        case "warm": if let bad = why(not: said["app"] as? String) { line.tell(["n": n, "ok": false, "problem": bad]) } else { line.tell(["n": n, "ok": true]); jobs.add(said) }
+        case "see", "act": jobs.add(said)
+        default: line.tell(["n": n, "ok": false, "problem": "unknown"])
+        }
+    }
+    func work() -> Never {
+        while true { autoreleasepool {
+            guard let (said, round) = jobs.next(5) else { tidyUp(); return }
+            let n = said["n"] as? Int ?? 0, from = awake(); var out = said["do"] as? String == "act" ? act(said, n, round) : see(said, round)
+            if said["do"] as? String == "warm" { return }; out["n"] = n; out["took"] = Int((awake() - from) * 1000); line.tell(out)
+        } }
+    }
+    /// An app that has not been worked in for a while is told that it is not in use, and later it need not describe its page any more.
+    private func tidyUp() {
+        for (pid, seat) in seats { if seat.app.isTerminated { drop(pid) } else if awake() - seat.used > 300 { seat.letGo(); drop(pid) } else if awake() - seat.used > 60 { seat.rest() } }
+    }
+    private func drop(_ pid: pid_t) { lock.lock(); seats[pid] = nil; lock.unlock() }
+    private func seat(_ said: [String: Any]) -> (Seat?, String) {
+        let id = said["app"] as? String; if let bad = why(not: id) { return (nil, bad) }; guard AXIsProcessTrusted() else { return (nil, "not allowed") }
+        guard let id, let app = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { !$0.isTerminated }) else { return (nil, "not open") }
+        let seat = seats[app.processIdentifier] ?? Seat(app, id); lock.lock(); seats[seat.pid] = seat; lock.unlock(); seat.used = awake(); if !seat.isWarm { seat.listen() }; return (seat, "")
+    }
+    private func no(_ problem: String, _ seat: Seat? = nil) -> [String: Any] { return ["ok": false, "problem": problem].merging(seat.map { ["app": $0.name] } ?? [:]) { a, _ in a } }
+
+    /// The first look at an app. One that is made like a browser needs a moment before it describes its page.
+    private func meet(_ seat: Seat, _ card: Bool, _ host: String?, _ isStopped: () -> Bool) {
+        let from = awake()
+        while !isStopped() { seat.look(card: card, host: host); if !seat.web || sawBlocked || seat.shown.contains(where: { $0.inner > 0 && !$0.loading }) || awake() - from > max(1, 9 - (from - seat.born)) { break }; seat.listen(); usleep(60_000) }
+    }
+    private func see(_ said: [String: Any], _ round: Int) -> [String: Any] {
+        let (found, bad) = seat(said); guard let seat = found else { return no(bad) }; if said["do"] as? String == "warm" { return [:] }
+        let card = said["card"] as? Bool ?? false, host = said["site"] as? String, isStopped = { self.jobs.isStopped(round) }, most = min(10_000, max(0, (said["settle"] as? NSNumber)?.doubleValue ?? 0)) / 1000
+        var quiet = true, isRead = false
+        if !seat.isWarm { meet(seat, card, host, isStopped); isRead = true }
+        if most > 0 { let was = seat.print; quiet = seat.settle(most, isStopped); isRead = isRead && was == seat.print }
+        if isStopped() { return no("stopped", seat) }
+        if !isRead { seat.look(card: card, host: host); if seat.web && !sawBlocked && !seat.shown.contains(where: { $0.inner > 0 }) { meet(seat, card, host, isStopped) } }
+        let all = seat.shown; if all.isEmpty { return no(sawBlocked ? "never" : sawPrivate ? "private" : sawSlow ? "slow" : "no window", seat) }
+        if sawBlocked && all.allSatisfy({ $0.inner == 0 }) { return no("never", seat) }
+        seat.base = all; seat.wrote = []; let mine = belonging(all, host), shown = mine.isEmpty ? Array(all.prefix(1)) : mine
+        return ["ok": true, "app": seat.name, "id": seat.id, "quiet": quiet, "windows": zip(told(shown), shown).map { out, w in out.merging(frame(w.element).map { ["frame": [$0.minX, $0.minY, $0.width, $0.height].map { Double($0) }] } ?? [:]) { a, _ in a } }]
+    }
+    /// Only where a step belongs: never in a window that shows another site.
+    private func belonging(_ all: [Window], _ host: String?) -> [Window] { guard let host else { return all }; return all.filter { site($0.page?.host) == site(host) || ($0.isMenu && $0.page == nil) } }
+    /// Where a window is now, asked without reading it again. A window without a page may change its title by what was typed in it, so there it is the window that counts.
+    private func stands(_ window: Window, _ left: String?, _ host: String?) -> Bool {
+        guard let page = window.pageElement else { return left == nil || (left == window.title && value(window.element, kAXRoleAttribute) != nil) }
+        guard let now = value(page, kAXURLAttribute) as? URL else { return false }; var w = window; w = Window(title: w.title, page: now, tree: [:], letters: 0, inner: 0, cut: false, loading: false, things: [], places: [], element: w.element)
+        return (left == nil || spot(w) == left) && (host == nil || site(now.host) == site(host)) && !isNever(page: now) && !isBrowsersOwn(now)
+    }
+    /// Whether a thing is still the one that the board means: it is alive, and the same words are in it and beside it.
+    private func isSame(_ thing: Thing, _ window: Window, _ seat: Seat) -> Bool {
+        guard let sign = thing.sign, value(thing.element, kAXRoleAttribute) as? String == thing.role else { return false }
+        return zip(sign.parts, sign.words).allSatisfy { part, words in
+            let walk = Walk(until: Date().addingTimeInterval(0.5), count: Count(), within: thing.web ? window.page ?? nowhere : nil); guard let tree = walk.take(part) else { return false }
+            return walk.hidden.isEmpty && (Part(tree).sign(byValue: thing.isByValue) == words || (thing.isByValue && seat.wrote.contains(Ref(thing.element))))
+        }
+    }
+    private func act(_ said: [String: Any], _ n: Int, _ round: Int) -> [String: Any] {
+        let (found, bad) = seat(said); guard let seat = found else { return no(bad) }
+        let card = said["card"] as? Bool ?? false, host = said["site"] as? String, left = said["still"] as? String, step = stepOf(said["step"] as? [String: Any] ?? [:]), isStopped = { self.jobs.isStopped(round) }
+        sawPrivate = false; hands = true; quiet = false; inBrowser = seat.browser; webMade = seat.web; keepsKinds = true; if isStopped() { return no("stopped", seat) }; mouse = Mouse()
+        if !card { say(seat) }
+        let look = { seat.look(card: card, host: host, 3) }
+        if seat.shown.isEmpty || !seat.isWarm { meet(seat, card, host, isStopped); seat.base = seat.shown }
+        if seat.shown.isEmpty { return no(sawPrivate ? "private" : sawBlocked ? "never" : "no window", seat) }
+        let isHere = { (seat.base + seat.shown).contains { !$0.isMenu && self.stands($0, left, host) } }
+        if !isHere() { look(); if !isHere() { return no("moved on", seat) } }
+        let same = { (all: [Window], step: Step) -> [(Thing, Window)] in self.belonging(all, host).flatMap { w in w.things.filter { $0.role == step.role && $0.name == step.name }.map { ($0, w) } } }
+        let find = { (step: Step) -> (Thing, Window)? in
+            let old = same(seat.base, step), was = old.first { $0.0.nth == step.nth }
+            if let (thing, window) = was, thing.sign?.isAlone != true || old.count == 1, self.isSame(thing, window, seat) { return (thing, window) }
+            let from = awake()
+            while !isStopped() { // it may come with the step before
+                let began = awake(); look(); let all = same(seat.shown, step)
+                if let thing = again(step, was.map { ($0.0, old.count) }, all.map { $0.0 }), let it = all.first(where: { CFEqual($0.0.element, thing.element) }) { return it }
+                if awake() - from > 4 { return nil }; _ = soon(0.3) { seat.changed > began || isStopped() }
+            }
+            return nil
+        }
+        let reach = Reach(seat, card: card, isStopped: isStopped) { [line] in line.tell(["n": n, "at": $0]) }
+        let near = { self.belonging(seat.shown, host).filter { !$0.isMenu } }; var bad2: String?
+        if step.act == "wait" { seat.acted = awake(); _ = seat.settle(1, isStopped) }
+        else if !step.role.isEmpty || !step.name.isEmpty {
+            let target = step.to.first.map(find); guard let (thing, window) = find(step), target == nil || target! != nil else { return no(isStopped() ? "stopped" : "gone", seat) }
+            guard let main = window.isMenu ? near().first : window else { return no("moved on", seat) }; let count = same(seat.shown, step).filter { $0.0.near == thing.near }.count
+            seat.acted = awake()
+            switch step.act {
+            case "press": bad2 = reach.press(thing, main, mouse: step.mouse, twice: step.twice) { look(); return seat.shown.isEmpty || same(seat.shown, step).filter { $0.0.near == thing.near }.count >= count }
+            case "type": bad2 = reach.type(step.text, add: step.add, into: thing, main, look: look)
+            case "drag": if let to = target?.map({ $0 }) { bad2 = reach.drag(thing, main, to: to.0, to.1) } else { bad2 = "did not work" }
+            case "scroll": bad2 = reveal(thing) ? nil : "did not work"
+            case "menu": let before = seat.shown; bad2 = reach.menu(thing, main) { look(); return seat.shown.contains { $0.isMenu || $0.hasMenu } || changed(before, seat.shown) }
+            default: bad2 = "did not work"
+            }
+        } else if let window = near().first {
+            seat.acted = awake()
+            switch step.act {
+            case "key": bad2 = reach.key(step, window, look: look)
+            case "click": bad2 = reach.click(step, window)
+            case "write": bad2 = reach.write(step.text, window, look: look)
+            case "scroll" where ["up", "down"].contains(step.way): bad2 = reach.scroll(up: step.way == "up", window)
+            default: bad2 = "did not work"
+            }
+        } else { bad2 = "moved on" }
+        if let bad2 { return no(isStopped() ? "stopped" : bad2, seat) }
+        return ["ok": true, "how": reach.how]
+    }
+    /// The sign that it works in an app whose window is no card on the board. It takes no click and no key.
+    private func say(_ seat: Seat) {
+        DispatchQueue.main.async { [self] in signs += 1; let mine = signs; if sign == nil { sign = label("Manifest is working in \(seat.name)") }; DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in if signs == mine { sign?.orderOut(nil); sign = nil } } }
+    }
+}
+func stay(_ line: Line) {
+    AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 2.5); let desk = Desk(line)
+    // Without this macOS slows down an app that has no window. The Mac may still go to sleep.
+    kept = [desk, ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Working for the board")]
+    var allowed = AXIsProcessTrusted(); line.tell(["hello": 2, "allowed": allowed])
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in let now = AXIsProcessTrusted(); if now != allowed { allowed = now; line.tell(["allowed": now]) } }
+    let work = Thread { desk.work() }; work.stackSize = 32 << 20; work.qualityOfService = .userInteractive; work.start() // pages can be nested very deep
+    Thread.detachNewThread { line.hear { desk.hear($0) }; desk.leave() }
+}
+
 // MARK: Starting
 
 let app = NSApplication.shared
@@ -1112,6 +1763,11 @@ case "ask":
     if AXIsProcessTrustedWithOptions(options) { answer(["ok": true, "allowed": true]) }
     let until = Date().addingTimeInterval(240)
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in if AXIsProcessTrusted() || Date() > until { answer(["ok": true, "allowed": AXIsProcessTrusted()]) } }
+    app.run()
+case "serve":
+    guard let path = option("--to") else { exit(2) }
+    let line = Line(); guard line.connect(path) else { exit(1) }
+    stay(line)
     app.run()
 case "read", "watch", "act":
     hands = command == "act"
