@@ -57,6 +57,8 @@ const NEWEST = '(?:newest|latest|most recent|last|new)';
 const OWN = /\b(?:my|mine|our|ours|session|sessions|board|card)\b/i;
 /** "Add a note saying watch the video about bikes" is a note, whatever it says. */
 const OTHER_THING = /\b(?:notes?|stick(?:y|ies)|text|box|circle|frame|arrow|labels?|cards?|charts?|graphs?|tables?|lists?|checklist|timer|reminder|saying|says?|reading|called|named|titled|that|which|:)\b/i;
+/** "The last clip", "the next one": that is one of several which are there already, such as in a video editor, and no search finds it. */
+const WHICH = /^(?:(?:very |whole |other |same |current |long(?:est)? |short(?:est)? )*(?:first|second|third|fourth|fifth|sixth|\d+(?:st|nd|rd|th)|last|next|previous|prev|other|same|current|whole|left|right|top|bottom|middle|longest|shortest|selected|marked)(?: (?:one|two|three|few|\d+))?)$/i;
 const VAGUE = /^(?:(?:some|any)(?:thing|one)?|something|anything|(?:a )?(?:good|nice|random|new|short|funny|cool)|else)?$/i;
 
 const add = (wish, play, say) => ({ kind: 'view', action: 'video', args: { do: 'add', ...wish, play }, say });
@@ -103,6 +105,8 @@ function searched(cmd) {
   const c = what.match(rx(`^(?:(a|an|the|some|another|any|one|that|this|your|my|our)\\s+)?(?:(.+?)\\s+)?(${CLIP}${plays ? '|videos|clips|vids' : ''})(?:\\s+(${REL})\\s+(.+))?$`));
   if (c) {
     const [, article = '', before = '', kind, join = '', after = ''] = c; const about = rx('^(?:by|from|where|how|to)$').test(join) ? (/^(?:by|from)$/i.test(join) ? after : `${join} ${after}`) : after;
+    // "Move the beach clip to the front" says where something goes that is there already. Only "a video to fall asleep" says what it is about.
+    if (/^(?:move|copy)$/.test(verb) || (/^to$/i.test(join) && (!play || /^(?:put|add|use|place|drop|insert)\b/i.test(after))) || (!about && WHICH.test(before))) return null;
     if (OWN.test(`${article} ${before}`) || OTHER_THING.test(before) || (/^(?:of|from|with|by|that shows|showing)$/i.test(join) && OWN.test(after)) || /\bsession #?\d/i.test(after)) return null;
     if (VAGUE.test(before) && !about) { if (/^(?:the|this|that)$/i.test(article)) return null; return ask(); }
     const keep = /trailer|music video|live ?stream/i.test(kind) ? kind : ''; return looking([VAGUE.test(before) ? '' : before, keep && !about ? keep : '', about, keep && about ? keep : ''].filter(Boolean).join(' '), play);
