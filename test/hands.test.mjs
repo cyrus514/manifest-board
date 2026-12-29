@@ -18,7 +18,7 @@ function madeUp({ allowed = true, refuses = () => null, shut = null, old = false
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
   const tree = () => (wordless ? { r: 'Window' } : { r: 'Window', t: title, k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar'), ...(places ? [{ ...node('StaticText', 'Clip one'), f: [0.1, 0.8, 0.2, 0.1] }] : []), ...(nameless ? [node('Button', 'no name, top left')] : [])] });
   const carry = (s) => {
-    const problem = refuses(s, app); if (problem) return { ok: false, problem }; app.steps.push(s); const was = JSON.stringify([app.tasks, app.typed, app.sent, app.gone]); const say = (more = {}) => ({ ok: true, changed: JSON.stringify([app.tasks, app.typed, app.sent, app.gone]) !== was, ...more });
+    const problem = refuses(s, app); if (problem) return { ok: false, ...(typeof problem === 'string' ? { problem } : problem) }; app.steps.push(s); const was = JSON.stringify([app.tasks, app.typed, app.sent, app.gone]); const say = (more = {}) => ({ ok: true, changed: JSON.stringify([app.tasks, app.typed, app.sent, app.gone]) !== was, ...more });
     if (s.do === 'pick') return s.path.length === 1 ? { ok: true, items: ['New Folder', 'New Window'] } : say();
     if (s.do === 'press') { const task = app.tasks.find(([name]) => name === s.name); if (task) task[1] = !task[1]; else if (s.name === 'Send') { app.sent.push(app.typed); app.typed = ''; } else if (s.name === 'Delete list') { app.gone.push('list'); app.tasks = []; } else if (!['Buy now', 'Open the calendar', 'no name, top left'].includes(s.name)) return { ok: false, problem: 'gone' }; }
     if (s.do === 'type') app.typed = s.add ? app.typed + s.text : s.text; if (s.do === 'key' && s.key === 'return') { app.sent.push(app.typed); app.typed = ''; } return say();
@@ -30,10 +30,10 @@ function madeUp({ allowed = true, refuses = () => null, shut = null, old = false
   return { app, screen, room };
 }
 /** `answers`: the lines Claude writes each time, or a function of what it was told. They come in small pieces, as they do from the real one. */
-async function doing(answers, { said = '', task = said, mode = 'ask', card = null, place, through = null, wait = {}, onOpen = null, reply = null, picture = async () => null, about = () => '', ...more } = {}) {
+async function doing(answers, { said = '', task = said, mode = 'ask', front = 'ask', card = null, place, through = null, wait = {}, onOpen = null, reply = null, picture = async () => null, about = () => '', ...more } = {}) {
   const made = madeUp(more); made.app.onOpen = () => onOpen?.(made.app); if (more.on !== false) { made.screen.turnOn(); for (let i = 0; i < 100 && made.screen.state().asking; i += 1) await new Promise((ok) => setTimeout(ok, 2)); } const seen = []; const states = []; const minds = []; const news = []; const at = []; let n = 0;
   const mind = { ready() {}, open(spec) { const one = { ...spec, closed: false }; minds.push(one); return { close() { one.closed = true; }, async say(text, { on, picture: shown }) { seen.push(text); one.shown = shown; const next = answers[Math.min(n, answers.length - 1)]; n += 1; const words = typeof next === 'function' ? await next(text, hands, made.app) : next; for (let i = 0; i < words.length; i += 7) { on(words.slice(i, i + 7)); await null; } return { text: words, first: 1, took: 1 }; } }; } };
-  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), onWork: (work, words = null) => news.push([work.state, words]), mode: () => mode, cardOf: () => card, through: (id) => through?.(id) || null, ...(place && { placeOf: (id, bring) => place(made.app, bring, id) }), waits: { ask: 60, look: 1, settle: 1, ...wait }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
+  const hands = createHands({ screen: made.screen, mind, picture, about, onHand: (h) => at.push(h), onWork: (work, words = null) => news.push([work.state, words]), mode: () => mode, front: () => front, cardOf: () => card, through: (id) => through?.(id) || null, ...(place && { placeOf: (id, bring) => place(made.app, bring, id) }), waits: { ask: 60, look: 1, settle: 1, ...wait }, onChange: (list) => { states.push(list.at(-1)); if (list.at(-1).state === 'asking' && reply !== null) setImmediate(() => { try { hands.answer(list.at(-1).id, reply); } catch { /* it was answered by words */ } }); } });
   const first = hands.start({ app: 'Notion', task, said, then: more.then }); for (let i = 0; i < 400 && hands.busy(); i += 1) await new Promise((ok) => setTimeout(ok, 5)); await new Promise((ok) => setImmediate(ok));
   rmSync(made.room, { recursive: true, force: true }); return { ...made.app, glances: hands.glances(), seen, states, minds, at, news, first, end: hands.list().at(-1), jobs: hands.list(), asked: states.filter((s) => s.state === 'asking').map((s) => s.question) };
 }
@@ -134,7 +134,7 @@ test('a browser is told where to go, and every app can be used by its menu bar',
 });
 
 test('what stood in the way is said, not only that it did not work', async () => {
-  for (const [problem, words] of [['disabled', /“Buy milk” is greyed out there/], ['no keyboard', /did not take the keyboard/], ['secret', /password or a secret/], ['front', /Press Use on the card/]]) assert.match((await doing([(i) => `press ${no(i, 'Buy milk')}`], { said: 'tick milk', refuses: () => problem })).end.say, words, problem);
+  for (const [problem, words] of [['disabled', /“Buy milk” is greyed out there/], ['no keyboard', /did not take the keyboard/], ['secret', /password or a secret/], ['front', /does that only in front of the board. You can allow it in Settings/]]) assert.match((await doing([(i) => `press ${no(i, 'Buy milk')}`], { said: 'tick milk', refuses: () => problem })).end.say, words, problem);
   assert.equal(whyStuck([], 'Notion'), 'The board found no way to do that in Notion'); assert.match((await doing(['done "x"'], { said: 'x', secret: true })).seen[0], /holds passwords or the like/);
 });
 
@@ -163,6 +163,25 @@ test('of a window only what is new is told, and all of it when nearly everything
 test('what comes of it can be used for the next part, and the board knows later what the window showed', async () => {
   const r = await doing(['done "Two tasks are open: Buy milk and Call Ada"'], { said: 'write my open tasks on a note', task: 'find the open tasks', then: 'put them on a note', card: { id: 'c', title: 'Notion', mac: 'Notion' } });
   assert.deepEqual([r.end.then, r.end.say], ['put them on a note', 'Two tasks are open: Buy milk and Call Ada']); assert.match(r.seen[0], /used right after for this[^\n]*: put them on a note/); assert.match(r.glances.get('c').text, /Buy milk/);
+});
+
+test('what an app hears only in front is done there, after a yes, and it goes back behind the board', async () => {
+  // Like CapCut: behind the board it hears no shortcut, and it says so.
+  const refuses = (s, app) => { if (s.do !== 'key') return null; if (!s.drive) return { problem: 'no keyboard', ignored: true }; app.tasks.push([`cut ${app.tasks.length}`, false]); return null; }; const cut = ['key cmd+b\nkey cmd+b', 'done "Cut it twice"']; const keys = (r) => r.calls.filter((c) => c.step?.do === 'key').map((c) => Boolean(c.step.drive)); const backs = (r) => r.calls.filter((c) => c.do === 'back').length;
+  const yes = await doing(cut, { said: 'cut it twice', refuses, reply: true }); assert.deepEqual(yes.asked, ['This step needs Notion in front for a moment, with your real mouse and keyboard. All right?']); assert.ok(yes.states.find((s) => s.state === 'asking').always, 'they can say yes for good'); assert.ok(!('always' in yes.end));
+  assert.deepEqual(keys(yes), [false, true, true], 'it is tried behind the board only once'); assert.deepEqual([yes.end.state, backs(yes)], ['done', 1]); assert.match(yes.seen[1], /Done: pressed the key cmd\+b, in front/); const order = yes.calls.map((c) => (c.do === 'back' ? 'back' : c.step?.drive ? 'front' : 'x')); assert.ok(order.indexOf('back') > order.lastIndexOf('front'));
+  const on = await doing(cut, { said: 'cut it twice', refuses, front: 'on' }); assert.deepEqual([on.asked, keys(on), on.end.state], [[], [false, true, true], 'done']);
+  // Without a yes nothing comes to the front, and Claude hears why.
+  for (const more of [{ front: 'off' }, { reply: false }]) { const r = await doing([cut[0], (i) => { assert.match(i, /only in front of the board, and the person does not want that/); return 'front key cmd+b'; }, 'error "It needs to be in front for that"'], { said: 'cut it', refuses, ...more }); assert.ok(!keys(r).includes(true)); assert.equal(backs(r), 0); assert.equal(r.asked.length, more.front ? 0 : 1, 'asked once'); assert.equal(r.end.state, 'failed'); }
+  // It has surely arrived there. So it is not done twice when no word tells of it, and "done" is believed.
+  const mute = await doing(['front key cmd+z', (i) => { assert.match(i, /has surely got the last step[^\n]*Do not do it again/); assert.match(i, /no picture of this window, and none will come\. The person has not allowed pictures/); return 'done "Undid it"'; }], { said: 'undo that', front: 'on', picture: async () => ({ why: 'not allowed' }), card: { id: 'c', title: 'Notion', mac: 'Notion' } }); assert.deepEqual([mute.end.state, mute.end.say, keys(mute), mute.minds.length], ['done', 'Undid it', [true], 1]);
+  // A press in front may have hit nothing, so there the board still wants to see something.
+  const miss = await doing([(i) => `front press ${no(i, 'Open the calendar')}`, 'done "It is open"'], { said: 'open the calendar', front: 'on' }); assert.equal(miss.end.state, 'failed');
+  // Claude may want it by itself. A menu it opened there stays for the next answer, and while the board asks something nothing lies in front of the question.
+  let list = 0; const menu = await doing([(i) => { list = no(i, 'Delete list'); return `front menu ${no(i, 'Call Ada')}`; }, () => `front press ${list}`, 'done "Gone"'], { said: 'tidy up', front: 'on', reply: true }); const at = menu.calls.map((c) => (c.do === 'back' ? 'back' : c.step ? `${c.step.do}${c.step.drive ? ' in front' : ''}` : '')).filter(Boolean); assert.deepEqual(at, ['menu in front', 'back', 'press in front', 'back']); assert.deepEqual(menu.asked, ['Press “Delete list” in Notion?']);
+  // What such an app may have taken is not done a second time by itself.
+  assert.deepEqual(keys(await doing(['key cmd+b', 'error "It did nothing"'], { said: 'cut it', front: 'on', refuses: () => 'no keyboard' })).includes(true), false);
+  const step = (line) => lineStep(line, () => ({ role: 'AXButton', name: 'Send', nth: 0, types: line.includes('type') })); assert.deepEqual(wire(step('front key cmd+b')), { do: 'key', key: 'b', with: ['cmd'], drive: true }); assert.deepEqual(wire(step('final front press 1')), { do: 'press', role: 'AXButton', name: 'Send', nth: 0, drive: true }); assert.equal(deedOf(step('front final press 1')), 'send'); assert.ok(!wire(step('front type 1 "x"')).drive); assert.equal(step('front of the box'), null);
 });
 
 test('stop ends it at once, also while it asks and while Claude thinks', async () => {
@@ -262,7 +281,7 @@ test('what is about the board stays with the board', () => {
   assert.ok(!read('mark these tasks as done').some(Array.isArray), 'nobody is busy with an app'); assert.ok(!read('mark these tasks as done in Notion', { holds: false }).some(Array.isArray)); assert.ok(!read('mark these as done in Notion', { by: 'claude' }).some(Array.isArray));
 });
 test('yes and no answer a question of the board, anything else is a new wish', () => {
-  for (const said of ['yes', 'Yes, do it.', 'ok', 'yeah go ahead', 'Send it!', 'sure']) assert.equal(yesOrNo(said), true, said); for (const said of ['no', "No, don't.", 'cancel', 'stop', 'never mind', 'wait']) assert.equal(yesOrNo(said), false, said); for (const said of ['yes and add a note', 'zoom in', '', 'no, the website', 'okay open Notion']) assert.equal(yesOrNo(said), null, said);
+  for (const said of ['yes', 'Yes, do it.', 'ok', 'yeah go ahead', 'Send it!', 'sure']) assert.equal(yesOrNo(said), true, said); for (const said of ['no', "No, don't.", 'cancel', 'stop', 'never mind', 'wait']) assert.equal(yesOrNo(said), false, said); for (const said of ['always', 'Yes, always.', 'always allow it', 'do it every time']) assert.equal(yesOrNo(said), 'always', said); for (const said of ['always show the weather', 'yes and add a note', 'zoom in', '', 'no, the website', 'okay open Notion']) assert.equal(yesOrNo(said), null, said);
 });
 
 test('in a picture it drags, scrolls at a place, holds the pointer still and presses a key many times', () => {
