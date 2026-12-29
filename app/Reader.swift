@@ -793,7 +793,7 @@ final class Part {
     }
     /// The words in it by which it is known again. What somebody typed, and whether something is ticked, may change meanwhile.
     func sign(byValue: Bool = false) -> String {
-        let said = types ? [own, node["h"] as? String ?? "", byValue ? node["v"] as? String ?? "" : ""] : hasState ? [own] : [own, node["v"] as? String ?? ""]
+        let own = unclassed(self.own), said = types ? [own, node["h"] as? String ?? "", byValue ? node["v"] as? String ?? "" : ""] : hasState ? [own] : [own, unclassed(node["v"] as? String ?? "")] // it is read once more as the app says it
         return ([role] + said + (types ? [] : kids.map { $0.sign(byValue: byValue) })).filter { !$0.isEmpty && $0 != "Group" }.joined(separator: "\n")
     }
     /// Gives the marks out, in the order in which it is read, and says which thing got which.
@@ -840,9 +840,11 @@ func drawn(_ tree: [String: Any], _ pressable: Int, _ mark: (Int, String) -> Int
     return go(tree)
 }
 /// Such an app also says where its things lie, and for the clips of a film that says more than any word. So everything in it that has a name or a value gets its place, `box` says which.
+/// A name comes without the class that the programmer wrote before it.
 func withPlaces(_ tree: [String: Any], in whole: CGRect, _ box: (Int) -> CGRect?) -> [String: Any] {
     func go(_ node: [String: Any], _ isTop: Bool) -> [String: Any] {
         var out = node; if let kids = node["k"] as? [[String: Any]] { out["k"] = kids.map { go($0, false) } }; if isTop { return out }
+        for key in node["x"] as? String == "type" ? ["t", "d"] : ["t", "d", "v"] { if let text = node[key] as? String { out[key] = unclassed(text) } } // what stands in a box is somebody's own
         if node["t"] != nil || node["d"] != nil || node["v"] != nil || node["#"] != nil, let at = node["@"] as? Int, let its = box(at) { out["f"] = part(its, of: whole) }; return out
     }
     return go(tree, true)
@@ -852,6 +854,8 @@ func part(_ box: CGRect, of whole: CGRect) -> [NSDecimalNumber]? {
     let its = box.intersection(whole); if its.isNull || its.width <= 0 || its.height <= 0 || whole.width <= 0 || whole.height <= 0 { return nil }
     return [(its.minX - whole.minX) / whole.width, (its.minY - whole.minY) / whole.height, its.width / whole.width, its.height / whole.height].map { NSDecimalNumber(string: String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), Double($0))) }
 }
+/// "MTLSTextP:Two" is "Two". "TODO: call", "Note: x" and an address stay as they are.
+func unclassed(_ text: String) -> String { return text.replacingOccurrences(of: "^[A-Z]{2}[A-Za-z]*:(?=[^\\s/])", with: "", options: .regularExpression) }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
 struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = []; var line: [[Double]] = [], times = 1 } // `to`: where a drag ends, one or none

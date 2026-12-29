@@ -75,11 +75,13 @@ if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(pa
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
+out["unclassed"] = ["MTLSTextP:Two", "MTLSText:AB:c", "TODO: call", "Note: x", "HTTP://a.b", "AB2:x", "One", "VE:", "10:30"].map(unclassed)
 func dressed(_ json: String, _ presses: Int) -> Any { // the tree of a window of 200 by 100 at 100,50, as it is sent. "@" is the place of the thing in this list
     let tree = (try! JSONSerialization.jsonObject(with: Data(json.utf8))) as! [String: Any], boxes = [CGRect(x: 100, y: 50, width: 200, height: 100), CGRect(x: 120, y: 60, width: 50, height: 20), CGRect(x: 280, y: 140, width: 60, height: 30), CGRect(x: 400, y: 60, width: 10, height: 10)], whole = boxes[0]; var n = 100
     let own = drawn(tree, presses) { _, _ in n += 1; return n }, top = Part(own.map { withPlaces($0, in: whole) { boxes[$0] } } ?? tree); top.call(); return top.mark(Count()) { _, _, _, _ in }
 }
 out["dressed"] = [0, 9].map { dressed(##"{"r":"Window","t":"AB:film","@":0,"k":[{"r":"StaticText","d":"MTLSTextP:Two","@":1},{"r":"StaticText","d":"MTLSText:Two","v":"MTLSText:Two","@":2},{"r":"StaticText","v":"far","@":3},{"r":"TextField","t":"VEBox:title","v":"AB:c","x":"type","#":0,"@":1},{"r":"Group","@":1,"k":[]}]}"##, $0) }
+out["signed"] = [Part(["r": "StaticText", "d": "MTLSTextP:Two"]).sign(), Part(["r": "StaticText", "d": "Two"]).sign()]
 out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map(Seat.leaps)
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
@@ -282,11 +284,12 @@ test('what came of a step is also seen in a window that says little, and a comma
   assert.match(code, /else if seat\.leaps \{ for it in window\.all\.prefix\(800\) where !window\.hidden\.contains.*frame\(it\)/, 'the place and the length of every clip, and nothing of a secret');
   const pick = code.slice(code.indexOf('func pick(_ path: [String]'), code.indexOf('/// A place without a name')); assert.ok(pick.indexOf('Trace(seat, window, nil) : nil') > 0 && pick.indexOf('Trace(seat, window, nil) : nil') < pick.indexOf('kAXPressAction')); assert.match(pick, /Trace\(seat, window, nil\) != was \}\) \{ return \("no keyboard", nil\) \}/);
 });
-test('an app that draws itself also tells where its things lie', { skip }, () => {
-  const got = run({});
+test('an app that draws itself also tells where its things lie, and their names come without the class before them', { skip }, () => {
+  const got = run({}); assert.deepEqual(got.unclassed, ['Two', 'AB:c', 'TODO: call', 'Note: x', 'HTTP://a.b', 'AB2:x', 'One', 'VE:', '10:30']);
   const [own, usual] = got.dressed; assert.equal(own.t, 'AB:film', 'the title of the window stays'); assert.equal(own.f, undefined);
-  assert.deepEqual(own.k.map(k => [k.p, k.n, k.f]), [['MTLSTextP:Two', 0, [0.1, 0.1, 0.25, 0.2]], ['MTLSText:Two', 0, [0.9, 0.9, 0.1, 0.1]], [undefined, undefined, undefined], ['VEBox:title', 0, [0.1, 0.1, 0.25, 0.2]], [undefined, undefined, undefined]], 'cut to the window, and none outside of it');
+  assert.deepEqual(own.k.map(k => [k.p, k.n, k.f]), [['Two', 0, [0.1, 0.1, 0.25, 0.2]], ['Two', 1, [0.9, 0.9, 0.1, 0.1]], [undefined, undefined, undefined], ['title', 0, [0.1, 0.1, 0.25, 0.2]], [undefined, undefined, undefined]], 'cut to the window, and none outside of it');
   assert.equal(own.k[3].v, 'AB:c', 'what somebody wrote is not touched'); assert.doesNotMatch(JSON.stringify(usual), /"f":/); assert.deepEqual([usual.k[0].d, usual.k[3].p], ['MTLSTextP:Two', 'VEBox:title'], 'an ordinary app says what it always said');
+  assert.equal(got.signed[0], got.signed[1], 'and it is known again by its new name');
 });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
