@@ -1165,6 +1165,15 @@ final class Hands {
     }
 }
 
+/// What was in front before an app came there by itself. Once more when the app does it twice, as long as nobody turned to something else.
+func returnTo(_ was: NSRunningApplication?, from pid: pid_t) {
+    let front = { NSWorkspace.shared.frontmostApplication?.processIdentifier }; guard let was, was.processIdentifier != pid, !was.isTerminated else { return }
+    for tried in 0..<6 where front() == pid {
+        if tried % 2 == 0 { was.activate() } else if let its = was.bundleURL { open(its, front: true, wait: 1) }
+        if soon(0.3, { front() == was.processIdentifier }) { _ = soon(0.4) { front() == pid } }
+    }
+}
+
 var did: [[String: Any]] = [] // how each step went
 /// Reads an app, does the steps one after the other, and answers with how each one went and what the app shows then.
 func work(_ app: NSRunningApplication, _ element: AXUIElement, _ id: String, _ name: String, _ host: String?, _ here: ([Window]) -> [Window], _ listen: () -> Void, _ born: Date, _ steps: [Step], _ forward: @escaping () -> Void) -> Never {
@@ -1396,7 +1405,8 @@ final class Seat {
     var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
     var acted = -1.0, began = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
     var keyed: UInt32? // the window that was given the keyboard, though the app is not in front
-    let leaps: Bool // it comes to the front by itself as soon as it hears that it is in use
+    private(set) var leaps: Bool // it comes to the front by itself as soon as it hears that it is in use
+    private var sent = -1.0, isWatched = false, leapt = false, cleared: Set<UInt32> = [] // whether it did so once, and the windows where it turned out to be something else
     private let lock = NSLock(); private var moved = -1.0, drew = -1.0, menus = 0, observer: AXObserver?
     // The card's window that the requests are about now, 0 without one; what was there when its task began; and what the last look at each card came across.
     private(set) var card: UInt32 = 0; private var before: [UInt32: Before] = [:], looks: [UInt32: Look] = [:], elements: [UInt32: AXUIElement] = [:], came: [UInt32: (since: Double?, isTold: Bool)] = [:]
@@ -1616,9 +1626,27 @@ final class Seat {
         guard boxes.contains(value(it, kAXRoleAttribute) as? String ?? ""), let its = frame(it), let whole = frame(window) else { return false }; return whole.insetBy(dx: -2, dy: -2).contains(its)
     }
     static func has(_ window: AXUIElement, _ now: AXUIElement) -> Bool { return isIn(now, window) || isOver(now, window) }
-    /// The apps that do so: CapCut's editor. Over the board that window would lie on top of everything, so these are not told. The mouse works in them all the
+    /// The apps that do so, such as CapCut's editor. Over the board that window would lie on top of everything, so these are not told. The mouse works in them all the
     /// same, and letters in a box that was clicked into. Only what is a shortcut of the whole window waits until it is really in front.
-    static func leaps(_ id: String) -> Bool { return ["com.lemon.lvoverseas"].contains(id.lowercased()) }
+    /// Any other app is noticed the first time it does it, and is known from then on.
+    static func leaps(_ id: String, _ kept: UserDefaults = .standard) -> Bool { let id = id.lowercased(); return id == "com.lemon.lvoverseas" || (kept.stringArray(forKey: "leaps") ?? []).contains(id) }
+    static func learn(_ id: String, _ kept: UserDefaults = .standard) { let id = id.lowercased(); if !leaps(id, kept) { kept.set((kept.stringArray(forKey: "leaps") ?? []) + [id], forKey: "leaps") } }
+    /// Looks for a moment whether the app comes to the front now that it was told. Then what was in front comes back at once.
+    private func watchLeap(_ was: NSRunningApplication?) {
+        lock.lock(); let isOn = isWatched; isWatched = true; lock.unlock(); if isOn { return }
+        Thread.detachNewThread { [self] in
+            let came = soon(0.8) { self.isFront } && !isPerson(idle: untouched(), sinceOwn: awake() - sent); if came { returnTo(was, from: pid) }
+            lock.lock(); isWatched = false; if came { leapt = true }; lock.unlock()
+        }
+    }
+    var isSuspect: Bool { lock.lock(); defer { lock.unlock() }; return leapt || isWatched }
+    /// What came after a step may have come from the step. So it is told once more with nothing else going on: only when it comes to the front again it is one of these.
+    func prove() {
+        lock.lock(); let isOpen = leapt && !isWatched; if isOpen { leapt = false }; lock.unlock(); guard isOpen, !leaps, !isFront, let window = shown.first(where: { !$0.isMenu })?.element, let number = number(window) else { return }
+        rest(); usleep(150_000); let from = awake(), was = NSWorkspace.shared.frontmostApplication; if isFront { return }; cleared.insert(number) // so that nothing else watches now
+        guard give(window) else { return }; let came = soon(0.8) { self.isFront }; if untouched() < awake() - from { cleared.remove(number); return } // it was the person, or cannot be told
+        if came { leaps = true; keyed = nil; Seat.learn(id); returnTo(was, from: pid) }
+    }
     /// Whether a window takes the mouse now.
     func takesMouse(_ window: AXUIElement) -> Bool { return leaps && !isFront ? number(window) != nil : give(window) }
     /// Gives a window the keyboard within its app, as far as that app knows. On the screen nothing changes, and the person's own app keeps theirs.
@@ -1628,8 +1656,9 @@ final class Seat {
         if (isFront || keyed == to) && has() { return true }; if leaps { return false }
         guard let post = Inner.record, let find = Inner.process else { return false }
         var who = [UInt8](repeating: 0, count: 8); if find(pid, &who) != 0 { return false }
+        let was = cleared.contains(to) || isFront ? nil : NSWorkspace.shared.frontmostApplication // it may be there before this has ended
         if let old = element(top, kAXFocusedWindowAttribute).flatMap(number), old != to { _ = post(who, record(13, old, 2)); usleep(20_000) }
-        for _ in 0..<2 { if post(who, record(13, to, 1)) == 0, post(who, record(1, to)) == 0, post(who, record(2, to)) == 0, soon(0.25, has) { keyed = to; return true } }
+        for _ in 0..<2 { if post(who, record(13, to, 1)) == 0, post(who, record(1, to)) == 0, post(who, record(2, to)) == 0, soon(0.25, has) { keyed = to; if was != nil { watchLeap(was) }; return true } }
         return false
     }
     /// The app learns that it is not in use any more. Not when it really is by now.
@@ -1637,7 +1666,7 @@ final class Seat {
         guard let was = keyed else { return }; keyed = nil; if isFront { return }
         var who = [UInt8](repeating: 0, count: 8); if let post = Inner.record, let find = Inner.process, find(pid, &who) == 0 { _ = post(who, record(13, was, 2)) }
     }
-    func send(_ event: CGEvent?) { guard let event else { return }; if let post = Inner.post { event.setIntegerValueField(CGEventField(rawValue: 40)!, value: Int64(pid)); post(pid, event) } else { event.postToPid(pid) } }
+    func send(_ event: CGEvent?) { guard let event else { return }; sent = awake(); if let post = Inner.post { event.setIntegerValueField(CGEventField(rawValue: 40)!, value: Int64(pid)); post(pid, event) } else { event.postToPid(pid) } }
     private static var gesture = Int64(getpid())
     /// A mouse whose events go to one window only. The real pointer stays where it is.
     func mouse(_ window: UInt32, _ frame: CGRect, with held: CGEventFlags = []) -> Mouse {
@@ -2224,9 +2253,9 @@ final class Desk {
     }
     func work() -> Never {
         while true { autoreleasepool {
-            guard let (said, round) = jobs.next(5) else { tidyUp(); return }
+            guard let (said, round) = jobs.next(seats.values.contains { $0.isSuspect } ? 0.5 : 5) else { for seat in seats.values { seat.prove() }; tidyUp(); return }
             let n = said["n"] as? Int ?? 0, from = awake(); var out = said["do"] as? String == "act" ? act(said, n, round) : see(said, round)
-            if said["do"] as? String == "warm" { return }; out["n"] = n; out["took"] = Int((awake() - from) * 1000); line.tell(out)
+            if said["do"] as? String == "warm" { return }; out["n"] = n; out["took"] = Int((awake() - from) * 1000); line.tell(out); for seat in seats.values { seat.prove() }
         } }
     }
     /// An app that has not been worked in for a while is told that it is not in use, and later it need not describe its page any more.

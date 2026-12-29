@@ -82,7 +82,9 @@ func dressed(_ json: String, _ presses: Int) -> Any { // the tree of a window of
 }
 out["dressed"] = [0, 9].map { dressed(##"{"r":"Window","t":"AB:film","@":0,"k":[{"r":"StaticText","d":"MTLSTextP:Two","@":1},{"r":"StaticText","d":"MTLSText:Two","v":"MTLSText:Two","@":2},{"r":"StaticText","v":"far","@":3},{"r":"TextField","t":"VEBox:title","v":"AB:c","x":"type","#":0,"@":1},{"r":"Group","@":1,"k":[]}]}"##, $0) }
 out["signed"] = [Part(["r": "StaticText", "d": "MTLSTextP:Two"]).sign(), Part(["r": "StaticText", "d": "Two"]).sign()]
-out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map(Seat.leaps)
+out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map { Seat.leaps($0) }
+do { let name = "local.trial.\\(UUID().uuidString)", kept = UserDefaults(suiteName: name)!; Seat.learn("org.example.One", kept); Seat.learn("org.example.one", kept); Seat.learn("com.lemon.lvoverseas", kept); Seat.learn("org.example.two", kept)
+    out["learnt"] = [kept.stringArray(forKey: "leaps") ?? [], [Seat.leaps("org.example.ONE", kept), Seat.leaps("org.example.three", kept)]]; kept.removePersistentDomain(forName: name) }
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
@@ -276,6 +278,9 @@ test('a window counts as unseen only when others cover all of it', { skip }, () 
 test('an app that comes forward when it hears that it is in use is not told, and takes the mouse and the letters of a box all the same', { skip }, () => {
   assert.deepEqual(run({}).leaps, [true, true, false, false]); const part = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, code.indexOf(from)));
   const give = part('func give(', 'func rest('); assert.ok(give.indexOf('if leaps { return false }') > 0 && give.indexOf('if leaps { return false }') < give.indexOf('post(who'), 'before the first record');
+  assert.deepEqual(run({}).learnt, [['org.example.one', 'org.example.two'], [true, false]], 'one that was noticed is kept, once');
+  assert.ok(give.indexOf('NSWorkspace.shared.frontmostApplication') < give.indexOf('post(who'), 'what was in front is known before it is told');
+  const prove = part('func prove()', 'static func isOver('); assert.match(prove, /untouched\(\) < awake\(\) - from \{ [^\n]*return \}.*\n\s+if came \{ leaps = true/, 'only by itself, a second time, and not while the person does something');
   const reach = part('final class Reach', 'struct Trace'); assert.equal(reach.split('takesMouse(').length + reach.split('map(seat.takesMouse)').length, 6, 'the mouse and the wheel, everywhere');
   const type = part('func type(_ given: String, add: Bool, into thing: Thing, _ window: Window, look', 'private func caret('); assert.equal(type.split('hand.put(').length, 4); assert.match(type, /!thing\.web && !seat\.leaps \{ if let done = hand\.put/); assert.match(type, /if !seat\.leaps \{ how = "ax"/, 'such a box only looks as if it took what is put into it');
   const key = reach.slice(reach.indexOf('func key(_ step')); assert.match(key, /!seat\.isFront && box\(in: window\) != nil; guard straight \|\| seat\.give/); assert.match(key, /!straight, step\.with\.contains\("cmd"\), let item/, 'in a box a shortcut is for the box');
