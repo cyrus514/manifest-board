@@ -87,6 +87,20 @@ out["signed"] = [Part(["r": "StaticText", "d": "MTLSTextP:Two"]).sign(), Part(["
 out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map { Seat.leaps($0) }
 do { let name = "local.trial.\\(UUID().uuidString)", kept = UserDefaults(suiteName: name)!; Seat.learn("org.example.One", kept); Seat.learn("org.example.one", kept); Seat.learn("com.lemon.lvoverseas", kept); Seat.learn("org.example.two", kept)
     out["learnt"] = [kept.stringArray(forKey: "leaps") ?? [], [Seat.leaps("org.example.ONE", kept), Seat.leaps("org.example.three", kept)]]; kept.removePersistentDomain(forName: name) }
+// The real pointer, with everything it would send written down. "ends": what happens once that many events have gone out.
+func borrowed(_ act: String, _ line: [CGPoint], twice: Bool = false, right: Bool = false, ends: (after: Int, how: String)? = nil) -> [String: Any] {
+    let m = Mouse(); var all: [String] = [], now = home, keys: UInt32 = 0, busy = false, there = true, stop = false, wheel = 0; let names: [CGEventType: String] = [.mouseMoved: "move", .leftMouseDown: "down", .leftMouseDragged: "drag", .leftMouseUp: "up", .rightMouseDown: "right down", .rightMouseUp: "right up"]
+    m.send = { kind, p, times in all.append("\\(names[kind]!) \\(at(p))"); now = p }; m.put = { all.append("put \\(at($0))") }; mouse = m
+    let check = { if let ends, all.count >= ends.after { switch ends.how { case "moved": now = CGPoint(x: 700, y: 700); case "key": keys = 1; case "busy": busy = true; case "gone": there = false; case "end": stop = true; m.end(); case "stop": stop = true; default: break } } }
+    if ends?.after == 0 { check() }
+    let watch = Watch(at: home, used: 0, pointer: { now }, count: { keys }, isBusy: { busy }, isThere: { there }, isStopped: { stop }, sent: check)
+    let bad = gesture(act, line, way(along: line), right: right, twice: twice, back: home, watch, pace: 0) { i in if i >= 8 { return false }; wheel += 1; return true }
+    return ["bad": bad ?? "", "first": Array(all.prefix(3)), "last": Array(all.suffix(2)), "ups": all.filter { $0.contains("up ") }.count, "downs": all.filter { $0.contains("down ") }.count, "count": all.count, "wheel": wheel]
+}
+out["borrowed"] = [borrowed("click", [a]), borrowed("click", [a], twice: true), borrowed("click", [a], right: true), borrowed("hover", [a]), borrowed("scroll", [a]), borrowed("drag", [a, b]), borrowed("drag", [a, home, b])]
+out["given up"] = ["moved", "key", "busy", "gone", "stop", "end"].map { borrowed("drag", [a, b], ends: (6, $0)) }
+out["not begun"] = ["moved", "key", "busy", "gone", "stop"].map { borrowed("click", [a], ends: (0, $0)) }; out["let go early"] = ["moved", "busy", "stop", "end"].map { borrowed("click", [a], ends: (2, $0)) }
+out["drives"] = [#"{"do":"click","x":0.5,"y":0.5,"drive":true}"#, #"{"do":"click","x":0.5,"y":0.5}"#, #"{"do":"click","drive":"yes"}"#].map { stepsIn("[" + $0 + "]")![0].drive }
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
@@ -208,7 +222,7 @@ test('the mouse button never stays down, and what is stopped is let go where it 
 });
 test('keys go to the one app only, and a click only where the thing itself is', () => {
   const acting = code.slice(code.indexOf('// MARK: Acting'), code.indexOf('// MARK: Staying')).replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(acting, /NSAppleScript|NSPasteboard|URLSession|Process\(/); assert.equal(acting.match(/keyboardEventSource/g).length, 2); assert.match(acting, /event\.postToPid\(pid\)/);
+  assert.doesNotMatch(acting, /NSAppleScript|NSPasteboard|URLSession|Process\(/); assert.equal(acting.match(/keyboardEventSource/g).length, 3); assert.match(acting, /event\.postToPid\(pid\)/);
   const part = (from, to) => acting.slice(acting.indexOf(from), acting.indexOf(to)); assert.match(part('private func middle(', 'func click('), /isIn\(hit, thing\.element\) else \{ return nil \}/);
   for (const body of [part('func click(', 'func drag(_ thing'), part('func drag(_ thing', 'func state(')]) { // each looks before it presses
     const down = body.indexOf('mouse.down('); assert.ok(down > 0); for (const look of ['bring(window)', 'middle(thing)', 'if isBusy { return "person" }', 'has(window)']) assert.ok(body.indexOf(look) > 0 && body.indexOf(look) < down, look);
@@ -263,12 +277,12 @@ test('nothing is written while a button or a tick box has the keyboard, because 
 test('after the command for something new, the next words wait for its window', { skip }, () => {
   assert.deepEqual(run({}).new, [true, false, false], 'by its shortcut, which is the same in every language');
   const act = code.slice(code.indexOf('private func act('), code.indexOf('private func say(_ seat')); const wait = act.slice(act.indexOf('if bad2 == nil, reach.asksNew')); assert.match(wait, /^.*\n.*\n\s+if soon\(1\.5, \{ seat\.hasNew\(\).*look\(\)/, 'it waits, and then looks');
-  assert.match(act, /if seat\.hasNew\(\) \{ look\(\) \}; return near\(\)\.first/, 'and any other window that came is seen before the next step'); assert.equal(code.split('asksNew = ').length, 4, 'from the keyboard and from the menu');
+  assert.match(act, /if seat\.hasNew\(\) \{ look\(\) \}; return near\(\)\.first/, 'and any other window that came is seen before the next step'); assert.equal(code.split('asksNew = ').length, 5, 'from the keyboard, also in front, and from the menu');
 });
 test('the terminal inside another app is known, and Return there waits for a yes', { skip }, () => {
   assert.deepEqual(run({}).terminal, [true, false, false]); assert.deepEqual(run({}).runs, [true, true, true, false, false, false], 'every way to end a line, only there, and not once it was allowed');
   for (const [from, to] of [['final class Hands', '// MARK: Staying'], ['// MARK: Staying', '// MARK: Starting']]) { const part = code.slice(code.indexOf(from), code.indexOf(to)); const key = part.slice(part.search(/func key\(_ step: Step/)); assert.ok(key.indexOf('return "runs"') > 0 && key.indexOf('return "runs"') < key.indexOf('flags(step.with)'), from); }
-  assert.equal(code.split('return "one line"').length, 3, 'and several lines at once are never written there');
+  assert.equal(code.split('return "one line"').length, 4, 'and several lines at once are never written there');
 });
 test('letters wait for the box in which something new gets its name, and never go to the list around it', { skip }, () => {
   assert.deepEqual(run({}).listing, [true, true, true, false, false, false]);
@@ -304,6 +318,21 @@ test('a clip put on another one of its row is taken and let go by the same end o
 test('nothing is pressed while an app says that all its buttons lie in one place', { skip }, () => {
   assert.deepEqual(run({}).piled, [true, false, false]); const reach = code.slice(code.indexOf('final class Reach')), middle = reach.slice(reach.indexOf('private func middle('), reach.indexOf('private func click(_ thing')); assert.ok(middle.indexOf('isPiled(') > 0 && middle.indexOf('isPiled(') < middle.indexOf('let point = '));
   const see = code.slice(code.indexOf('private func see('), code.indexOf('private func belonging(')); assert.ok(see.indexOf('where isMoving()') > 0 && see.indexOf('where isMoving()') < see.indexOf('seat.base = all'), 'and no such place is told');
+});
+test('the real pointer does one gesture, and lets go once and for all when the person touches the Mac or it is stopped', { skip }, () => {
+  const got = run({}), of = (all, ...keys) => all.map(one => keys.map(k => one[k])); assert.deepEqual(got.drives, [true, false, false], 'only when the board says so');
+  assert.deepEqual(of(got.borrowed, 'bad', 'downs', 'ups', 'wheel'), [['', 1, 1, 0], ['', 2, 2, 0], ['', 1, 1, 0], ['', 0, 0, 0], ['', 0, 0, 8], ['', 1, 1, 0], ['', 1, 1, 0]]);
+  assert.deepEqual(got.borrowed[0].first, ['move 10,10', 'down 10,10', 'up 10,10']); assert.deepEqual(got.borrowed[5].last, ['drag 130,70', 'up 130,70']); assert.deepEqual(got.borrowed[6].last, ['drag 130,70', 'up 130,70']);
+  assert.deepEqual(of(got['given up'], 'bad', 'downs', 'ups'), [['person', 1, 1], ['person', 1, 1], ['person', 1, 1], ['gone', 1, 1], ['stopped', 1, 1], ['stopped', 1, 1]]);
+  for (const one of got['given up'].slice(3, 5)) assert.deepEqual(one.last, ['drag 10,10', 'up 10,10'], 'it is let go where it went down, so nothing is dropped');
+  assert.deepEqual(got['given up'].slice(0, 3).map(one => one.last), [['up 10,10', 'put 700,700'], ['up 10,10', 'put 1,2'], ['up 10,10', 'put 1,2']], 'and the pointer is where the person has it'); assert.deepEqual(got['given up'][5].last, ['up 10,10', 'put 1,2']);
+  assert.deepEqual(of(got['not begun'], 'bad', 'count'), [['person', 0], ['person', 0], ['person', 0], ['gone', 0], ['stopped', 0]], 'then nothing is sent at all'); assert.deepEqual(of(got['let go early'], 'bad', 'downs', 'ups'), [['person', 1, 1], ['person', 1, 1], ['stopped', 1, 1], ['stopped', 1, 1]]);
+});
+test('a step in front is barred by all that bars it behind, and is never chosen by the reader', () => {
+  const part = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, code.indexOf(from))), drive = part('func drive(_ step: Step', 'private func tap(_ step'), tap = part('private func tap(_ step', 'What is cheap to ask');
+  assert.ok(drive.indexOf('hand.borrow(') > drive.indexOf('return "secret"')); assert.match(drive, /isBarred\(place, window\).*self\.hand\.isOnTop\(place, aim\.number\) \}\) else \{ return "gone" \}/); assert.ok(drive.indexOf('isBarred(') < drive.indexOf('hand.steer('), 'asked once the window is there');
+  assert.match(tap, /guard isFree/); assert.match(tap, /IsSecureEventInputEnabled/); assert.match(tap, /return "runs"/); assert.match(tap, /isBadAddress/); assert.match(tap, /asksForSecret/); assert.equal(code.split('reach.drive(').length, 3); assert.equal(code.split('case _ where step.drive: ').length, 3); assert.equal(code.split('"drive"').length, 3, 'read from the step, and said in the answer');
+  assert.match(part('func leave()', 'func hear('), /mouse\.end\(\); keying\.lock\(\); giveBack\(\)/, 'no key and no button is down when the reader ends'); assert.match(code, /if bad2 == "no keyboard", card, seat\.leaps, step\.act == "key", !step\.drive \{ out\["ignored"\] = true \}/);
 });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);

@@ -862,14 +862,14 @@ func isPiled(_ all: [(name: String, box: CGRect)]) -> Bool {
 func unclassed(_ text: String) -> String { return text.replacingOccurrences(of: "^[A-Z]{2}[A-Za-z]*:(?=[^\\s/])", with: "", options: .regularExpression) }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
-struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = []; var line: [[Double]] = [], times = 1 } // `to`: where a drag ends, one or none
+struct Step { let act: String, role: String, name: String, nth: Int, text: String, add: Bool, key: String, with: [String], way: String, mouse: Bool, twice: Bool, to: [Step]; var right = false, asked = false; var x = Double.nan, y = Double.nan; var url = "", tab = false, path: [String] = []; var line: [[Double]] = [], times = 1, drive = false } // `to`: where a drag ends, one or none
 func stepsIn(_ json: String) -> [Step]? {
     guard let all = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], all.count <= 40 else { return nil }
     return all.map(stepOf)
 }
 func stepOf(_ s: [String: Any]) -> Step {
     return Step(act: s["do"] as? String ?? "", role: s["role"] as? String ?? "", name: s["name"] as? String ?? "", nth: (s["nth"] as? NSNumber)?.intValue ?? 0, text: s["text"] as? String ?? "", add: s["add"] as? Bool ?? false, key: (s["key"] as? String ?? "").lowercased(), with: s["with"] as? [String] ?? [], way: s["way"] as? String ?? "", mouse: s["by"] as? String == "mouse", twice: s["twice"] as? Bool ?? false, to: (s["to"] as? [String: Any]).map { [stepOf($0)] } ?? [], right: s["right"] as? Bool ?? false, asked: s["asked"] as? Bool ?? false, x: (s["x"] as? NSNumber)?.doubleValue ?? .nan, y: (s["y"] as? NSNumber)?.doubleValue ?? .nan, url: s["url"] as? String ?? "", tab: s["tab"] as? Bool ?? false, path: (s["path"] as? [String] ?? []).prefix(8).map { String($0.prefix(200)) },
-        line: (s["line"] as? [[NSNumber]] ?? []).prefix(240).map { $0.map { $0.doubleValue } }, times: repeats.contains((s["key"] as? String ?? "").lowercased()) ? min(100, max(1, (s["times"] as? NSNumber)?.intValue ?? 1)) : 1)
+        line: (s["line"] as? [[NSNumber]] ?? []).prefix(240).map { $0.map { $0.doubleValue } }, times: repeats.contains((s["key"] as? String ?? "").lowercased()) ? min(100, max(1, (s["times"] as? NSNumber)?.intValue ?? 1)) : 1, drive: s["drive"] as? Bool ?? false)
 }
 /// Keys that may be pressed several times in one step: they only go somewhere, or take back letters.
 let repeats: Set<String> = ["up", "down", "left", "right", "pageup", "pagedown", "tab", "delete"]
@@ -978,6 +978,41 @@ func windowAt(_ point: CGPoint) -> [Int] {
 }
 /// How often a key or the wheel was used. During a drag nothing from here does that, so more of it is the person.
 func otherUse() -> UInt32 { return [CGEventType.keyDown, .flagsChanged, .scrollWheel].reduce(0) { $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1) } }
+
+/// What is watched while the real pointer is borrowed. The person comes first: as soon as they touch the mouse or a key, it is theirs.
+final class Watch {
+    var mine: [CGPoint], used: UInt32; let pointer: () -> CGPoint, count: () -> UInt32, isBusy: () -> Bool, isThere: () -> Bool, isStopped: () -> Bool, sent: () -> Void
+    init(at: CGPoint, used: UInt32, pointer: @escaping () -> CGPoint, count: @escaping () -> UInt32, isBusy: @escaping () -> Bool, isThere: @escaping () -> Bool, isStopped: @escaping () -> Bool, sent: @escaping () -> Void) { mine = [at]; self.used = used; self.pointer = pointer; self.count = count; self.isBusy = isBusy; self.isThere = isThere; self.isStopped = isStopped; self.sent = sent }
+    func went(_ to: CGPoint) { mine = [to, mine[0]]; sent() }
+    var wrong: String? { return isStopped() ? "stopped" : isElsewhere(pointer(), mine) || count() != used || isBusy() ? "person" : isThere() ? nil : "gone" }
+}
+/// One gesture of the real pointer. When anything is not as it was, the button goes up where it went down, and only once.
+func gesture(_ act: String, _ line: [CGPoint], _ path: (points: [CGPoint], pause: Double), right: Bool, twice: Bool, back: CGPoint, _ watch: Watch, pace: Double = 1, wheel: (Int) -> Bool) -> String? {
+    guard let a = line.first, let b = line.last else { return "gone" }; let rest = { (seconds: Double) -> Void in usleep(UInt32(seconds * pace * 1_000_000)) }
+    // Letting go takes the pointer to where the button went down. After that the person has it where they had it.
+    let quit = { (bad: String) -> String in let now = watch.pointer(), isTheirs = isElsewhere(now, watch.mine); if mouse.up() { watch.sent(); rest(0.03); if bad == "person" { mouse.put(isTheirs ? now : back) } }; return bad }
+    if let bad = watch.wrong { return bad }
+    if act == "hover" { for part in [CGFloat(4), 2, 0] { if let bad = watch.wrong { return bad }; let to = CGPoint(x: a.x - part, y: a.y); mouse.move(to: to); watch.went(to); rest(0.03) }; rest(0.4); return watch.wrong }
+    mouse.move(to: a); watch.went(a); rest(0.04); if let bad = watch.wrong { return bad }
+    if act == "scroll" { var i = 0; while wheel(i) { i += 1; watch.sent(); rest(0.015); watch.used = watch.count(); if let bad = watch.wrong { return bad } }; return nil }
+    if act != "drag" {
+        for times in twice ? [1, 2] : [1] {
+            if let bad = watch.wrong { return bad }; guard mouse.down(a, back: back, right: right, times: times) else { return "stopped" }
+            watch.sent(); rest(0.03); if let bad = watch.wrong { return quit(bad) }; guard mouse.up(a) else { return "stopped" }; watch.sent(); rest(0.04)
+        }
+        return nil
+    }
+    guard mouse.down(a, back: back) else { return "stopped" }; watch.sent(); rest(line.count == 2 ? 0.15 : 0.03)
+    for point in path.points + Array(repeating: b, count: line.count == 2 ? 4 : 1) { // the last ones are the rest over it
+        if let bad = watch.wrong { return quit(bad) }; guard mouse.drag(to: point) else { return "stopped" }; watch.went(point); rest(point == b ? 0.06 : path.pause)
+    }
+    if let bad = watch.wrong { return quit(bad) }; guard mouse.up(b) else { return "stopped" }; watch.sent(); rest(0.06); return nil
+}
+/// Held while a key is down, so that nothing ends in between.
+let keying = NSLock()
+/// The app that was in front before a step, and the one that is there for it. When the reader ends in the middle, the first one still comes back.
+var lent: (was: NSRunningApplication, to: pid_t)?
+func giveBack() { guard let lent else { return }; for _ in 0..<5 { if NSWorkspace.shared.frontmostApplication?.processIdentifier == lent.to { lent.was.activate() }; usleep(80_000) } }
 
 /// Does the steps of one task in one app. First by asking the app, which moves nothing. A real click or key only when that does not work or the step asks for it, only in the window
 /// that was read, and never while the person uses the mouse or the keyboard. What an app has taken is not done a second time: it may have sent something.
@@ -1161,6 +1196,46 @@ final class Hands {
             if soon(0.15, { abs(((value(best.bar, kAXValueAttribute) as? NSNumber)?.doubleValue ?? was) - was) > 0.0001 }) { return true }
         }
         return false
+    }
+    // MARK: For a card, when the person has allowed it
+
+    /// Brings one window to the front for one step, and then the app that was in front before. Nothing is held down when it returns.
+    func borrow(_ window: Window, _ isStopped: () -> Bool, _ work: () -> Bad?) -> Bad? {
+        if isStopped() { return "stopped" }; let was = NSWorkspace.shared.frontmostApplication; if let was, was.processIdentifier != pid { lent = (was, pid) }; defer { lent = nil }
+        let bad = bring(window) ?? (isStopped() ? "stopped" : work())
+        if let was, was.processIdentifier != pid, !was.isTerminated, isFront { // not when the person has turned to something else meanwhile
+            usleep(200_000); let isBack = { NSWorkspace.shared.frontmostApplication?.processIdentifier == was.processIdentifier }
+            for tried in 0..<4 { // the app may only now come to what was done in it, and take the front again a moment later
+                if tried < 2 { was.activate() } else if let its = was.bundleURL { open(its, front: true, wait: 2) }
+                if soon(0.4, isBack) { _ = soon(0.4) { !isBack() } }; if !isFront { break }
+            }
+        }
+        return bad
+    }
+    /// Whether this very window is what a click at a point would go to, whatever app lies over it.
+    func isOnTop(_ point: CGPoint, _ number: UInt32) -> Bool {
+        var hit: AXUIElement?, whose: pid_t = 0; guard windowAt(point) == [Int(number), Int(pid)] else { return false }
+        return AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success && hit.map { AXUIElementGetPid($0, &whose) == .success && whose == pid } ?? false
+    }
+    /// The real pointer for one step: along `line`, or to its only place. It comes back to where it was, unless the person has it.
+    func steer(_ step: Step, _ line: [CGPoint], turn: (Int32, Int32) = (0, 0), _ window: Window, _ isStopped: @escaping () -> Bool) -> Bad? {
+        guard let b = line.last, let back = CGEvent(source: nil)?.location else { return "gone" }; let held = flags(step.with), post = mouse.send
+        if !held.isEmpty { mouse.send = { kind, at, times in let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: kind, mouseCursorPosition: at, mouseButton: [.rightMouseDown, .rightMouseUp].contains(kind) ? .right : .left); event?.flags = held; if kind != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(times)) }; event?.post(tap: .cghidEventTap) } }
+        defer { mouse.send = post }
+        let watch = Watch(at: back, used: otherUse(), pointer: { CGEvent(source: nil)?.location ?? back }, count: otherUse, isBusy: { self.isBusy }, isThere: { self.isFront && self.has(window) }, isStopped: isStopped, sent: { self.own = Date() })
+        let bad = gesture(step.act, line, way(along: line), right: step.right, twice: step.twice, back: back, watch) { i in
+            guard let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: turn.0 / 10, wheel2: turn.1 / 10, wheel3: 0), i < 8 else { return false }
+            event.location = b; event.flags = held; event.post(tap: .cghidEventTap); return true
+        }
+        if bad == "person" { return bad }; if bad == "stopped" { usleep(40_000) } // whoever stopped it has let the button go, and that may still be on its way
+        if !isElsewhere(watch.pointer(), watch.mine + line.prefix(1)) { mouse.put(back); own = Date() }; return bad
+    }
+    /// A key, or letters, while this window is in front. Each one is up again before anything else happens.
+    func tap(_ code: CGKeyCode, _ with: CGEventFlags, _ said: String = "", _ window: Window, _ isStopped: () -> Bool) -> Bad? {
+        if isStopped() { return "stopped" }; if isBusy { return "person" }; guard isFront, has(window) else { return "gone" }
+        keying.lock(); defer { keying.unlock() }; let all = Array(said.utf16)
+        for down in [true, false] { let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: code, keyDown: down); event?.flags = with; if !all.isEmpty { event?.keyboardSetUnicodeString(stringLength: all.count, unicodeString: all) }; _ = send(event); usleep(12_000) }
+        return nil
     }
     func scroll(up: Bool, _ window: Window) -> Bad? {
         if slideBar(up: up, window) { return nil }
@@ -2176,6 +2251,42 @@ final class Reach {
         }
         if card { return "did not work" }; how = "front"; return hand.scroll(up: up, window)
     }
+
+    // MARK: In front, when the person has allowed it
+
+    /// The same step with the real pointer and the real keys, in front of everything for that moment. Only when the board asks for it, never because something else did not work.
+    /// What may not be used stays barred, and is asked again once the window is there.
+    func drive(_ step: Step, _ thing: Thing?, to: Thing?, _ window: Window, look: () -> Void) -> Bad? {
+        how = "drive"; guard ["press", "click", "drag", "scroll", "hover", "key", "write"].contains(step.act) else { return "did not work" }
+        if let thing, isSecret(thing.element) || seat.hidden.contains(Ref(thing.element)) { return "secret" }
+        return hand.borrow(window, isStopped) {
+            if ["key", "write"].contains(step.act) { return tap(step, window, look: look) }
+            guard let whole = frame(window.element) else { return "gone" }; var line: [CGPoint] = []
+            if let thing { for one in [thing, to].compactMap({ $0 }) { guard let at = middle(one, window) else { return "gone" }; line.append(at) } }
+            else if step.act == "drag" { line = step.line.compactMap { $0.count == 2 ? point($0[0], $0[1], in: whole) : nil }; if line.count != step.line.count { return "gone" } }
+            else if step.act == "scroll", step.x.isNaN { line = [CGPoint(x: whole.midX, y: whole.midY)] } else { line = [point(step.x, step.y, in: whole)].compactMap { $0 } }
+            guard let first = line.first, let last = line.last, step.act != "drag" || line.count > 1 else { return "gone" }
+            for place in line.count > 1 ? [first, last] : [first] { if let bad = isBarred(place, window) { return bad }; guard let aim = aim(place, window), soon(0.5, { self.hand.isOnTop(place, aim.number) }) else { return "gone" } } // macOS lays it on top a moment after it has said so
+            var turn: (Int32, Int32) = (0, 0); if step.act == "scroll" { guard let far = wheel(step.way, CGSize(width: whole.width / 2, height: whole.height / 2)) else { return "did not work" }; turn = far }
+            at(CGRect(origin: first, size: .zero), window); return hand.steer(step, line, turn: turn, window, isStopped)
+        }
+    }
+    private func tap(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
+        let (now, isFree, isAddress) = focus(window, look: look); guard isFree || (step.act == "key" && Reach.leads(step)) else { return "secret" }; if IsSecureEventInputEnabled() { return "secret" }
+        if let now { if !Seat.has(window.element, now) { return "no keyboard" }; at(frame(now), window) }
+        if step.act == "key" {
+            guard let code = keyCode(step.key) else { return "did not work" }; if !step.asked, runs(step, isTerminal: now.map(isTerminal) ?? false) { return "runs" }
+            if isAddress, step.key == "return", let now, isBadAddress(now) { return "no address" }; asksNew = step.with == ["cmd"] && isNew(step.key, with: 0)
+            for _ in 0..<step.times { if let bad = hand.tap(code, flags(step.with), step.with.isEmpty ? ["return": "\r", "tab": "\t"][step.key] ?? "" : "", window, isStopped) { return bad } }; return nil
+        }
+        if let now { if asksForSecret(now) { return "secret" }; if step.text.contains(where: { $0.isNewline }), isTerminal(now) { return "one line" }; if isPressed(bySpace: value(now, kAXRoleAttribute) as? String ?? "") && !canSet(now, kAXValueAttribute) { return "no keyboard" }; seat.wrote.insert(Ref(now)) }
+        isBlind = now.map { CFEqual($0, window.element) || !canSet($0, kAXValueAttribute) } ?? true
+        for (i, line) in (isAddress ? step.text.components(separatedBy: .newlines).joined(separator: " ") : step.text).components(separatedBy: "\n").enumerated() {
+            if i > 0, let bad = hand.tap(36, .maskShift, "\r", window, isStopped) { return bad } // alone, this key sends the message in a chat
+            var rest = Substring(line); while !rest.isEmpty { if IsSecureEventInputEnabled() || element(seat.top, kAXFocusedUIElementAttribute).map(isSecret) ?? false { return "secret" }; if let bad = hand.tap(0, [], String(rest.prefix(12)), window, isStopped) { return bad }; rest = rest.dropFirst(12) }
+        }
+        return nil
+    }
 }
 /// What is cheap to ask around a step: when all of it stays the same, nothing came of the step that could be told for sure.
 struct Trace: Equatable {
@@ -2257,7 +2368,7 @@ final class Desk {
     /// For as long as the board is there. When it goes, everything is put back, and that may not take long.
     func leave() -> Never {
         Thread.detachNewThread { usleep(700_000); _exit(0) }
-        jobs.stop(); pressing.end(); mouse.end(); AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
+        jobs.stop(); pressing.end(); mouse.end(); keying.lock(); giveBack(); AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
         lock.lock(); let all = Array(seats.values); lock.unlock(); for seat in all { seat.letGo() }; _exit(0)
     }
     func hear(_ said: [String: Any]) {
@@ -2363,6 +2474,7 @@ final class Desk {
             guard let main = window.isMenu ? near().first : window else { return no("moved on", seat) }; let count = same(seat.shown, step).filter { $0.0.near == thing.near }.count
             seat.acted = awake(); notes(main, thing.element)
             switch step.act {
+            case _ where step.drive: bad2 = target != nil && !CFEqual(main.element, target!!.1.element) ? "did not work" : reach.drive(step, thing, to: target??.0, main, look: look)
             case "press": bad2 = reach.press(thing, main, mouse: step.mouse, twice: step.twice) { look(); return seat.shown.isEmpty || same(seat.shown, step).filter { $0.0.near == thing.near }.count >= count }
             case "type": bad2 = reach.type(step.text, add: step.add, into: thing, main, look: look)
             case "drag": if let to = target?.map({ $0 }) { bad2 = reach.drag(thing, main, to: to.0, to.1) } else { bad2 = "did not work" }
@@ -2371,8 +2483,9 @@ final class Desk {
             default: bad2 = "did not work"
             }
         } else if let window = { if seat.hasNew() { look() }; return near().first }() { // what came with the step before is worked in now, not what lies behind it
-            seat.acted = awake(); if ["key", "write", "click", "pick", "go", "drag", "hover"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
+            seat.acted = awake(); if !step.drive, ["key", "write", "click", "pick", "go", "drag", "hover"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
             switch step.act {
+            case _ where step.drive: bad2 = reach.drive(step, nil, to: nil, window, look: look)
             case "key": bad2 = reach.key(step, window, look: look)
             case "go": bad2 = reach.go(step, window)
             case "pick": let got = reach.pick(step.path, window); bad2 = got.bad; items = got.items
@@ -2391,6 +2504,7 @@ final class Desk {
             if soon(1.5, { seat.hasNew() || isOther() || isStopped() }), seat.hasNew() { look() }
         }
         var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }; if reach.isBlind { out["blind"] = true }
+        if bad2 == "no keyboard", card, seat.leaps, step.act == "key", !step.drive { out["ignored"] = true } // the app hears it only in front
         let hasChanged = { () -> Bool in guard let (was, window, thing) = before else { return false }; if seat.web { nudge(seat.top, window.element) }; return Trace(seat, window, thing) != was }
         out["changed"] = bad2 == nil && reach.moved != nil && !(seat.leaps && reach.moved == false) ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.leaps ? 1 : seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
         return out
