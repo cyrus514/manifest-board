@@ -11,7 +11,7 @@ import { DOES, inside, isLoading, isOld, linesSeen, partOf } from './screen.mjs'
 const say = (message, more = {}) => Object.assign(new Error(message), { plain: true, ...more });
 const tidy = (text, most = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, most);
 const pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
-const ROUNDS = 40; const AT_ONCE = 30; const WORK_MS = 6 * 60_000; const ASK_MS = 5 * 60_000; const KEPT = 6; const SETTLE = 1200; const STUCK = 2;
+const ROUNDS = 40; const AT_ONCE = 30; const WORK_MS = 6 * 60_000; const ASK_MS = 5 * 60_000; const KEPT = 6; const SETTLE = 1200; const STUCK = 2; const FRONT_MS = 5000; // how long the Mac app surely still knows that an app may be in front
 /** How long an app may take until it has a window, and after how long it is asked for one again. */
 const OPEN_MS = 45_000; const AGAIN_MS = 8000; const NO_WINDOW = ['no window', 'not open'];
 export const TYPED_AT_ONCE = 4000;
@@ -240,7 +240,7 @@ export function changesIn(was, now) {
     and it answers nobody. Then what it told last still counts, marked as `kept`, because the reader notices when that window is gone. */
 export function createPlaces(ask) {
   const known = new Map(); const tell = (id, { state, number = null, why = '' }) => { known.delete(id); known.set(id, { state, number, why }); if (known.size > 200) known.delete(known.keys().next().value); };
-  return { tell, async of(id, bring = false) { const now = await ask(id, { bring }); if (now) { tell(id, now); return now; } const was = known.get(id); return was?.state === 'there' && was.number ? { ...was, kept: true } : null; } };
+  return { tell, async of(id, bring = false, front = false) { const now = await ask(id, { bring, ...(front && { front }) }); if (now) { tell(id, now); return now; } const was = known.get(id); return was?.state === 'there' && was.number ? { ...was, kept: true } : null; } };
 }
 /** What the page could not tell counts as unknown, but a mistake of ours in asking may not stay unseen. */
 const nothing = (error) => { console.error('The page could not be asked:', error); return null; };
@@ -256,7 +256,8 @@ const tidyLines = (text) => String(text || '').split('\n').map((l) => tidy(l, 40
 /** `mind.open(spec)` is a Claude that stays (mind.mjs). `mode()` is 'ask' or 'free'. `front()` says whether an app may come to the front for a step that it hears only there: 'ask', 'on' or 'off'. `cardOf` finds the card of an app on the board, `about(job)` gives what was
     said before and what else is on the board, `picture(card)` the picture its card shows as { data, w, h, grey } or null, and { why } when the Mac does not allow one. `onHand` hears where on the card the hand is,
     `through(card)` gives a card that holds a website by itself a window of their own browser, and is that card then, or null without such a browser,
-    `placeOf(card, bring)` tells which window lies on a card as { state, number, why }, and with `bring` it fetches it if it is not there,
+    `placeOf(card, bring, front)` tells which window lies on a card as { state, number, why }, and with `bring` it fetches it if it is not there. With `front` the Mac app hears first that this app
+    may come to the front now: else it would send it back at once, as it does with every app that comes there by itself,
     and `onWork` everything that happens to a task: with the person's words once, when it begins. */
 export function createHands({ screen, mind, mode = () => 'ask', front = () => 'ask', cardOf = () => null, about = () => '', picture = async () => null, placeOf = async () => null, through = () => null, onChange = () => {}, onHand = () => {}, onWork = () => {}, clock = Date.now, waits: given = {}, quick = QUICK, strong = STRONG, log = null }) {
   const waits = { ask: ASK_MS, look: 500, settle: SETTLE, open: OPEN_MS, again: AGAIN_MS, out: 4000, next: 4000, ...given }; const glances = new Map(); const deaf = new Map(); let jobs = []; let line = Promise.resolve(); const spec = (which) => ({ ...which, system: HANDS_SYSTEM });
@@ -267,7 +268,7 @@ export function createHands({ screen, mind, mode = () => 'ask', front = () => 'a
   const check = (job) => { if (job.stopping || !running(job)) throw say('stopped', { stopped: true }); };
 
   /** The app that came to the front goes back at once. The reader does that by itself after a few seconds. */
-  const back = (job) => { if (job.fronted) { job.fronted = false; job.body?.back(); } };
+  const back = (job) => { if (job.fronted) { job.fronted = 0; job.body?.back(); if (job.item) onHand({ id: job.id, item: job.item, back: true }); } };
   /** The person's yes or no. Nobody there for a long time is a no. With `always` they can also say yes for good. */
   async function askPerson(job, question, always = false) {
     back(job); const from = clock(); tell(job, { state: 'asking', question, always });
@@ -334,7 +335,7 @@ export function createHands({ screen, mind, mode = () => 'ask', front = () => 'a
         }
         // An app can take a press and do nothing with it. The second time it is a real click.
         if (s.do === 'press' && !s.twice && job.idle?.some((was) => same(was.thing, s.thing))) s.by = 'mouse';
-        const act = (more) => { if (s.front) job.fronted = true; return body.act({ ...wire(s), ...more }, (at) => onHand({ id: job.id, item: job.item, at, does: s.do })); };
+        const act = async (more) => { if (s.front && !(clock() - job.fronted < FRONT_MS)) { if (job.item) await Promise.resolve(placeOf(job.item, false, true)).catch(nothing); check(job); job.fronted = clock(); } return body.act({ ...wire(s), ...more }, (at) => onHand({ id: job.id, item: job.item, at, does: s.do })); };
         const isNo = async () => { if (await mayFront(job)) { check(job); s.front = true; return false; } if (job.more.length) { job.front = undefined; mine.push(none('they said something new instead of yes')); } else { s.problem = 'not in front'; mine.push(s); steps.push(s); } broken = true; return true; };
         if (!IN_FRONT.has(s.do)) delete s.front; else if (!s.front && deaf.get(body.id)?.has(s.do) && front() !== 'off' && job.front !== false) s.front = true; if (s.front && await isNo()) return;
         const said = kind === 'run' && { asked: true }; let got = await act(said);

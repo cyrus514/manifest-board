@@ -162,6 +162,7 @@ final class Neighbours {
         var live = "" // what its picture was asked for last
         var dark = Date.distantPast // when its picture ended by itself
         var works = false // the board's own AI works in it
+        var fore = Date.distantPast // until when it may be in front, for a step that it hears only there
         var opened = Date.distantPast // when it was asked for
         var known: Set<Int> = [] // the other windows its app has, which are nothing of this card
         var hung: [Hung] = [] // bottom to top
@@ -324,6 +325,8 @@ final class Neighbours {
         case "reload": away = false; take(id)
         case "press": if use?.id == id { use?.press = pointer() }
         case "window": leaveFullScreen()
+        case "front": cards[id]?.fore = Date().addingTimeInterval(10); level() // the page says so before each such step, and `behind` when they are done
+        case "behind": cards[id]?.fore = .distantPast; level(); if card.fore > Date() { fronted() }
         case "pictures": begging = true; send?(["do": "pictures", "id": id])
         default: break
         }
@@ -808,6 +811,8 @@ final class Neighbours {
     /// An app the board works in, or that opens for a card now, comes to the front by itself with many a step.
     private func mine(_ pid: pid_t) -> Bool { return pid != own && cards.values.contains { $0.pid == pid && ($0.works || opens($0)) || $0.pid == 0 && opens($0) && NSRunningApplication(processIdentifier: pid)?.bundleURL?.deletingPathExtension().lastPathComponent == $0.name } }
     private func opens(_ card: Card) -> Bool { return card.state == "opening" && -card.opened.timeIntervalSinceNow < 45 }
+    /// A step that an app hears only in front is done there. Then the board neither takes the front back nor lies over it.
+    private func fore(_ pid: pid_t? = nil) -> Bool { return cards.values.contains { $0.fore.timeIntervalSinceNow > 0 && (pid == nil || $0.pid == pid) } }
     /// Whether they went there themselves. A press on the board leads nowhere else, so while an app works only one beside it counts, or a Command key they let go.
     private func byHand(working: Bool) -> Bool {
         if !working { return since([.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .flagsChanged]) < 1 }
@@ -826,7 +831,7 @@ final class Neighbours {
             fronts()
             return
         }
-        if use != nil || who == person { return }
+        if use != nil || who == person || fore(who) { return }
         if landing { if !cards.values.contains(where: { $0.pid == who }) { landing = false } else { return } } // the one that was in use still has it
 
         if -handed.timeIntervalSinceNow > 3 { hands = 0 }
@@ -851,7 +856,7 @@ final class Neighbours {
     private func level() {
         guard let window = board?.window else { return }
         let busy = cards.values.contains { $0.works || opens($0) }, other = NSApp.isActive ? NSApp.keyWindow.map { $0 !== window && $0.sheetParent !== window && $0.level == .normal } ?? false : false
-        let up = !isFull && (use.map { !$0.real } ?? (landing || (busy && person == own && !other)))
+        let up = !isFull && (use.map { !$0.real } ?? (landing || (busy && person == own && !other && !fore())))
         if (window.level == .floating) != up { window.level = up ? .floating : .normal; if !up, use == nil, NSApp.isActive, !other { window.orderFront(nil) } }
         if busy, pulse == nil {
             let timer = Timer(timeInterval: 0.06, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.beat() } }

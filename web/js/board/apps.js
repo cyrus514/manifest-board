@@ -50,7 +50,8 @@ export function createApps(ctx) {
   /** Whether the board works in this app now. Such an app may bring itself to the front, and the Mac app keeps it beneath the board then. */
   const worksIn = (id) => client.working.some((w) => w.item === id && w.state !== 'waiting' && (!w.endedAt || Date.now() - w.endedAt < WORKED_MS));
   /* ---- The board's own pointer: it goes over the picture to what the board is about to press. The person's stays where it is. ---- */
-  client.on('hand', ({ item, at, does }) => {
+  client.on('hand', ({ item, at, does, back }) => {
+    if (back) { if (views.has(item)) send({ do: 'behind', id: item }); return; }
     const hand = views.get(item)?.hand; if (!hand) return; if (!at) { hand.classList.remove('is-there', 'is-pressing'); return; } const [x, y, w, h] = at; const place = () => { hand.style.left = `${(x + w / 2) * 100}%`; hand.style.top = `${(y + h / 2) * 100}%`; };
     if (!hand.classList.contains('is-there')) { hand.style.transition = 'none'; place(); hand.getBoundingClientRect(); hand.style.transition = ''; hand.classList.add('is-there'); } else place(); // it appears where it is needed, and glides from then on
     hand.classList.remove('is-pressing'); if (does !== 'scroll') { hand.getBoundingClientRect(); hand.classList.add('is-pressing'); }
@@ -58,8 +59,8 @@ export function createApps(ctx) {
   // Whoever works in an app wants to see it. A page without the picture says so at once.
   client.on('shot', async ({ key, id }) => { if (!mac || !views.has(id)) return; const view = views.get(id); lay(); client.shot({ key, ...(pictures === 'ask' && isWindow(id) ? { why: 'not allowed' } : await live.shot(id, view.over, view.px * 0.9).catch(() => null)) }).catch(() => {}); });
   // The board works in exactly the window that lies on the card, never in another one of the same app. Is there none, it is fetched: they want something done in it.
-  client.on('place', ({ key, id, bring }) => {
-    const view = views.get(id); if (!mac || !view || !isWindow(id)) return; if (bring) fetch(view);
+  client.on('place', ({ key, id, bring, front }) => {
+    const view = views.get(id); if (!mac || !view || !isWindow(id)) return; if (bring) fetch(view); if (front) send({ do: 'front', id });
     client.place({ key, state: !held.has(id) ? 'away' : view.state || 'opening', number: view.number || null, why: view.why }).catch(() => {});
   });
   client.on('hands', () => { if (using && isWindow(using) && client.working.some((w) => w.item === using && !w.endedAt)) use(using, false); for (const w of client.working) { const view = views.get(w.item); if (!view || !saved(w.item)) continue; face(view); lay(); if (w.endedAt) setTimeout(lay, WORKED_MS + 50); if (w.endedAt) setTimeout(() => { if (views.get(w.item) === view && saved(w.item)) face(view); }, SAID_MS + 100); } });
