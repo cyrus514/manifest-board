@@ -303,6 +303,10 @@ test('where an app says where its things lie, it clicks and drags at places with
   const none = await doing(['click 240 510 "Clip one"', 'error "No"'], { said: 'click it' }); assert.match(none.seen[1], /in a picture it was not shown/, 'elsewhere it still needs one');
 });
 
+test('a task that names another thing than their own words do in the window now does not win over them', async () => {
+  const r = await doing([(text) => `press ${no(text, 'Buy milk')}`, 'done "Ticked."'], { said: 'tick the first task', task: 'tick the first task (Pay rent)' });
+  assert.match(r.seen[0], /tick the first task \(Pay rent\)\nIn the person's own words: tick the first task\n/); assert.match(r.minds[0].system, /their words and the window count\. Do not ask which/); assert.equal(r.end.state, 'done');
+});
 test('when it ends early after a line drawn in a picture, it says so', async () => {
   const r = await doing(['picture', 'drag 10 10 to 90 10', 'press "Buy now"'], { said: 'draw a line', card: { id: 'c', title: 'Notion', mac: 'Notion' }, picture: async () => ({ data: 'p', w: 100, h: 100 }), reply: false });
   assert.equal(r.end.state, 'stopped', 'they said no'); assert.match(r.end.say, /Left it there, so that was not done in Notion\. Before that it typed, clicked or dragged in it/);
