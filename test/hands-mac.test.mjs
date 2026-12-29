@@ -75,6 +75,7 @@ if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(pa
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
+out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map(Seat.leaps)
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
@@ -265,6 +266,13 @@ test('letters wait for the box in which something new gets its name, and never g
 test('a control that cannot be used now is told apart, and plain words are not', { skip }, () => { assert.deepEqual(run({}).greyed, [true, false, false, false]); });
 test('an app is found among what runs now, not only in the list that macOS keeps', { skip }, () => { assert.deepEqual(run({}).running, [true, true, false]); assert.doesNotMatch(code.slice(code.indexOf('final class Desk')), /runningApplications\(withBundleIdentifier/); });
 test('a window counts as unseen only when others cover all of it', { skip }, () => { assert.deepEqual(run({}).unseen, [false, true, true, false]); });
+test('an app that comes forward when it hears that it is in use is not told, and takes the mouse and the letters of a box all the same', { skip }, () => {
+  assert.deepEqual(run({}).leaps, [true, true, false, false]); const part = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, code.indexOf(from)));
+  const give = part('func give(', 'func rest('); assert.ok(give.indexOf('if leaps { return false }') > 0 && give.indexOf('if leaps { return false }') < give.indexOf('post(who'), 'before the first record');
+  const reach = part('final class Reach', 'struct Trace'); assert.equal(reach.split('takesMouse(').length + reach.split('map(seat.takesMouse)').length, 6, 'the mouse and the wheel, everywhere');
+  const type = part('func type(_ given: String, add: Bool, into thing: Thing, _ window: Window, look', 'private func caret('); assert.equal(type.split('hand.put(').length, 4); assert.match(type, /!thing\.web && !seat\.leaps \{ if let done = hand\.put/); assert.match(type, /if !seat\.leaps \{ how = "ax"/, 'such a box only looks as if it took what is put into it');
+  const key = reach.slice(reach.indexOf('func key(_ step')); assert.match(key, /!seat\.isFront && box\(in: window\) != nil; guard straight \|\| seat\.give/); assert.match(key, /!straight, step\.with\.contains\("cmd"\), let item/, 'in a box a shortcut is for the box');
+});
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
   const raises = [...staying.matchAll(/kAXRaiseAction/g)]; assert.equal(raises.length, 1); assert.match(staying, /front != seat\.pid, let its = element\(AXUIElementCreateApplication\(front\)/); // only the person's own window, back to where it was

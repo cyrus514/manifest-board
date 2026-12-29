@@ -1376,13 +1376,14 @@ final class Seat {
     var all: Set<Ref> = [], hidden: Set<Ref> = [], wrote: Set<Ref> = [], lifted: Set<Ref> = [] // what the last look came across; what of it holds a secret; the boxes that were written in from here; what opens a menu of the Mac
     var acted = -1.0, began = -1.0, used = awake(), born = awake(), print = [[Int]](), looked = false
     var keyed: UInt32? // the window that was given the keyboard, though the app is not in front
+    let leaps: Bool // it comes to the front by itself as soon as it hears that it is in use
     private let lock = NSLock(); private var moved = -1.0, drew = -1.0, menus = 0, observer: AXObserver?
     // The card's window that the requests are about now, 0 without one; what was there when its task began; and what the last look at each card came across.
     private(set) var card: UInt32 = 0; private var before: [UInt32: Before] = [:], looks: [UInt32: Look] = [:], elements: [UInt32: AXUIElement] = [:], came: [UInt32: (since: Double?, isTold: Bool)] = [:]
     private struct Look { let shown: [Window], base: [Window], all: Set<Ref>, hidden: Set<Ref> }
     private var asked = -100.0, mine = false; private let asks = ["AXManualAccessibility", "AXEnhancedUserInterface"]
     init(_ app: NSRunningApplication, _ id: String, _ pid: pid_t) { // the number comes along, because an app that started itself anew may still be listed without one
-        self.app = app; self.id = id; self.pid = pid; top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
+        self.app = app; self.id = id; self.pid = pid; leaps = Seat.leaps(id); top = AXUIElementCreateApplication(pid); name = app.localizedName ?? id
         browser = browsers().contains(id); web = browser || (app.bundleURL.map(isWebMade) ?? false); isMaybe = web && !browser && (app.bundleURL.map(isMaybeWebMade) ?? false)
         mine = !asks.contains { value(top, $0) as? Bool ?? false }; watch()
     }
@@ -1595,11 +1596,16 @@ final class Seat {
         guard boxes.contains(value(it, kAXRoleAttribute) as? String ?? ""), let its = frame(it), let whole = frame(window) else { return false }; return whole.insetBy(dx: -2, dy: -2).contains(its)
     }
     static func has(_ window: AXUIElement, _ now: AXUIElement) -> Bool { return isIn(now, window) || isOver(now, window) }
+    /// The apps that do so: CapCut's editor. Over the board that window would lie on top of everything, so these are not told. The mouse works in them all the
+    /// same, and letters in a box that was clicked into. Only what is a shortcut of the whole window waits until it is really in front.
+    static func leaps(_ id: String) -> Bool { return ["com.lemon.lvoverseas"].contains(id.lowercased()) }
+    /// Whether a window takes the mouse now.
+    func takesMouse(_ window: AXUIElement) -> Bool { return leaps && !isFront ? number(window) != nil : give(window) }
     /// Gives a window the keyboard within its app, as far as that app knows. On the screen nothing changes, and the person's own app keeps theirs.
     func give(_ window: AXUIElement) -> Bool {
         guard let to = number(window) else { return false }
         let has = { () -> Bool in guard let now = element(self.top, kAXFocusedWindowAttribute) else { return element(self.top, kAXFocusedUIElementAttribute).map { Seat.isOver($0, window) } ?? false }; return isIn(now, window) }
-        if (isFront || keyed == to) && has() { return true }
+        if (isFront || keyed == to) && has() { return true }; if leaps { return false }
         guard let post = Inner.record, let find = Inner.process else { return false }
         var who = [UInt8](repeating: 0, count: 8); if find(pid, &who) != 0 { return false }
         if let old = element(top, kAXFocusedWindowAttribute).flatMap(number), old != to { _ = post(who, record(13, old, 2)); usleep(20_000) }
@@ -1709,7 +1715,7 @@ final class Reach {
 
     /// The mouse for one gesture. `stop` lets its button go.
     private func mouse(_ window: Window, _ aim: Aim? = nil, with held: CGEventFlags = []) -> Mouse? {
-        guard Inner.place != nil, aim?.isOwn == false && aim?.element.map(seat.give) == true || seat.give(window.element), let number = aim?.number ?? seat.number(window.element), let box = aim?.frame ?? frame(window.element) else { return nil }
+        guard Inner.place != nil, aim?.isOwn == false && aim?.element.map(seat.takesMouse) == true || seat.takesMouse(window.element), let number = aim?.number ?? seat.number(window.element), let box = aim?.frame ?? frame(window.element) else { return nil }
         let mouse = seat.mouse(number, box, with: held); return pressing.take(mouse, unless: isStopped) ? mouse : nil
     }
     private func click(_ at: CGPoint, _ window: Window, _ aim: Aim? = nil, right: Bool, twice: Bool, with held: CGEventFlags = []) -> Bad? {
@@ -1796,8 +1802,13 @@ final class Reach {
         for menu in seat.menuBar().reversed() { let same = seat.items(in: menu).filter { $0.isOn && $0.name.count > 3 && name.hasPrefix(Reach.plain($0.name)) }; if same.count == 1 { how = "menu"; _ = ask(same[0].element, kAXPressAction); if soon(0.6, hasTurned) { return nil } } }
         return "did not work"
     }
+    /// The box that has the keyboard in an app that is not told that it is in use. A click put it there, and letters go to it without more.
+    private func box(in window: Window) -> AXUIElement? {
+        guard seat.leaps, let now = element(seat.top, kAXFocusedUIElementAttribute), boxes.contains(value(now, kAXRoleAttribute) as? String ?? ""), canSet(now, kAXValueAttribute), Seat.has(window.element, now) else { return nil }; return now
+    }
     /// Puts the keyboard into a box.
     private func takeFocus(_ thing: Thing, _ window: Window) -> Bad? {
+        if seat.leaps && !seat.isFront { return click(thing, window) ?? (soon(0.4) { hand.hasFocus(thing) } ? nil : "no keyboard") } // asked for it, the box only says that it has it
         let given = seat.give(window.element); if !given && card { return "no keyboard" }
         if hand.hasFocus(thing) { return nil }
         AXUIElementSetAttributeValue(thing.element, kAXFocusedAttribute as CFString, kCFBooleanTrue); if soon(0.2, { hand.hasFocus(thing) }) { return nil }
@@ -1855,7 +1866,8 @@ final class Reach {
         let text = thing.role == "AXTextArea" || thing.role == "AXGroup" ? given : given.components(separatedBy: .newlines).joined(separator: " "), was = said(thing); if add && text.isEmpty { return nil }
         seat.wrote.insert(Ref(thing.element))
         // A page takes a text that is put into it often only by looks, and forgets it. So there real keys come first.
-        if !thing.web { if let done = hand.put(text, was, add: add, thing) { return done ? nil : "not typed" } }
+        // CapCut does the same with its own boxes.
+        if !thing.web && !seat.leaps { if let done = hand.put(text, was, add: add, thing) { return done ? nil : "not typed" } }
         if let bad = takeFocus(thing, window) { if thing.web, bad != "stopped", let done = hand.put(text, was, add: add, thing) { return done ? nil : "not typed" }; return bad }
         guard focus(window, look: look).isFree else { return "secret" }; guard let box = element(seat.top, kAXFocusedUIElementAttribute) else { return "did not work" }
         how = "event"; let isMine = { element(self.seat.top, kAXFocusedUIElementAttribute).map { CFEqual($0, box) && !isSecret($0) } ?? false }, isWhole = isIn(box, thing.element), all = Hands.plain(was)
@@ -1880,7 +1892,7 @@ final class Reach {
         }
         if soon(1.5, isDone) { return nil }
         if said(thing) != was || !all.isEmpty { return "not typed" } // half of it may be there. Once more would be too much
-        how = "ax"; if let done = hand.put(text, was, add: add, thing) { return done ? nil : "not typed" }
+        if !seat.leaps { how = "ax"; if let done = hand.put(text, was, add: add, thing) { return done ? nil : "not typed" } }
         if card { return "not typed" }; how = "front"; return hand.type(given, add: add, into: thing, window)
     }
     /// Where the next letter goes, when nothing is marked.
@@ -1893,7 +1905,7 @@ final class Reach {
     }
     /// Types into whatever has the keyboard now.
     func write(_ given: String, _ window: Window, look: () -> Void) -> Bad? {
-        guard seat.give(window.element) else { return "no keyboard" }
+        guard seat.give(window.element) || box(in: window) != nil else { return "no keyboard" }
         var (now, isFree, isAddress) = focus(window, look: look); let isReady = { isFree && now.map { Seat.has(window.element, $0) } ?? false }
         if now.map({ !isSecret($0) }) ?? true { _ = soon(0.5) { if isReady() || isStopped() { return true }; (now, isFree, isAddress) = focus(window, look: look); return isReady() } } // after Return the line is drawn anew, and for a moment nothing has the keyboard
         // Something new in a list gets its name right there, in a box that opens a moment later. Until then the list has the keyboard, and would jump to whatever begins with these letters.
@@ -1939,12 +1951,12 @@ final class Reach {
     private static func isDigit(_ c: Character) -> Bool { return ("0"..."9").contains(c) }
     func key(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
         guard let code = keyCode(step.key) else { return "did not work" }
-        guard seat.give(window.element) else { if card { return "no keyboard" }; how = "front"; return hand.key(step, window) }
+        let straight = !seat.isFront && box(in: window) != nil; guard straight || seat.give(window.element) else { if card { return "no keyboard" }; how = "front"; return hand.key(step, window) }
         let (now, isFree, isAddress) = focus(window, look: look); if !isFree && !Reach.leads(step) { return "secret" }; if ["up", "down", "space"].contains(step.key) && choice(around: now) != nil { return "front" }
         if !step.asked, runs(step, isTerminal: now.map(isTerminal) ?? false) { return "runs" }; asksNew = step.with == ["cmd"] && isNew(step.key, with: 0)
         if isAddress, step.key == "return", let now, isBadAddress(now) { return "no address" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
         // A command goes by its menu: that works also while another app has the keys.
-        if step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
+        if !straight, step.with.contains("cmd"), let item = seat.item(for: step.key, code: code, with: (step.with.contains("shift") ? 1 : 0) + (step.with.contains("alt") ? 2 : 0) + (step.with.contains("ctrl") ? 4 : 0)), item.isOn {
             _ = isMain(window); let result = ask(item.element, kAXPressAction); if result == .success || result == .cannotComplete { how = "menu"; return nil }
         }
         how = "event"
@@ -2064,7 +2076,7 @@ final class Reach {
         let line = hit(place, window, aim).map(above) ?? [], around = line.first { ["AXScrollArea", "AXWebArea", "AXList", "AXTable", "AXOutline"].contains(value($0, kAXRoleAttribute) as? String ?? "") }
         let size = around.flatMap(frame).map { $0.intersection(aim.frame).size } ?? CGSize(width: aim.frame.width / 2, height: aim.frame.height / 2); guard let far = wheel(step.way, size) else { return "did not work" }
         at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }
-        guard seat.give(window.element) else { return "did not work" }; how = "event"
+        guard seat.takesMouse(window.element) else { return "did not work" }; how = "event"
         let bars = [kAXVerticalScrollBarAttribute, kAXHorizontalScrollBarAttribute].compactMap { name in around.flatMap { element($0, name) } }
         let looks = { () -> [String] in nudge(self.seat.top, window.element); let now = self.hit(place, window, aim); return bars.map { "\(value($0, kAXValueAttribute) ?? 0 as CFNumber)" } + line.prefix(4).map { "\(frame($0) ?? .zero)" } + [now.map { "\(CFHash($0)) \(value($0, kAXValueAttribute).map { "\($0)".hashValue } ?? 0)" } ?? ""] }, before = looks()
         for _ in 0..<8 {
@@ -2090,7 +2102,7 @@ final class Reach {
             for i in [aim, aim + 1, aim - 1, aim + 2, aim - 2] where all.indices.contains(i) { if AXUIElementPerformAction(all[i], "AXScrollToVisible" as CFString) == .success { if soon(0.3, hasMoved) { moved = true; return nil }; break } }
         }
         if isStopped() { return "stopped" }
-        if seat.give(window.element), let number = seat.number(window.element) {
+        if seat.takesMouse(window.element), let number = seat.number(window.element) {
             how = "event"; let middle = CGPoint(x: whole.midX, y: whole.midY), inside = CGPoint(x: whole.width / 2, y: whole.height / 2)
             for _ in 0..<8 { if let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 1, wheel1: Int32(whole.height * 0.1) * (up ? 1 : -1), wheel2: 0, wheel3: 0) { event.location = middle; seat.aim(event, number, inside); seat.send(event); usleep(8_000) } }
             moved = soon(0.5, hasMoved); if moved == true || card { return nil } // at the end of a page nothing moves
