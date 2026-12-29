@@ -55,7 +55,7 @@ export function createLive({ busy, get = (url, how) => fetch(url, how) }) {
     /** What a card shows now, with what hangs on its window, as a small JPEG for whoever works in that app, or null. */
     async shot(id, over = [], sharp = 0) {
       const from = Date.now(); let one = running.get(id); while (!(one?.drawn && (one.canvas.width >= sharp || Date.now() - from > SHARP_MS)) && Date.now() - from < FIRST_MS) { await rest(25); one = running.get(id); } // an empty card is no picture of anything
-      if (!one?.drawn) return null; const w = Math.min(SHOT_W, one.canvas.width); const h = Math.round((one.canvas.height * w) / one.canvas.width);
+      if (!one?.drawn) return null; const w = SHOT_W; const h = Math.round((one.canvas.height * w) / one.canvas.width);
       const sheet = new OffscreenCanvas(w, h); const pen = sheet.getContext('2d'); pen.imageSmoothingQuality = 'high'; pen.drawImage(one.canvas, 0, 0, w, h); for (const o of over) if (o.canvas.width > 1 && !o.canvas.hidden) pen.drawImage(o.canvas, o.at.x * w, o.at.y * h, o.at.w * w, o.at.h * h); const bytes = new Uint8Array(await (await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.7 })).arrayBuffer());
       let text = ''; for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192)); return { data: btoa(text), w, h, grey: greyOf(sheet) };
     },

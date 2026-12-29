@@ -723,3 +723,12 @@ test('an app that is closed is opened by its name', async () => {
   const s = setUp({ windows: [{ title: 'Notes', tree: t('hello') }], answer: '{"a":[1]}' });
   try { const feed = s.feeds.clean({ name: 'u', from: 'screen', app: 'Spotify', ask: 'x', shape: '{"a":[]}' }); await s.feeds.read(feed); assert.deepEqual(s.calls.at(-1), ['read', '--app', 'x.spotify']); assert.ok(!s.feeds.sources().list.find((x) => x.id === 'screen').open.join().includes('Spotify')); } finally { s.stop(); }
 });
+
+test('in an app that draws its window itself, every thing is told with its place, in the order in which one reads', () => {
+  const one = (d, x, y, w, h, more = {}) => ({ r: 'StaticText', d, p: d, n: 0, f: [x / 1000, y / 500, w / 1000, h / 500], ...more }); const frame = [40, 60, 1000, 500];
+  const tree = { r: 'Window', t: 'Cut', k: [one('Three', 700, 400, 200, 40), one('One', 100, 401, 300, 40), one('One', 110, 405, 30, 12, { n: 1 }), one('time|00:07', 10, 300, 60, 10, { v: 'time' }), one('Two', 400, 400, 300, 40), { r: 'Button', t: 'Split', p: 'Split', n: 0, f: [0.01, 0.1, 0.05, 0.05] }, { r: 'StaticText', d: 'far away' }, { ...one('bad', 0, 0, 1, 1), f: [2, 0, 1, 1] }] };
+  const hands = () => ({ hands: true, now: [], numbers: [], list: [], push(t) { return this.list.push(t); } }); const things = hands(); const [w] = textOf([{ title: 'Cut', tree, frame }], undefined, things);
+  assert.deepEqual(w.size, { w: 1200, h: 600 }, 'in the pixels of the picture that Claude gets'); assert.deepEqual(w.text.split('\n').map((l) => l.replace(/ #\d+/, '')), ['(button: Split) [12-72, 60-90]', '(thing: time|00:07) [12-84, 360-372]', '(thing: One) [120-480, 481-529]', '(thing: Two) [480-840, 480-528]', '(thing: Three) [840-1080, 480-528]'], 'clips from left to right, the words on one of them not once more, and nothing that lies elsewhere');
+  assert.equal(things.list.find((t) => t.name === 'Two').role, 'AXStaticText'); assert.equal(textOf([{ title: 'Cut', tree, frame }], undefined, Object.assign([], { now: [] }))[0].size, undefined, 'whoever only reads gets the words as before');
+  const plain = { r: 'Window', t: 'Notes', k: [{ r: 'Button', t: 'New', p: 'New', n: 0 }] }; const [n] = textOf([{ title: 'Notes', tree: plain, frame }], undefined, hands()); assert.equal(n.size, undefined); assert.equal(n.text, '(button #1: New)', 'and an ordinary app as well');
+});

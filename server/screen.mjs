@@ -30,6 +30,15 @@ export function said(n) {
   if (!own || inner.includes(own)) return inner;
   const bare = letters(inner); return own.includes(inner) || (bare && letters(own).includes(bare)) ? own : `${own}: ${inner}`; // "Claude: 63%" says all of "Claude 63%"
 }
+/** How wide a picture of a window is that Claude gets (live.js). Places in the words are told in the same pixels. */
+export const SHOT_W = 1200;
+const ROW = 6; // so many pixels apart, two things still lie in one row
+const isPlace = (f) => Array.isArray(f) && f.length === 4 && f.every((v) => Number.isFinite(v) && v >= 0 && v <= 1);
+/** Whether one thing lies in another. The words on a button say the button once more. */
+const holdsIt = (a, b) => a[2] * a[3] > b[2] * b[3] && b[0] >= a[0] - 0.002 && b[1] >= a[1] - 0.002 && b[0] + b[2] <= a[0] + a[2] + 0.002 && b[1] + b[3] <= a[1] + a[3] + 0.002;
+const hasPlaces = (n) => isPlace(n?.f) || (n?.k || []).some(hasPlaces);
+/** The size of that picture, when the reader says where the things in the window lie. */
+const sizeOf = (w) => (w.frame?.[2] > 0 && w.frame[3] > 0 && hasPlaces(w.tree) ? { w: SHOT_W, h: Math.round((SHOT_W * w.frame[3]) / w.frame[2]) } : null);
 /** A window's tree as lines: headings, links with their address, buttons, rows, and the names of the parts of the page. */
 export function linesOf(tree, things = []) {
   const mark = (n) => (n.p === undefined ? '' : `#${things.push({ role: `AX${n.r}`, name: n.p, nth: n.n || 0, types: n.a === 'type', ...saysOf(n), ...(n.a === 'type' && { value: tidy(n.v) }), ...(n.g === 'view' && { view: true, on: n.v === '1' }) })}`);
@@ -52,6 +61,22 @@ export function linesOf(tree, things = []) {
   // An empty box beside a line, which only has its name from that line, is left out.
   const kidsOf = (n) => (things.hands ? (n.k || []).filter((kid, i) => { const by = n.k[i - 1]; return !(by && kid.a === 'type' && !kid.v && !kid.k?.length && !label(kid) && by.a === 'type' && by.p === kid.p); }) : n.k || []);
   const boxesIn = (n) => kidsOf(n).reduce((sum, kid) => sum + (kid.r === 'CheckBox' ? 2 : boxesIn(kid) || (kid.a === 'type' ? 1 : 0)), 0); const isEditor = (n) => boxesIn(n) > 1;
+  // An app that draws its window itself gives its parts out in no order, but it says where they lie. Then they are read from top to bottom and from left to right, each with its place.
+  if (things.hands && things.size) {
+    const all = []; const { w, h } = things.size; const span = (a, size, most) => `${Math.round(a * most)}-${Math.round((a + size) * most)}`;
+    /** Its own words. "progress|00:07" says more than "progress". */
+    const ownOf = (n) => { const name = label(n); const value = tidy(n.v); return (n.r === 'StaticText' && !name.includes(value) ? value : name || value) || tidy(n.p); };
+    const go = (n) => {
+      note(n); const isWhole = n.a === 'type' || Boolean(PRESSED[n.r]); // what stands in it is told with it
+      if (isPlace(n.f)) {
+        const own = ownOf(n); const text = n.a === 'type' ? searched(n) : isWhole ? pressed(n) : !own ? '' : n.p === undefined ? own : `(thing ${mark(n)}: ${own.length > 200 ? `${own.slice(0, 80)}…` : own})`;
+        if (text) all.push({ text: `${text} [${span(n.f[0], n.f[2], w)}, ${span(n.f[1], n.f[3], h)}]`, own: isWhole ? null : own, f: n.f });
+      }
+      if (!isWhole) (n.k || []).forEach(go);
+    };
+    go(tree); all.sort((a, b) => a.f[1] - b.f[1]); let top = -1; let row = 0; for (const one of all) { if ((one.f[1] - top) * h > ROW) { top = one.f[1]; row += 1; } one.row = row; }
+    return all.filter((one) => !one.own || !all.some((other) => other.own === one.own && holdsIt(other.f, one.f))).sort((a, b) => a.row - b.row || a.f[0] - b.f[0]).map((one) => one.text);
+  }
   const walk = (n) => {
     const own = label(n); note(n);
     // For hands also a picture, a group or plain words can be something to press.
@@ -90,7 +115,7 @@ const NUMBERS = /\b\d(?:[ -]?\d){12,18}\b/g;
 const veil = (text) => hide(text).replace(NUMBERS, '[hidden]');
 export function textOf(windows, most = MOST, things = []) {
   let left = most;
-  return windows.map((w) => { const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(w.old && { old: true }), ...(w.small && { small: true }), ...(w.secret && { secret: true }) }; }).filter((w) => w.text);
+  return windows.map((w) => { const size = things.hands ? sizeOf(w) : null; if (things.hands) things.size = size; const all = veil(linesOf(w.tree, things).join('\n')); const text = all.slice(0, left); left -= text.length; return { title: veil(tidy(w.title)), page: w.page || null, text, cut: Boolean(w.cut) || text.length < all.length, ...(size && { size }), ...(w.old && { old: true }), ...(w.small && { small: true }), ...(w.secret && { secret: true }) }; }).filter((w) => w.text);
 }
 
 /* ---------------- Two looks at one window ---------------- */

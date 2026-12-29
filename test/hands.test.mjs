@@ -13,10 +13,10 @@ import { emptyBoard } from '../web/js/shared/ops.js';
 
 const APPS = [{ name: 'Notion', id: 'x.notion' }];
 /** A to-do list with a box to type in, a message box and buttons, as Manifest Reader shows it with `act`. */
-function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false, secret = false, menus = null, id = 'x.notion', title = 'Home', wordless = false, nameless = false } = {}) {
+function madeUp({ allowed = true, refuses = () => null, shut = null, old = false, small = false, secret = false, menus = null, id = 'x.notion', title = 'Home', wordless = false, nameless = false, places = false } = {}) {
   const app = { tasks: [['Buy milk', false], ['Call Ada', false], ['Pay rent', true]], typed: '', sent: [], gone: [], steps: [], calls: [], at: [], allowed, shut, small, opened: 0 };
   const node = (r, p, more = {}) => ({ r, t: p, p, n: 0, ...more });
-  const tree = () => (wordless ? { r: 'Window' } : { r: 'Window', t: title, k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar'), ...(nameless ? [node('Button', 'no name, top left')] : [])] });
+  const tree = () => (wordless ? { r: 'Window' } : { r: 'Window', t: title, k: [{ r: 'Heading', t: 'Tasks' }, ...app.tasks.map(([name, on]) => node('CheckBox', name, { v: on ? '1' : '0' })), node('TextArea', 'Write a message', { a: 'type', v: app.typed }), node('Button', 'Send'), node('Button', 'Delete list'), node('Button', 'Buy now'), node('Group', 'Open the calendar'), ...(places ? [{ ...node('StaticText', 'Clip one'), f: [0.1, 0.8, 0.2, 0.1] }] : []), ...(nameless ? [node('Button', 'no name, top left')] : [])] });
   const carry = (s) => {
     const problem = refuses(s, app); if (problem) return { ok: false, problem }; app.steps.push(s); const was = JSON.stringify([app.tasks, app.typed, app.sent, app.gone]); const say = (more = {}) => ({ ok: true, changed: JSON.stringify([app.tasks, app.typed, app.sent, app.gone]) !== was, ...more });
     if (s.do === 'pick') return s.path.length === 1 ? { ok: true, items: ['New Folder', 'New Window'] } : say();
@@ -25,7 +25,7 @@ function madeUp({ allowed = true, refuses = () => null, shut = null, old = false
   };
   const room = mkdtempSync(join(tmpdir(), 'manifest-hands-')); let open = true;
   // The reader that stays: it is asked over a line, one thing after the other.
-  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id, ...(menus && { menus }), windows: [{ title, tree: tree(), ...(old && { old }), ...(secret && { secret }), ...(app.small && { small: true }) }] }; } };
+  const link = { tell: (m) => app.calls.push(m), stop() { open = false; }, async ask(m, { at } = {}) { app.calls.push(m); if (!open) return { ok: false, problem: 'ended' }; if (!app.allowed) return { ok: false, problem: 'not allowed' }; if (m.do === 'act') { at?.([0.1, 0.2, 0.3, 0.1]); return carry(m.step); } if (app.shut) return { ok: false, problem: app.shut }; return { ok: true, app: 'Notion', id, ...(menus && { menus }), windows: [{ title, tree: tree(), ...(places && { frame: [0, 0, 1000, 500] }), ...(old && { old }), ...(secret && { secret }), ...(app.small && { small: true }) }] }; } };
   const screen = createScreen({ dataDir: room, reader: '/made/up.app', apps: async () => APPS.map((a) => ({ ...a, id, closed: app.shut === 'not open' })), press: async () => { app.opened += 1; app.onOpen?.(); }, link, ask: async (_, __, args) => { app.asked = args; return { allowed: app.allowed }; } });
   return { app, screen, room };
 }
@@ -296,6 +296,11 @@ test('a button that says nothing about itself is only pressed with what the pict
   // By its place as a name it is no way around that either.
   const r = await doing([() => 'press "no name, top left"', 'error "No"'], { said: 'press that one', nameless: true }); assert.match(r.seen[1], /Not possible: pressing \\?"no name, top left\\?" without saying what it is/); assert.equal(r.steps.length, 0);
   const yes = await doing([(i) => `press ${no(i, 'no name, top left')} "Delete clip"`, 'done "Gone"'], { said: 'press that one', nameless: true, reply: true }); assert.deepEqual(yes.asked, ['Press “Delete clip” in Notion?']); assert.equal(yes.steps.length, 1);
+});
+
+test('where an app says where its things lie, it clicks and drags at places without a picture', async () => {
+  const r = await doing(['click 240 510 "Clip one"\ndrag 350 510 to 240 510', 'done "Shorter now"'], { said: 'make the clip shorter', places: true }); assert.match(r.seen[0], /\(thing #\d+: Clip one\) \[120-360, 480-540\]/); assert.deepEqual(r.steps.map((s) => [s.do, s.x ?? s.line]), [['click', 0.2], ['drag', [[350 / 1200, 0.85], [0.2, 0.85]]]]);
+  const none = await doing(['click 240 510 "Clip one"', 'error "No"'], { said: 'click it' }); assert.match(none.seen[1], /in a picture it was not shown/, 'elsewhere it still needs one');
 });
 
 test('when it ends early after a line drawn in a picture, it says so', async () => {
