@@ -2178,8 +2178,10 @@ struct Trace: Equatable {
         if let now = element(seat.top, kAXFocusedUIElementAttribute), Seat.has(window.element, now) { all.append(Int(bitPattern: CFHash(now))); if !isSecret(now) { add(now, [kAXRoleAttribute, kAXValueAttribute, kAXSelectedTextRangeAttribute, kAXSelectedTextAttribute]) }
             for name in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] { all += (value(now, name) as? [AXUIElement] ?? []).prefix(60).map { Int(bitPattern: CFHash($0)) } } // which ones of a list are marked
         } else { all.append(0) }
-        if !seat.web && window.all.count <= 160 { for it in window.all { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue) } } // a small window, such as a calculator: all that it says
-        else if seat.leaps { for it in window.all.prefix(800) where !window.hidden.contains(where: { CFEqual($0, it) }) { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue); all.append(frame(it).map { "\($0)".hashValue } ?? -1) } } // its clips have no value, only a place and a length
+        if seat.leaps { // its clips have no value, only a place and a length, and after every step they are made anew. So it is not those of the last look that are asked
+            for it in (value(window.element, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(800) where !window.hidden.contains(where: { CFEqual($0, it) }) { all.append(frame(it).map { "\($0)".hashValue } ?? -1); if !boxes.contains(value(it, kAXRoleAttribute) as? String ?? "") { all.append((value(it, kAXDescriptionAttribute) as? String ?? "").hashValue) } }
+        }
+        else if !seat.web && window.all.count <= 160 { for it in window.all { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue) } } // a small window, such as a calculator: all that it says
         // Of a page, what lies around the thing and a few places all over it: what they say, and where they lie, which tells of scrolling and of another size.
         if seat.web, !window.all.isEmpty {
             let many = window.all.count, at = thing.flatMap { it in window.all.firstIndex { CFEqual($0, it) } }, corner = frame(window.element)?.origin ?? .zero
@@ -2381,7 +2383,7 @@ final class Desk {
         }
         var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }; if reach.isBlind { out["blind"] = true }
         let hasChanged = { () -> Bool in guard let (was, window, thing) = before else { return false }; if seat.web { nudge(seat.top, window.element) }; return Trace(seat, window, thing) != was }
-        out["changed"] = bad2 == nil && reach.moved != nil && !(seat.leaps && reach.moved == false) ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
+        out["changed"] = bad2 == nil && reach.moved != nil && !(seat.leaps && reach.moved == false) ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.leaps ? 1 : seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
         return out
     }
     /// The sign that it works in an app whose window is no card on the board. It takes no click and no key.

@@ -287,7 +287,7 @@ test('an app that comes forward when it hears that it is in use is not told, and
   const key = reach.slice(reach.indexOf('func key(_ step')); assert.match(key, /!seat\.isFront && box\(in: window\) != nil; guard straight \|\| seat\.give/); assert.match(key, /!straight, step\.with\.contains\("cmd"\), let item/, 'in a box a shortcut is for the box');
 });
 test('what came of a step is also seen in a window that says little, and a command that it only seems to take is not called done', { skip }, () => {
-  assert.match(code, /else if seat\.leaps \{ for it in window\.all\.prefix\(800\) where !window\.hidden\.contains.*frame\(it\)/, 'the place and the length of every clip, and nothing of a secret');
+  const trace = code.slice(code.indexOf('if seat.leaps { // its clips'), code.indexOf('Of a page, what lies around')); assert.match(trace, /value\(window\.element, kAXChildrenAttribute\).*!window\.hidden\.contains.*frame\(it\).*!boxes\.contains/, 'the place and the length of every clip as it is now, and nothing of a box or a secret'); assert.match(code, /soon\(seat\.leaps \? 1 : /, 'its clips move a moment after they are let go');
   const pick = code.slice(code.indexOf('func pick(_ path: [String]'), code.indexOf('/// A place without a name')); assert.ok(pick.indexOf('Trace(seat, window, nil) : nil') > 0 && pick.indexOf('Trace(seat, window, nil) : nil') < pick.indexOf('kAXPressAction')); assert.match(pick, /Trace\(seat, window, nil\) != was \}\) \{ return \("no keyboard", nil\) \}/);
 });
 test('an app that draws itself also tells where its things lie, and their names come without the class before them', { skip }, () => {
