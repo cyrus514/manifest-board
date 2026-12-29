@@ -956,6 +956,12 @@ func way(along line: [CGPoint]) -> (points: [CGPoint], pause: Double) {
 }
 /// Whether a menu bar is worth keeping. An app that has only just started may have no more than the menu with its name, and gets the others a moment later.
 func isWhole(_ menus: Int) -> Bool { return menus >= 3 }
+/// Where one clip is taken and let go when it is put on another one of the same row: by the same end of both, so that it comes to lie where the other one begins, or ends when it goes to the right.
+/// By their middles a long one would stick out over the beginning of the row, and is put behind the first one instead of before it. Nil for what lies in no row.
+func grips(_ a: CGRect, _ b: CGRect) -> (CGFloat, CGFloat)? {
+    if min(a.maxY, b.maxY) - max(a.minY, b.minY) < min(a.height, b.height) * 0.8 || max(a.height, b.height) > min(a.height, b.height) * 1.5 || min(a.width, b.width) < 30 { return nil }
+    let inside = min(20, min(a.width, b.width) / 3); return a.minX > b.minX ? (a.minX + inside, b.minX + inside) : (a.maxX - inside, b.maxX - inside)
+}
 /// How far the wheel turns, up and down, and to the sides.
 func wheel(_ way: String, _ size: CGSize) -> (Int32, Int32)? {
     switch way { case "up": return (Int32(size.height), 0); case "down": return (-Int32(size.height), 0); case "left": return (0, Int32(size.width)); case "right": return (0, -Int32(size.width)); default: return nil }
@@ -2102,7 +2108,10 @@ final class Reach {
     }
     func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
         if CFEqual(thing.element, to.element) || !CFEqual(window.element, other.element) { return front(thing, window, to, other) }
-        at(thing, window); guard let a = middle(thing, window), let b = middle(to, window), let now = middle(thing, window), now == a else { return "gone" } // not both in view
+        at(thing, window); guard var a = middle(thing, window), var b = middle(to, window), let now = middle(thing, window), now == a else { return "gone" } // not both in view
+        if !seat.web, loose.contains(thing.role), loose.contains(to.role), let from = frame(thing.element), let there = frame(to.element), let (x, y) = grips(from, there) {
+            let ends = [CGPoint(x: x, y: a.y), CGPoint(x: y, y: b.y)]; if ends.allSatisfy({ aim($0, window)?.isOwn == true && isBarred($0, window) == nil }) { a = ends[0]; b = ends[1] }
+        }
         guard let mouse = mouse(window) else { return isStopped() ? "stopped" : front(thing, window, to, other) }; defer { pressing.drop() }
         how = "event"; mouse.move(to: a); usleep(15_000); guard mouse.down(a, back: a) else { return "stopped" }; usleep(120_000)
         let looks = { [seat] in (seat.glance(), [thing, to].map { "\(frame($0.element) ?? .zero) \(called($0.element))" }) }, before = looks(), began = awake()

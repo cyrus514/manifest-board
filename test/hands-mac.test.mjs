@@ -75,6 +75,7 @@ if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(pa
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
+out["grips"] = [(500, 100, 160, 180), (180, 100, 130, 500), (500, 0, 160, 180), (40, 100, 20, 180)].map { x, y, w, to in grips(CGRect(x: x, y: y, width: w, height: 70), CGRect(x: to, y: 100, width: 130, height: 70)).map { [Int($0.0), Int($0.1)] } ?? [] }
 out["piled"] = [["a", "b", "c", "d"], ["a", "a", "a", "a", "b"], ["a", "b", "c"]].map { names in isPiled(names.map { ($0, CGRect(x: 1, y: 2, width: 3, height: 4)) } + [("e", CGRect(x: 9, y: 2, width: 3, height: 4))]) }
 out["unclassed"] = ["MTLSTextP:Two", "MTLSText:AB:c", "TODO: call", "Note: x", "HTTP://a.b", "AB2:x", "One", "VE:", "10:30"].map(unclassed)
 func dressed(_ json: String, _ presses: Int) -> Any { // the tree of a window of 200 by 100 at 100,50, as it is sent. "@" is the place of the thing in this list
@@ -296,6 +297,9 @@ test('an app that draws itself also tells where its things lie, and their names 
   assert.deepEqual(own.k.map(k => [k.p, k.n, k.f]), [['Two', 0, [0.1, 0.1, 0.25, 0.2]], ['Two', 1, [0.9, 0.9, 0.1, 0.1]], [undefined, undefined, undefined], ['title', 0, [0.1, 0.1, 0.25, 0.2]], [undefined, undefined, undefined]], 'cut to the window, and none outside of it');
   assert.equal(own.k[3].v, 'AB:c', 'what somebody wrote is not touched'); assert.doesNotMatch(JSON.stringify(usual), /"f":/); assert.deepEqual([usual.k[0].d, usual.k[3].p], ['MTLSTextP:Two', 'VEBox:title'], 'an ordinary app says what it always said');
   assert.equal(got.signed[0], got.signed[1], 'and it is known again by its new name');
+});
+test('a clip put on another one of its row is taken and let go by the same end of both', { skip }, () => {
+  assert.deepEqual(run({}).grips, [[520, 200], [290, 610], [], []]);
 });
 test('nothing is pressed while an app says that all its buttons lie in one place', { skip }, () => {
   assert.deepEqual(run({}).piled, [true, false, false]); const reach = code.slice(code.indexOf('final class Reach')), middle = reach.slice(reach.indexOf('private func middle('), reach.indexOf('private func click(_ thing')); assert.ok(middle.indexOf('isPiled(') > 0 && middle.indexOf('isPiled(') < middle.indexOf('let point = '));
