@@ -253,7 +253,7 @@ test('the mouse button never stays down, and what is stopped is let go where it 
 });
 test('keys go to the one app only, and a click only where the thing itself is', () => {
   const acting = code.slice(code.indexOf('// MARK: Acting'), code.indexOf('// MARK: Staying')).replace(/^\s*\/\/.*$/gm, '');
-  assert.doesNotMatch(acting, /NSAppleScript|NSPasteboard|URLSession|Process\(/); assert.equal(acting.match(/keyboardEventSource/g).length, 3); assert.match(acting, /event\.postToPid\(pid\)/);
+  assert.doesNotMatch(acting, /NSAppleScript|NSPasteboard|URLSession|Process\(/); assert.equal(acting.match(/keyboardEventSource/g).length, 4); assert.match(acting, /var close: [^\n]*virtualKey: 53,[^\n]*postToPid\(pid\)/, 'the fourth is only Escape, for a menu that is still open when an app goes back'); assert.match(acting, /event\.postToPid\(pid\)/);
   const part = (from, to) => acting.slice(acting.indexOf(from), acting.indexOf(to)); assert.match(part('private func middle(', 'func click('), /isIn\(hit, thing\.element\) else \{ return nil \}/);
   for (const body of [part('func click(', 'func drag(_ thing'), part('func drag(_ thing', 'func state(')]) { // each looks before it presses
     const down = body.indexOf('mouse.down('); assert.ok(down > 0); for (const look of ['bring(window)', 'middle(thing)', 'if isBusy { return "person" }', 'has(window)']) assert.ok(body.indexOf(look) > 0 && body.indexOf(look) < down, look);
