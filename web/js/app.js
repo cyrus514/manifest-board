@@ -12,6 +12,7 @@ import { renderTalk } from './talk.js';
 import { renderSettings } from './settings.js';
 import { createPopup } from './popup.js';
 import { startSetup } from './setup.js';
+import { createMenu } from './menu.js';
 import { createScenes } from './scenes.js';
 import { createVoice } from './voice.js';
 import { quiet } from './board/video.js';
@@ -26,6 +27,7 @@ let closePanelContent = null;
 let command = null;
 const status = (text, tone, change) => command && command.status(text, tone, change);
 const popup = createPopup();
+const menu = createMenu({ button: $('open-menu'), menu: $('menu') });
 
 /* ---- Theme ---- */
 const systemNight = matchMedia('(prefers-color-scheme: dark)');
@@ -36,8 +38,7 @@ function setTheme(name) {
   themeChanged();
 }
 function themeChanged() {
-  $('toggle-theme').innerHTML = `${icon(isNight() ? 'sun' : 'moon')}<span>${isNight() ? 'Day' : 'Night'}</span>`;
-  $('toggle-theme').setAttribute('aria-label', isNight() ? 'Switch to day colours' : 'Switch to night colours');
+  $('toggle-theme').innerHTML = `${icon(isNight() ? 'sun' : 'moon')}<span>${isNight() ? 'Day' : 'Night'} colours</span>`;
   // The Mac app paints its title bar in the colour at the top of the sky.
   $('theme-color').content = (getComputedStyle(document.documentElement).getPropertyValue('--board-sky').match(/(?:oklch|rgba?)\([^)]*\)|#\w+/) || ['#cde7fb'])[0];
   dispatchEvent(new CustomEvent('manifest-theme', { detail: isNight() ? 'night' : 'day' }));
@@ -53,6 +54,7 @@ const PANELS = {
   settings: ({ at } = {}) => renderSettings(panel, { at, client, ask: popup.ask, open: openPanel, talks: Boolean(voice), holds: board.apps.holds }),
 };
 function openPanel(name, args = {}) {
+  menu.close();
   closePanelContent?.();
   closePanelContent = null;
   panel.replaceChildren();
@@ -76,7 +78,6 @@ function openPanel(name, args = {}) {
 }
 function closePanel() {
   if (!open) return;
-  const from = open.name;
   closePanelContent?.();
   closePanelContent = null;
   open = null;
@@ -84,7 +85,7 @@ function closePanel() {
   panel.replaceChildren();
   stage.classList.remove('has-panel');
   markPanelButtons();
-  $(`open-${from}`)?.focus({ preventScroll: true });
+  $('open-menu').focus({ preventScroll: true });
 }
 const togglePanel = (name) => (open && open.name === name ? closePanel() : openPanel(name));
 function markPanelButtons() {
@@ -183,29 +184,21 @@ for (const [label, glyph, run] of [
 /** Greyed when there is nothing to take back or put back. They still answer a press, with words, and keep the focus. */
 const markSteps = () => { for (const which of ['undo', 'redo']) $('zoom').querySelector(`[data-step="${which}"]`).setAttribute('aria-disabled', String(!client.can[which])); };
 client.on('history', markSteps); markSteps();
-$('open-scenes').innerHTML = `${icon('layout-grid')}<span>Scenes</span>`;
-$('open-scenes').setAttribute('aria-label', 'Scenes');
-createScenes({ button: $('open-scenes'), menu: $('scenes'), client, board, onStatus: status });
+createScenes({ button: $('open-scenes'), home: $('open-menu'), menu: $('scenes'), client, board, onStatus: status });
 const markZoom = () => { zoomLabel.textContent = `${Math.round(board.viewport().scale * 100)}%`; };
 board.on('viewport', markZoom);
 markZoom();
 
-/* ---- Top bar ---- */
-$('open-talk').innerHTML = `${icon('message-square')}<span>Chat</span>`;
-$('open-talk').setAttribute('aria-label', 'Conversation with the board');
-$('open-talk').addEventListener('click', () => togglePanel('talk'));
-$('open-sessions').innerHTML = `${icon('list')}<span>Sessions</span>`;
-$('open-sessions').setAttribute('aria-label', 'Sessions');
-$('open-apps').innerHTML = `${icon('blocks')}<span>Apps</span>`;
-$('open-apps').setAttribute('aria-label', 'Apps the board can read');
-$('open-skydive').innerHTML = `${icon(voice ? 'laptop' : 'mic')}<span>Skydive</span>`;
-$('open-skydive').setAttribute('aria-label', 'Talk to the board with Skydive');
-$('open-settings').innerHTML = `${icon('settings')}<span>Settings</span>`;
-$('open-settings').setAttribute('aria-label', 'Settings');
-$('open-settings').addEventListener('click', () => togglePanel('settings'));
-$('open-sessions').addEventListener('click', () => togglePanel('sessions'));
-$('open-apps').addEventListener('click', () => togglePanel('apps'));
-$('open-skydive').addEventListener('click', () => togglePanel('skydive'));
+/* ---- The menu at the top right ---- */
+$('open-menu').innerHTML = icon('menu', 22);
+for (const [name, glyph, label] of [
+  ['scenes', 'layout-grid', 'Scenes'], ['talk', 'message-square', 'Chat'], ['sessions', 'list', 'Sessions'],
+  ['apps', 'blocks', 'Apps'], ['skydive', voice ? 'laptop' : 'mic', 'Skydive'], ['settings', 'settings', 'Settings'],
+]) {
+  const row = $(`open-${name}`);
+  row.innerHTML = `${icon(glyph)}<span>${label}</span>`;
+  if (PANELS[name]) row.addEventListener('click', () => togglePanel(name));
+}
 $('toggle-theme').addEventListener('click', () => setTheme(isNight() ? 'day' : 'night'));
 systemNight.addEventListener('change', themeChanged);
 themeChanged();

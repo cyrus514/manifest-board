@@ -25,16 +25,18 @@
   <header class="top">
     <div class="title glass"><h1 class="wordmark">Manifest</h1><div class="tally" id="tally" role="group" aria-label="Sessions by state"></div></div>
     <nav class="tools glass" id="tools" aria-label="Drawing tools"></nav>
-    <div class="actions glass" id="actions">
-      <button type="button" class="act" id="open-scenes" aria-haspopup="dialog" aria-expanded="false" aria-controls="scenes"></button>
-      <button type="button" class="act" id="open-talk" aria-expanded="false" aria-controls="panel"></button>
-      <button type="button" class="act" id="open-sessions" aria-expanded="false" aria-controls="panel"></button>
-      <button type="button" class="act" id="open-apps" aria-expanded="false" aria-controls="panel"></button>
-      <button type="button" class="act" id="open-skydive" aria-expanded="false" aria-controls="panel"></button>
-      <button type="button" class="act" id="open-settings" aria-expanded="false" aria-controls="panel"></button>
-      <button type="button" class="act" id="toggle-theme"></button>
-    </div>
+    <div class="actions glass"><button type="button" class="lines" id="open-menu" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"></button></div>
   </header>
+  <div class="menu glass glass--thick" id="menu" role="menu" aria-labelledby="open-menu" tabindex="-1" hidden>
+    <button type="button" class="act" id="open-scenes" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-expanded="false" aria-controls="scenes"></button>
+    <button type="button" class="act" id="open-talk" role="menuitem" tabindex="-1" aria-expanded="false" aria-controls="panel"></button>
+    <button type="button" class="act" id="open-sessions" role="menuitem" tabindex="-1" aria-expanded="false" aria-controls="panel"></button>
+    <button type="button" class="act" id="open-apps" role="menuitem" tabindex="-1" aria-expanded="false" aria-controls="panel"></button>
+    <button type="button" class="act" id="open-skydive" role="menuitem" tabindex="-1" aria-expanded="false" aria-controls="panel"></button>
+    <button type="button" class="act" id="open-settings" role="menuitem" tabindex="-1" aria-expanded="false" aria-controls="panel"></button>
+    <hr>
+    <button type="button" class="act" id="toggle-theme" role="menuitem" tabindex="-1"></button>
+  </div>
   <div class="zoom glass" id="zoom" role="group" aria-label="Undo and zoom"></div>
   <div class="scenes glass glass--thick" id="scenes" role="dialog" aria-label="Scenes" hidden></div>
   <div class="command" id="command"></div>

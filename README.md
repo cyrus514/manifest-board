@@ -19,7 +19,7 @@ Without Claude, everything works except drawing and reading most apps. You can a
 
 ## Settings
 
-Press the gear at the top right, or say "open settings".
+Press the three lines at the top right, then **Settings**. Or say "open settings". Scenes, Chat, Sessions, Apps, Skydive and the day and night colours are in the same menu.
 
 - **Questions to Claude.** Live and timed drawings ask Claude by themselves, which uses your Claude plan. Choose **No limit**, or a number of questions an hour. You can also say it: "limit Claude to 30 an hour", "no limit". What you ask for yourself always works and does not count.
 - **What the board uses.** Install, sign in to or sign out of Claude and GitHub.
@@ -39,7 +39,7 @@ Press **Talk** next to the command bar and say what you want, or hold the **righ
 
 ## Or with Skydive
 
-Press **Skydive** on the board, copy the instructions, and paste them into Skydive's Custom instructions (ChatGPT app, Settings, Skydive). Then press Control+Space and talk.
+Press the three lines at the top right, then **Skydive**. Copy the instructions, and paste them into Skydive's Custom instructions (ChatGPT app, Settings, Skydive). Then press Control+Space and talk.
 
 Every item on the board has a number. Use the numbers: "connect 3 to 5", "zoom to 4", "turn 7 into a table".
 
@@ -115,7 +115,7 @@ Press **Apps** on the board to see what is connected. To add an app, connect it 
 
 ### Going into your apps
 
-The board can go into any app on your Mac, and into your browser with the sign-ins you already have there. Say what you want and where it is: "go to Usage in T3 Code and show every plan". It opens the app if it is closed, presses its way to the page, searches or scrolls if it has to, reads, and goes back to where the app was when it can. You allow this once: press **Apps**, then **Turn on**. macOS asks you, and you switch on **Manifest Reader** in System Settings, Privacy & Security, Accessibility.
+The board can go into any app on your Mac, and into your browser with the sign-ins you already have there. Say what you want and where it is: "go to Usage in T3 Code and show every plan". It opens the app if it is closed, presses its way to the page, searches or scrolls if it has to, reads, and goes back to where the app was when it can. You allow this once: press the three lines at the top right, then **Apps**, then **Turn on**. macOS asks you, and you switch on **Manifest Reader** in System Settings, Privacy & Security, Accessibility.
 
 - When it only looks something up, it works in the background. The mouse does not move and no keys are pressed. A small label shows what it is doing. Only when a covered window does not draw itself does it come to the front for a moment.
 - Looking up changes nothing. It presses only things that lead somewhere, and refuses names such as Send, Reply, Buy, Pay, Delete, Save, Follow, Join, Approve or Sign out, links to another website, tick boxes and switches. It types only in search boxes. This works on English names, and it never presses a button that has no name.

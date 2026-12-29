@@ -2,7 +2,8 @@
 import { icon } from './shared/icons.js';
 import { sceneBox, scenesOf } from './shared/ops.js';
 
-export function createScenes({ button, menu, client, board, onStatus }) {
+/** `button` opens it, and `home` is what the focus goes back to: the button itself lies in a menu that is closed by then. */
+export function createScenes({ button, home = button, menu, client, board, onStatus }) {
   let current = null;
 
   const make = (tag, className, text) => {
@@ -74,7 +75,7 @@ export function createScenes({ button, menu, client, board, onStatus }) {
   }
 
   function open() { menu.hidden = false; button.setAttribute('aria-expanded', 'true'); render(); menu.querySelector('.scenes-go, input')?.focus(); }
-  function close() { if (menu.hidden) return; menu.hidden = true; button.setAttribute('aria-expanded', 'false'); if (menu.contains(document.activeElement) || document.activeElement === document.body) button.focus({ preventScroll: true }); }
+  function close() { if (menu.hidden) return; menu.hidden = true; button.setAttribute('aria-expanded', 'false'); if (menu.contains(document.activeElement) || document.activeElement === document.body) home.focus({ preventScroll: true }); }
 
   button.addEventListener('click', () => (menu.hidden ? open() : close()));
   menu.addEventListener('keydown', (event) => { event.stopPropagation(); if (event.key === 'Escape' && !event.target.value) close(); });

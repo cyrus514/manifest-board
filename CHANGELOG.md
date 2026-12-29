@@ -4,6 +4,7 @@ Newest first. Press **Update now** in Settings to get it.
 
 ## 29 December 2026
 
+- **One menu at the top right.** Scenes, Chat, Sessions, Apps, Skydive, Settings and the day and night colours are behind one button with three lines. The drawing tools stay in the middle of the window.
 - **Shortcuts and menus in apps like CapCut.** Some apps hear them only in front. The board asks, brings the app there for about a second with your real mouse and keyboard, and puts everything back as it was. "Always" says yes for good, and Settings has the same choice under "When an app has to come to the front".
 - **"Undo that"** right after something was done in an app takes it back in that app, not on the board.
 - A shortcut that was pressed in front is never pressed a second time by itself.
