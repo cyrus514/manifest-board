@@ -2030,7 +2030,9 @@ final class Reach {
             let inside = seat.items(in: item); if !inside.isEmpty || i == 0 { level = inside; if i == path.count - 1 { return (nil, names(level)) }; continue }
             if i < path.count - 1 { return ("no menu", names(level)) }; if !item.isOn { return ("disabled", nil) }
             if window.secret && !["t", "l", "w", "n", "r", "[", "]"].contains(item.letter) && !item.letter.isEmpty { return ("secret", nil) } // not Copy, Print or Save in a page that holds one
-            how = "menu"; asksNew = isNew(item.letter, with: item.with); let result = ask(item.element, kAXPressAction); return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
+            how = "menu"; asksNew = isNew(item.letter, with: item.with); let isDeaf = seat.leaps && !seat.isFront, was = isDeaf ? Trace(seat, window, nil) : nil, result = ask(item.element, kAXPressAction)
+            if let was, result == .success, !soon(1, { [seat] in Trace(seat, window, nil) != was }) { return ("no keyboard", nil) } // it says yes to every command, and while it is not in front it does none of those that edit
+            return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
         }
         return ("no menu", names(level))
     }
@@ -2121,6 +2123,7 @@ struct Trace: Equatable {
             for name in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] { all += (value(now, name) as? [AXUIElement] ?? []).prefix(60).map { Int(bitPattern: CFHash($0)) } } // which ones of a list are marked
         } else { all.append(0) }
         if !seat.web && window.all.count <= 160 { for it in window.all { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue) } } // a small window, such as a calculator: all that it says
+        else if seat.leaps { for it in window.all.prefix(800) where !window.hidden.contains(where: { CFEqual($0, it) }) { all.append((value(it, kAXValueAttribute) as? String ?? "").hashValue); all.append(frame(it).map { "\($0)".hashValue } ?? -1) } } // its clips have no value, only a place and a length
         // Of a page, what lies around the thing and a few places all over it: what they say, and where they lie, which tells of scrolling and of another size.
         if seat.web, !window.all.isEmpty {
             let many = window.all.count, at = thing.flatMap { it in window.all.firstIndex { CFEqual($0, it) } }, corner = frame(window.element)?.origin ?? .zero
@@ -2320,7 +2323,7 @@ final class Desk {
         }
         var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }; if reach.isBlind { out["blind"] = true }
         let hasChanged = { () -> Bool in guard let (was, window, thing) = before else { return false }; if seat.web { nudge(seat.top, window.element) }; return Trace(seat, window, thing) != was }
-        out["changed"] = bad2 == nil && reach.moved != nil ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
+        out["changed"] = bad2 == nil && reach.moved != nil && !(seat.leaps && reach.moved == false) ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
         return out
     }
     /// The sign that it works in an app whose window is no card on the board. It takes no click and no key.

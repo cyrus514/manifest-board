@@ -273,6 +273,10 @@ test('an app that comes forward when it hears that it is in use is not told, and
   const type = part('func type(_ given: String, add: Bool, into thing: Thing, _ window: Window, look', 'private func caret('); assert.equal(type.split('hand.put(').length, 4); assert.match(type, /!thing\.web && !seat\.leaps \{ if let done = hand\.put/); assert.match(type, /if !seat\.leaps \{ how = "ax"/, 'such a box only looks as if it took what is put into it');
   const key = reach.slice(reach.indexOf('func key(_ step')); assert.match(key, /!seat\.isFront && box\(in: window\) != nil; guard straight \|\| seat\.give/); assert.match(key, /!straight, step\.with\.contains\("cmd"\), let item/, 'in a box a shortcut is for the box');
 });
+test('what came of a step is also seen in a window that says little, and a command that it only seems to take is not called done', { skip }, () => {
+  assert.match(code, /else if seat\.leaps \{ for it in window\.all\.prefix\(800\) where !window\.hidden\.contains.*frame\(it\)/, 'the place and the length of every clip, and nothing of a secret');
+  const pick = code.slice(code.indexOf('func pick(_ path: [String]'), code.indexOf('/// A place without a name')); assert.ok(pick.indexOf('Trace(seat, window, nil) : nil') > 0 && pick.indexOf('Trace(seat, window, nil) : nil') < pick.indexOf('kAXPressAction')); assert.match(pick, /Trace\(seat, window, nil\) != was \}\) \{ return \("no keyboard", nil\) \}/);
+});
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
   const raises = [...staying.matchAll(/kAXRaiseAction/g)]; assert.equal(raises.length, 1); assert.match(staying, /front != seat\.pid, let its = element\(AXUIElementCreateApplication\(front\)/); // only the person's own window, back to where it was
