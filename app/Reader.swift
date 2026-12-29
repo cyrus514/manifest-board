@@ -2196,9 +2196,9 @@ final class Reach {
             let inside = seat.items(in: item); if !inside.isEmpty || i == 0 { level = inside; if i == path.count - 1 { return (nil, names(level)) }; continue }
             if i < path.count - 1 { return ("no menu", names(level)) }
             if drive { self.begun = begun; return (front(window) { self.pick(path, window).bad }, nil) } // some only know in front whether it can be used
-            if !item.isOn { return ("disabled", nil) }
+            let isDeaf = card && seat.leaps && !seat.isFront; if isDeaf, item.with & 8 == 0, !item.letter.isEmpty || item.code != nil { isIgnored = true; return ("no keyboard", nil) } // what has a shortcut is as deaf as that, and may be grey only because of it
+            if !item.isOn, !(stage.holds(seat.pid) && soon(0.6) { value(item.element, kAXEnabledAttribute) as? Bool == true }) { return ("disabled", nil) }
             if window.secret && !["t", "l", "w", "n", "r", "[", "]"].contains(item.letter) && !item.letter.isEmpty { return ("secret", nil) } // not Copy, Print or Save in a page that holds one
-            let isDeaf = card && seat.leaps && !seat.isFront; if isDeaf, item.with & 8 == 0, !item.letter.isEmpty || item.code != nil { isIgnored = true; return ("no keyboard", nil) } // what has a shortcut is as deaf as that
             how = how == "drive" ? how : "menu"; asksNew = isNew(item.letter, with: item.with); let was = isDeaf ? Trace(seat, window, nil) : nil, result = ask(item.element, kAXPressAction)
             if let was, result == .success, !soon(1, { [seat] in Trace(seat, window, nil) != was }) { return ("no keyboard", nil) } // it says yes to every command, and while it is not in front it does none of those that edit
             return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
