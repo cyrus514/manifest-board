@@ -12,12 +12,14 @@ const items = [
 ];
 const board = emptyBoard(); applyOps(board, items.map((item) => ({ op: 'add', item })));
 const by = (text, more = {}) => { const ctx = { board, selection: [], recent: [], sessions: [], last: null, holds: true, macIn: 'board', sites: 'board', macApps: ['Notion', 'Spotify', 'Calendar', 'Notes', 'Mail', 'Google Chrome'], viewport: { x: 0, y: 0, w: 2900, h: 1900, scale: 0.5 }, ...more }; const steps = parseAll(text, ctx); return steps[0].kind !== 'ai' && plainly(text, steps, ctx) ? 'grammar' : 'claude'; };
+const inApp = { last: { kind: 'view', action: 'hands', args: { id: 'notion' }, ids: [], was: {}, moved: [0, 0], grew: [1, 1] }, worked: { item: 'notion', task: 'tick the milk', state: 'done', startedAt: 1, endedAt: 2 } };
 const did = (id, more = {}) => ({ recent: [id], last: { kind: 'ops', ids: [id], text: 'move it', was: {}, moved: [0, 0], grew: [1, 1], ...more } });
 
 test('short, single commands are done at once', () => {
   for (const said of ['move 4 to the border of 3', 'make launch red', 'swap 3 and 5', 'connect launch and test', 'delete 4', 'get rid of the groceries', 'open calendar', 'open notes', 'zoom out', 'undo', 'undo that', 'tidy up', 'hey can you put the dentist note next to the budget', 'in notion tick off buy milk', 'play', 'rename launch to release']) {
     if (said === 'play') continue; assert.equal(by(said), 'grammar', said);
   }
+  assert.equal(by('undo that', inApp), 'grammar', 'what was done in an app');
   assert.equal(by('make it bigger', did('budget')), 'grammar', 'it is what the grammar touched last'); assert.equal(by('delete it', did('budget')), 'grammar');
 });
 test('what needs to be understood goes to Claude', () => {

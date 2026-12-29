@@ -41,6 +41,12 @@ function browsing(cmd, ctx) {
   return TABS.test(cmd) || BAR.test(cmd) || (item === (at || near) && PAGE.test(cmd)) || (item === at && SEEK.test(cmd) && !OF_BOARD.test(cmd)) || (BACK.test(cmd) && (item === at || (item === near && ctx.last?.kind !== 'ops'))) ? work(item, cmd, ctx) : null;
 }
 const work = (item, task, ctx) => ({ kind: 'view', action: 'hands', args: { app: item.title || item.app.mac, task, id: item.id, said: ctx.raw || task }, say: '' });
+/** "Undo that", right after the board did something in an app: that is what they mean, and only the app can take it back. The board's own undo would take the card away, or whatever else came before. */
+export function backIn(ctx, times = 1) {
+  const { last, worked } = ctx; const item = worked && ctx.board.items[worked.item]; if (ctx.by === 'claude' || !ctx.holds || !isApp(item)) return null;
+  const its = last?.action === 'hands' ? last.args?.id === item.id : last?.kind === 'ai' && !last.changes?.length && worked.startedAt >= last.at; if (!its) return null;
+  return { ...work(item, `undo what was just done here${times > 1 ? `, ${Math.min(20, times)} steps back` : ''}: ${String(worked.task).slice(0, 300)}`, ctx), takesBack: true };
+}
 const IN = '(?:in|on|inside|inside of|within|into|with|using|through|from|to|at)';
 
 /** The whole sentence at once, also when it says several things: what is said in front is about all of it. */

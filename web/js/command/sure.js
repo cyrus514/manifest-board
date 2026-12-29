@@ -25,7 +25,7 @@ export function plainly(text, steps, { board, last = null, selection = [] }) {
   if (step.kind === 'ai') return true; // it is asked anyway
   if (step.action === 'hands') {
     // All of it is about the app: that part of the board sees the window, and understands whole sentences.
-    const parts = said.split(/,|;|\b(?:and|then|also|but)\b/i); return !/^(?:no|not|actually|wait|undo)\b/i.test(said) && !(parts.length > 1 && (OF_BOARD.test(said) || names(parts.slice(1).join(' '), board)));
+    const parts = said.split(/,|;|\b(?:and|then|also|but)\b/i); return (step.takesBack || !/^(?:no|not|actually|wait|undo)\b/i.test(said)) && !(parts.length > 1 && (OF_BOARD.test(said) || names(parts.slice(1).join(' '), board)));
   }
   if (step.action === 'say' || step.action === 'instead') return false; // questions and corrections
   if (step.action === 'lookAt') return many <= 6; // back to the view from before

@@ -138,7 +138,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
   const camera = () => { const { x, y, scale } = board.viewport(); return { x, y, scale }; };
   const still = (a) => { const b = camera(); return Math.abs(a.x - b.x) * b.scale < 3 && Math.abs(a.y - b.y) * b.scale < 3 && Math.abs(a.scale - b.scale) < 0.005; };
   const inView = (ids) => { const v = board.viewport(); const b = boundsOf(client.board, ids); return Boolean(b) && b.x >= v.x && b.y >= v.y && b.x + b.w <= v.x + v.w && b.y + b.h <= v.y + v.h; };
-  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, using: board.apps.latest, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, browsers: (client.settings.browsers?.list || []).map((b) => b.name), busy: client.jobs.some(running) });
+  const context = () => ({ board: client.board, sessions: client.sessions, selection: board.selection, sources: client.sources.list, feeds: client.feeds, recent, using: board.apps.latest, worked: client.working.findLast((w) => w.item && w.endedAt && w.state === 'done') || null, scene, last, places, viewport: board.viewport(), video: board.video, macApps: client.macApps, sites: client.settings.sites, macIn: client.settings.apps, holds: board.apps.holds, browser: client.settings.browsers?.use ? { name: client.settings.browsers.use } : null, browsers: (client.settings.browsers?.list || []).map((b) => b.name), busy: client.jobs.some(running) });
 
   async function step(which, times) {
     let result = null; let n = 0; const of = [];
@@ -347,7 +347,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     try {
       const job = await client.draw(request);
       if (!client.jobs.some((j) => j.id === job.id)) client.jobs.push(job);
-      asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera(), first, otherwise: part?.otherwise, plain: part?.plain }); last = { kind: 'ai', job: job.id, text: request.prompt, ids: [], changes: [] };
+      asked.set(job.id, { request: { ...request, plates: plates.map(([id, n]) => [id, client.board.items[id]?.n || n]) }, camera: camera(), first, otherwise: part?.otherwise, plain: part?.plain }); last = { kind: 'ai', job: job.id, at: Date.now(), text: request.prompt, ids: [], changes: [] };
       const latest = client.jobs.find((j) => j.id === job.id); watching.add(job.id);
       if (running(latest)) show('', { job: job.id }); else finish(latest);
       return { ok: true, say: line.textContent, job: job.id };

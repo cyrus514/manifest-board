@@ -3,6 +3,7 @@ import { boxOf, canBeLive, isLive, sceneBox, scenesOf } from '../shared/ops.js';
 import { withContents } from '../shared/place.js';
 import { change } from './add.js';
 import { removed } from './clear.js';
+import { backIn } from './hands.js';
 import { COLOR, colorOf, counted, described, elsewhere, fold, keywords, listed, mentions, named, nameOf, NUMBER, plural, Problem, refs, said, seen, STATE_WORD, stateOf, STATES, unsure, wordsOfItem, wordToNumber } from './words.js';
 
 const rx = (source) => new RegExp(source, 'i');
@@ -122,7 +123,7 @@ function shade(cmd) {
 }
 function simple(cmd, ctx) {
   let m = cmd.match(rx(`^(?:undo|reverse|revert|take (?:that|it) back|put (?:that|it) back|oops)(?: (?:that|it|this|the last (?:one|thing|change|step|command|action)|last|my last change))?( twice| ${NUMBER} times| again)?$`)) || cmd.match(rx(`^(?:undo|go back)(?: (?:the |my )?last)?( ${NUMBER}(?: (?:changes|things|steps|actions|commands|moves|times))?)$`)) || (BACK.some((form) => form.test(cmd)) && ['', '']);
-  if (m) return view('undo', { times: Math.min(20, times(m[1] || '')) });
+  if (m) return backIn(ctx, times(m[1] || '')) || view('undo', { times: Math.min(20, times(m[1] || '')) });
   m = cmd.match(rx(`^(?:redo|undo (?:the|that|my) undo|go forwards?)(?: (?:that|it|this|the last (?:one|thing|change)))?( twice| ${NUMBER} times| again)?$`));
   if (m) return view('redo', { times: Math.min(20, times(m[1] || '')) });
   if (/^undo (?:everything|it all|all(?: (?:of )?(?:it|that|this|them))?)(?: (?:that )?(?:i|you|we)(?:'ve| have)?(?: just)? (?:did|done|changed))?$/i.test(cmd)) return view('undo', { times: 1, more: true });
