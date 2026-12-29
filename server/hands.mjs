@@ -303,12 +303,13 @@ export function createHands({ screen, mind, mode = () => 'ask', front = () => 'a
   }
 
   /** An app may put another window in place of the one on its card: a new document where it first asked which file to open. The card takes that one, and so does
-      the task. A window that was just closed has none after it, and is not opened again. */
+      the task. A window that was just closed has none after it, and is not opened again.
+      Is it still the same one, the app only did not tell of it for a moment, as CapCut does now and then right after a step in front: then it is looked at once more. */
   async function another(job, body) {
     if (!job.item) return null; const from = clock();
     do {
       check(job); const place = await Promise.resolve(placeOf(job.item, false)).catch(nothing); check(job);
-      if (place?.state === 'there' && !place.kept && place.number && place.number !== body.window) try { const next = await screen.body({ id: body.id, app: body.app, site: job.site || null, card: true, window: place.number }); const seen = await next.see(waits.settle); job.body = next; return { body: next, seen }; } catch (error) { if (!NO_WINDOW.includes(error.problem)) throw error; }
+      if (place?.state === 'there' && !place.kept && place.number) try { const next = place.number === body.window ? body : await screen.body({ id: body.id, app: body.app, site: job.site || null, card: true, window: place.number }); const seen = await next.see(waits.settle); job.body = next; return { body: next, seen }; } catch (error) { if (!NO_WINDOW.includes(error.problem)) throw error; }
       if (place && !['there', 'opening'].includes(place.state)) return null; await pause(waits.look / 2);
     } while (clock() - from < waits.next); return null;
   }
