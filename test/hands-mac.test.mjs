@@ -85,7 +85,7 @@ func dressed(_ json: String, _ presses: Int) -> Any { // the tree of a window of
 out["dressed"] = [0, 9].map { dressed(##"{"r":"Window","t":"AB:film","@":0,"k":[{"r":"StaticText","d":"MTLSTextP:Two","@":1},{"r":"StaticText","d":"MTLSText:Two","v":"MTLSText:Two","@":2},{"r":"StaticText","v":"far","@":3},{"r":"TextField","t":"VEBox:title","v":"AB:c","x":"type","#":0,"@":1},{"r":"Group","@":1,"k":[]}]}"##, $0) }
 out["signed"] = [Part(["r": "StaticText", "d": "MTLSTextP:Two"]).sign(), Part(["r": "StaticText", "d": "Two"]).sign()]
 out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map { Seat.leaps($0) }
-do { let name = "local.trial.\\(UUID().uuidString)", kept = UserDefaults(suiteName: name)!; Seat.learn("org.example.One", kept); Seat.learn("org.example.one", kept); Seat.learn("com.lemon.lvoverseas", kept); Seat.learn("org.example.two", kept)
+do { let name = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path + ".local.trial.\\(UUID().uuidString)" /* beside this program, so that none stays in the settings of the Mac */, kept = UserDefaults(suiteName: name)!; Seat.learn("org.example.One", kept); Seat.learn("org.example.one", kept); Seat.learn("com.lemon.lvoverseas", kept); Seat.learn("org.example.two", kept)
     out["learnt"] = [kept.stringArray(forKey: "leaps") ?? [], [Seat.leaps("org.example.ONE", kept), Seat.leaps("org.example.three", kept)]]; kept.removePersistentDomain(forName: name) }
 // The real pointer, with everything it would send written down. "ends": what happens once that many events have gone out.
 func borrowed(_ act: String, _ line: [CGPoint], twice: Bool = false, right: Bool = false, ends: (after: Int, how: String)? = nil) -> [String: Any] {
