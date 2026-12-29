@@ -101,6 +101,37 @@ out["borrowed"] = [borrowed("click", [a]), borrowed("click", [a], twice: true), 
 out["given up"] = ["moved", "key", "busy", "gone", "stop", "end"].map { borrowed("drag", [a, b], ends: (6, $0)) }
 out["not begun"] = ["moved", "key", "busy", "gone", "stop"].map { borrowed("click", [a], ends: (0, $0)) }; out["let go early"] = ["moved", "busy", "stop", "end"].map { borrowed("click", [a], ends: (2, $0)) }
 out["drives"] = [#"{"do":"click","x":0.5,"y":0.5,"drive":true}"#, #"{"do":"click","x":0.5,"y":0.5}"#, #"{"do":"click","drive":"yes"}"#].map { stepsIn("[" + $0 + "]")![0].drive }
+// Who is in front: a made-up Mac with the board (1), an editor (2) and another app (3). Everything that would bring an app forward or press a key is written down.
+func staged(_ most: Double, _ work: (Stage, _ step: (pid_t, String?) -> Void, _ turn: (pid_t?) -> Void, _ menu: () -> Void) -> Void) -> [String] {
+    let lock = NSLock(), s = Stage(); var now: pid_t? = 1, isOpen = false, all: [String] = []; let note = { (text: String) in lock.lock(); all.append(text); lock.unlock() }; s.most = most
+    s.front = { lock.lock(); defer { lock.unlock() }; return now }; s.isOpen = { _ in lock.lock(); defer { lock.unlock() }; return isOpen }
+    s.close = { note("escape \\($0)"); lock.lock(); isOpen = false; lock.unlock() }; s.give = { was, from in note("back to \\(was) from \\(from)"); lock.lock(); now = was; lock.unlock() }
+    Thread.detachNewThread { s.keep() }; let turn = { (to: pid_t?) in lock.lock(); now = to; lock.unlock() }
+    work(s, { pid, bad in s.begin(); s.take(pid); if s.front() != pid { note("forward \\(pid)"); turn(pid) }; s.hold(bad); s.end() }, turn, { lock.lock(); isOpen = true; lock.unlock() })
+    lock.lock(); defer { lock.unlock() }; return all + ["now \\(now ?? 0)"]
+}
+let short = 0.12, wait = { usleep(400_000) }
+var stages: [String: [String]] = [:]
+stages["two"] = staged(short) { s, step, _, _ in step(2, nil); usleep(40_000); step(2, nil); wait() }
+stages["back"] = staged(60) { s, step, _, _ in step(2, nil); s.back(); usleep(100_000) }
+stages["stays"] = staged(60) { s, step, _, _ in step(2, nil); wait() }
+stages["holds"] = staged(60) { s, step, turn, _ in let a = s.holds(2); step(2, nil); let b = s.holds(2), c = s.holds(3); turn(3); if a || !b || c || s.holds(2) { step(9, nil) }; s.back(); usleep(100_000) }
+stages["in the middle"] = staged(60) { s, _, turn, _ in s.begin(); s.take(2); turn(2); s.back(); usleep(100_000); if s.front() != 2 { s.close(0) }; s.hold(nil); s.end(); usleep(100_000) }
+stages["person"] = staged(60) { s, step, _, _ in step(2, "person"); usleep(100_000) }
+stages["stopped"] = staged(60) { s, step, _, _ in step(2, "stopped"); usleep(100_000) }
+stages["other problem"] = staged(60) { s, step, _, _ in step(2, "gone"); usleep(100_000) }
+stages["turned"] = staged(short) { s, step, turn, _ in step(2, nil); turn(3); wait() }
+stages["quit"] = staged(short) { s, step, turn, _ in step(2, nil); turn(nil); wait() }
+stages["turned, then a step"] = staged(60) { s, step, turn, _ in step(2, nil); turn(3); step(2, nil); s.back(); usleep(100_000) }
+stages["turned to it"] = staged(60) { s, step, turn, _ in step(2, nil); turn(3); turn(2); step(2, nil); s.back(); usleep(100_000) }
+stages["theirs"] = staged(60) { s, step, turn, _ in turn(2); step(2, nil); s.back(); usleep(100_000) }
+stages["two apps"] = staged(60) { s, step, _, _ in step(2, nil); step(3, nil); s.back(); usleep(100_000) }
+stages["there and home"] = staged(60) { s, step, _, _ in step(2, nil); step(1, nil); s.back(); usleep(100_000) }
+stages["menu"] = staged(60) { s, step, _, menu in step(2, nil); menu(); s.back(); usleep(300_000) }
+stages["menu, turned"] = staged(60) { s, step, turn, menu in step(2, nil); menu(); turn(3); s.back(); usleep(100_000) }
+stages["ends"] = staged(60) { s, step, _, menu in step(2, nil); menu(); s.leave(); s.leave() }
+stages["ends in the middle"] = staged(60) { s, _, turn, _ in s.begin(); s.take(2); turn(2); s.leave() }
+out["stage"] = stages
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
@@ -328,11 +359,32 @@ test('the real pointer does one gesture, and lets go once and for all when the p
   assert.deepEqual(got['given up'].slice(0, 3).map(one => one.last), [['up 10,10', 'put 700,700'], ['up 10,10', 'put 1,2'], ['up 10,10', 'put 1,2']], 'and the pointer is where the person has it'); assert.deepEqual(got['given up'][5].last, ['up 10,10', 'put 1,2']);
   assert.deepEqual(of(got['not begun'], 'bad', 'count'), [['person', 0], ['person', 0], ['person', 0], ['gone', 0], ['stopped', 0]], 'then nothing is sent at all'); assert.deepEqual(of(got['let go early'], 'bad', 'downs', 'ups'), [['person', 1, 1], ['person', 1, 1], ['stopped', 1, 1], ['stopped', 1, 1]]);
 });
+test('for several steps in front the app comes forward once, and what was there before comes back', { skip }, () => {
+  const got = run({}).stage; assert.deepEqual(got.two, ['forward 2', 'back to 1 from 2', 'now 1']); assert.deepEqual(got.back, got.two, 'at once when the board says so, long before the time is up'); assert.deepEqual(got.stays, ['forward 2', 'now 2']);
+  assert.deepEqual(got['in the middle'], ['back to 1 from 2', 'now 1'], 'a step that is under way is not cut off by it, and after it nothing stays'); assert.deepEqual(got['other problem'], ['forward 2', 'now 2']);
+  for (const way of ['person', 'stopped']) assert.deepEqual(got[way], got.two); assert.deepEqual(got['two apps'], ['forward 2', 'forward 3', 'back to 1 from 3', 'now 1']); assert.deepEqual(got['there and home'], ['forward 2', 'forward 1', 'now 1']);
+});
+test('whoever turned to another app meanwhile keeps that, and an app that quit is not brought back', { skip }, () => {
+  const got = run({}).stage; for (const way of ['turned', 'holds']) assert.deepEqual(got[way], ['forward 2', 'now 3']); assert.deepEqual(got.quit, ['forward 2', 'now 0']);
+  assert.deepEqual(got['turned, then a step'], ['forward 2', 'forward 2', 'back to 3 from 2', 'now 3']); assert.deepEqual(got.theirs, ['now 2'], 'it was theirs before');
+});
+test('a menu that is still open in front is closed first, and the reader that ends leaves nothing behind', { skip }, () => {
+  const got = run({}).stage; assert.deepEqual(got.menu, ['forward 2', 'escape 2', 'back to 1 from 2', 'now 1']); assert.deepEqual(got['menu, turned'], ['forward 2', 'now 3'], 'no key goes anywhere when somebody else is in front');
+  assert.deepEqual(got.ends, got.menu); assert.deepEqual(got['ends in the middle'], ['back to 1 from 2', 'now 1']);
+});
+test('a menu of the Mac opens only in front, and a step that was surely not heard says so', () => {
+  const part = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, code.indexOf(from))), reach = code.slice(code.indexOf('final class Reach')), of = (from, to) => reach.slice(reach.indexOf(from), reach.indexOf(to, reach.indexOf(from)));
+  for (const from of ['private func lifts(', 'private func choice(', 'private func liftedBy(']) assert.match(of(from, '\n    }'), /stage\.holds\(seat\.pid\)/, from); assert.match(of('func click(_ step', '\n    }'), /!stage\.holds\(seat\.pid\) \{ return "front" \}/);
+  const key = of('func key(_ step', '\n    }'), pick = of('func pick(', '\n    }'); assert.match(key, /if card \{ isIgnored = !seat\.isFront; return "no keyboard" \}/); assert.ok(key.indexOf('isIgnored') < key.indexOf('ask(') && key.indexOf('isIgnored') < key.indexOf('key(code'), 'before anything is sent');
+  assert.ok(pick.indexOf('isIgnored = true; return') > 0 && pick.indexOf('isIgnored = true') < pick.indexOf('ask(item')); assert.match(pick, /item\.with & 8 == 0/); assert.equal(reach.split('isIgnored = ').length, 4, 'nowhere else: it may have been taken');
+  assert.ok(pick.indexOf('if drive {') > pick.indexOf('return (nil, names(level))') && pick.indexOf('if drive {') < pick.indexOf('"secret"'), 'only for a command, and then with all that bars it');
+  assert.match(part('func hear(_ said', 'func work('), /case "back": stage\.back\(\)\n/, 'without an answer'); assert.match(part('func borrow(', '\n    }'), /stage\.take\(pid\)/); assert.equal(code.split('stage.take(').length, 2, 'only for a step that says drive');
+});
 test('a step in front is barred by all that bars it behind, and is never chosen by the reader', () => {
   const part = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, code.indexOf(from))), drive = part('func drive(_ step: Step', 'private func tap(_ step'), tap = part('private func tap(_ step', 'What is cheap to ask');
-  assert.ok(drive.indexOf('hand.borrow(') > drive.indexOf('return "secret"')); assert.match(drive, /isBarred\(place, window\).*self\.hand\.isOnTop\(place, aim\.number\) \}\) else \{ return "gone" \}/); assert.ok(drive.indexOf('isBarred(') < drive.indexOf('hand.steer('), 'asked once the window is there');
-  assert.match(tap, /guard isFree/); assert.match(tap, /IsSecureEventInputEnabled/); assert.match(tap, /return "runs"/); assert.match(tap, /isBadAddress/); assert.match(tap, /asksForSecret/); assert.equal(code.split('reach.drive(').length, 3); assert.equal(code.split('case _ where step.drive: ').length, 3); assert.equal(code.split('"drive"').length, 3, 'read from the step, and said in the answer');
-  assert.match(part('func leave()', 'func hear('), /mouse\.end\(\); keying\.lock\(\); giveBack\(\)/, 'no key and no button is down when the reader ends'); assert.match(code, /if bad2 == "no keyboard", card, seat\.leaps, step\.act == "key", !step\.drive \{ out\["ignored"\] = true \}/);
+  assert.ok(drive.indexOf('return front(window)') > drive.indexOf('return "secret"') && drive.indexOf('return "secret"') > 0); assert.equal(code.split('hand.borrow(').length, 2); assert.match(drive, /isBarred\(place, window\).*self\.hand\.isOnTop\(place, aim\.number\) \}\) else \{ return "gone" \}/); assert.ok(drive.indexOf('isBarred(') < drive.indexOf('hand.steer('), 'asked once the window is there');
+  assert.match(tap, /guard isFree/); assert.match(tap, /IsSecureEventInputEnabled/); assert.match(tap, /return "runs"/); assert.match(tap, /isBadAddress/); assert.match(tap, /asksForSecret/); assert.equal(code.split('reach.drive(').length, 3); assert.equal(code.split('case _ where step.drive: ').length, 3); assert.equal(code.split('s["drive"]').length, 2, 'only the step says so');
+  assert.match(part('func leave() -> Never', 'func hear('), /mouse\.end\(\); keying\.lock\(\); stage\.leave\(\)/, 'no key and no button is down when the reader ends');
 });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);

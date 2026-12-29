@@ -1010,15 +1010,53 @@ func gesture(_ act: String, _ line: [CGPoint], _ path: (points: [CGPoint], pause
 }
 /// Held while a key is down, so that nothing ends in between.
 let keying = NSLock()
-/// The app that was in front before a step, and the one that is there for it. When the reader ends in the middle, the first one still comes back.
-var lent: (was: NSRunningApplication, to: pid_t)?
-func giveBack() { guard let lent else { return }; for _ in 0..<5 { if NSWorkspace.shared.frontmostApplication?.processIdentifier == lent.to { lent.was.activate() }; usleep(80_000) } }
+/// Whether a menu that macOS draws is open in an app. It is a window of its own, above all others.
+func showsMenu(_ pid: pid_t) -> Bool { return (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).contains { $0[kCGWindowOwnerPID as String] as? Int == Int(pid) && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)) } }
+
+/// Who is in front for the steps with `drive`, and who was there before them. The app stays there for a moment, so that the next such step finds it there and nothing jumps
+/// back and forth. Then what was in front comes back: when the board says so, when it is stopped, when the reader ends, or when no such step came for a while.
+/// Whoever turned to something else meanwhile keeps that.
+final class Stage {
+    var most = 4.0 // so long after a step
+    var front: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }, isOpen: (pid_t) -> Bool = showsMenu
+    var close: (pid_t) -> Void = { pid in for down in [true, false] { let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState), virtualKey: 53, keyDown: down); event?.flags = []; event?.postToPid(pid); usleep(12_000) } }
+    var give: (pid_t, pid_t) -> Void = { was, from in returnTo(NSRunningApplication(processIdentifier: was), from: from) }
+    private let lock = NSCondition(); private var lent: (was: pid_t, to: pid_t)?, until = 0.0, isWorking = false, isGoing = false, isAsked = false
+    /// Whether this app is in front only for such steps.
+    func holds(_ pid: pid_t) -> Bool { lock.lock(); let to = lent?.to; lock.unlock(); return to == pid && front() == pid }
+    /// Around every step: nothing goes back in the middle of one, and none begins while something goes back.
+    func begin() { lock.lock(); while isGoing { lock.wait() }; isWorking = true; isAsked = false; lock.unlock() }
+    func end() { lock.lock(); isWorking = false; if isAsked { until = 0 }; lock.broadcast(); lock.unlock() }
+    /// Before an app comes to the front. What was there first is what comes back, also after steps in several apps.
+    func take(_ pid: pid_t) {
+        let now = front(); lock.lock(); defer { lock.unlock() }
+        if let lent, now == lent.to { self.lent = lent.was == pid ? nil : (lent.was, pid) } else { lent = now.flatMap { $0 == pid ? nil : ($0, pid) } }
+    }
+    /// After such a step. When the person is there, or it was stopped, it goes back at once.
+    func hold(_ bad: String?) { lock.lock(); until = ["person", "stopped"].contains(bad ?? "") ? 0 : awake() + most; lock.unlock() }
+    func back() { lock.lock(); until = 0; isAsked = isWorking; lock.broadcast(); lock.unlock() }
+    /// Waits until it is time, for as long as the reader is there.
+    func keep() {
+        while true {
+            lock.lock(); while lent == nil || isWorking || awake() < until { if lent == nil || isWorking { lock.wait() } else { _ = lock.wait(until: Date().addingTimeInterval(until - awake() + 0.005)) } }
+            let it = lent!; lent = nil; isGoing = true; lock.unlock(); go(it); lock.lock(); isGoing = false; lock.broadcast(); lock.unlock()
+        }
+    }
+    /// The reader ends, whatever goes on.
+    func leave() { lock.lock(); let it = lent; lent = nil; lock.unlock(); if let it { go(it) } }
+    private func go(_ it: (was: pid_t, to: pid_t)) {
+        for _ in 0..<4 where front() == it.to && isOpen(it.to) { close(it.to); _ = soon(0.6) { !isOpen(it.to) } } // one that fades away is still there for a moment, and the app itself has to hear no Escape
+        if front() == it.to { give(it.was, it.to) }
+    }
+}
+let stage = Stage()
 
 /// Does the steps of one task in one app. First by asking the app, which moves nothing. A real click or key only when that does not work or the step asks for it, only in the window
 /// that was read, and never while the person uses the mouse or the keyboard. What an app has taken is not done a second time: it may have sent something.
 final class Hands {
     let pid: pid_t, app: AXUIElement, web: Bool, forward: () -> Void
-    var own = Date.distantPast
+    private static var last = Date.distantPast // what was sent from here, also in the step before: that was no person
+    var own: Date { get { Hands.last } set { Hands.last = newValue } }
     init(pid: pid_t, app: AXUIElement, web: Bool, forward: @escaping () -> Void) { self.pid = pid; self.app = app; self.web = web; self.forward = forward }
     typealias Bad = String // nil: it is done
 
@@ -1199,18 +1237,10 @@ final class Hands {
     }
     // MARK: For a card, when the person has allowed it
 
-    /// Brings one window to the front for one step, and then the app that was in front before. Nothing is held down when it returns.
+    /// Brings one window to the front for a step, unless it is there. Afterwards it stays for a moment (`Stage`). Nothing is held down when this returns.
     func borrow(_ window: Window, _ isStopped: () -> Bool, _ work: () -> Bad?) -> Bad? {
-        if isStopped() { return "stopped" }; let was = NSWorkspace.shared.frontmostApplication; if let was, was.processIdentifier != pid { lent = (was, pid) }; defer { lent = nil }
-        let bad = bring(window) ?? (isStopped() ? "stopped" : work())
-        if let was, was.processIdentifier != pid, !was.isTerminated, isFront { // not when the person has turned to something else meanwhile
-            usleep(200_000); let isBack = { NSWorkspace.shared.frontmostApplication?.processIdentifier == was.processIdentifier }
-            for tried in 0..<4 { // the app may only now come to what was done in it, and take the front again a moment later
-                if tried < 2 { was.activate() } else if let its = was.bundleURL { open(its, front: true, wait: 2) }
-                if soon(0.4, isBack) { _ = soon(0.4) { !isBack() } }; if !isFront { break }
-            }
-        }
-        return bad
+        if isStopped() { return "stopped" }; let isOpen = stage.holds(pid) && showsMenu(pid); stage.take(pid)
+        let bad = (isOpen ? (isCalm() ? nil : "person") : bring(window)) ?? (isStopped() ? "stopped" : work()); stage.hold(bad); return bad // to raise the window would close its menu
     }
     /// Whether this very window is what a click at a point would go to, whatever app lies over it.
     func isOnTop(_ point: CGPoint, _ number: UInt32) -> Bool {
@@ -1227,8 +1257,8 @@ final class Hands {
             guard let event = CGEvent(scrollWheelEvent2Source: CGEventSource(stateID: .privateState), units: .pixel, wheelCount: 2, wheel1: turn.0 / 10, wheel2: turn.1 / 10, wheel3: 0), i < 8 else { return false }
             event.location = b; event.flags = held; event.post(tap: .cghidEventTap); return true
         }
-        if bad == "person" { return bad }; if bad == "stopped" { usleep(40_000) } // whoever stopped it has let the button go, and that may still be on its way
-        if !isElsewhere(watch.pointer(), watch.mine + line.prefix(1)) { mouse.put(back); own = Date() }; return bad
+        if bad == "person" { return bad }; if bad != nil { usleep(40_000) } // the button that was let go may still be on its way, and takes the pointer along
+        for _ in 0..<4 where !isElsewhere(watch.pointer(), watch.mine + line.prefix(1)) { mouse.put(back); own = Date(); usleep(bad == nil ? 0 : 60_000) }; return bad
     }
     /// A key, or letters, while this window is in front. Each one is up again before anything else happens.
     func tap(_ code: CGKeyCode, _ with: CGEventFlags, _ said: String = "", _ window: Window, _ isStopped: () -> Bool) -> Bad? {
@@ -1555,8 +1585,6 @@ final class Seat {
     // MARK: Looking
 
     var isFront: Bool { return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
-    /// Whether a menu that macOS draws is open. It is a window of its own, above all others.
-    var showsMenu: Bool { return (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).contains { $0[kCGWindowOwnerPID as String] as? Int == Int(pid) && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)) } }
     func number(_ window: AXUIElement) -> UInt32? {
         if let out = numbered(window) { return out }
         guard let box = frame(window) else { return nil } // by its place, when only one lies there
@@ -1770,7 +1798,7 @@ final class Seat {
 /// One step in a window that may lie beneath another one. `card`: it never comes to the front, whatever happens.
 final class Reach {
     typealias Bad = String // nil: it is done
-    let seat: Seat, card: Bool, isStopped: () -> Bool, show: ([Double]) -> Void; private(set) var how = "ax", isBlind = false, asksNew = false, moved: Bool?; private var pointed = false
+    let seat: Seat, card: Bool, isStopped: () -> Bool, show: ([Double]) -> Void; private(set) var how = "ax", isBlind = false, isIgnored = false, asksNew = false, moved: Bool?; private var pointed = false, begun: () -> Void = {}
     lazy var hand = Hands(pid: seat.pid, app: seat.top, web: seat.web) { [seat] in if let its = seat.app.bundleURL { open(its, front: true, wait: 3) } }
     init(_ seat: Seat, card: Bool, isStopped: @escaping () -> Bool, show: @escaping ([Double]) -> Void) { self.seat = seat; self.card = card; self.isStopped = isStopped; self.show = show }
 
@@ -1968,12 +1996,12 @@ final class Reach {
     /// A menu that macOS draws, not the page, takes the keyboard from the person's app and brings its window to the front. Nothing can keep it from
     /// that, so for a card it is not opened: the menus of Mac apps, and a choice in a page. A page's own menu buttons have no value.
     private func lifts(_ thing: Thing, isMenu: Bool = false) -> Bool {
-        if !card { return false }; if isMenu { return !thing.web || seat.lifted.contains(Ref(thing.element)) }; if thing.role == "AXMenuButton" { return !thing.web }
+        if !card || stage.holds(seat.pid) { return false }; if isMenu { return !thing.web || seat.lifted.contains(Ref(thing.element)) }; if thing.role == "AXMenuButton" { return !thing.web }
         return thing.role == "AXPopUpButton" && (!thing.web || !((value(thing.element, kAXValueAttribute) as? String) ?? "").isEmpty)
     }
     /// The choice box of a page that this is, or lies in, when it may not open its menu. Such a box holds its choices, a page's own menu button does not.
     private func choice(around element: AXUIElement?) -> AXUIElement? {
-        guard card, let element else { return nil }; let line = above(element); guard let i = line.prefix(4).firstIndex(where: { value($0, kAXRoleAttribute) as? String == "AXPopUpButton" }) else { return nil }
+        guard card, !stage.holds(seat.pid), let element else { return nil }; let line = above(element); guard let i = line.prefix(4).firstIndex(where: { value($0, kAXRoleAttribute) as? String == "AXPopUpButton" }) else { return nil }
         let box = line[i], kids = value(box, kAXChildrenAttribute) as? [AXUIElement] ?? []; guard line[i...].contains(where: { value($0, kAXRoleAttribute) as? String == "AXWebArea" }) else { return nil }
         return kids.contains { ["AXMenuItem", "AXMenu"].contains(value($0, kAXRoleAttribute) as? String ?? "") } || !((value(box, kAXValueAttribute) as? String) ?? "").isEmpty ? box : nil
     }
@@ -1991,8 +2019,8 @@ final class Reach {
     }
     /// Whether such a menu came all the same, as on a page that has none of its own at that place. It is closed, and the window that was in front comes back.
     private func liftedBy(_ thing: Thing?) -> Bool {
-        if !card || !soon(0.35, { seat.showsMenu }) { return false }; if let thing { seat.lifted.insert(Ref(thing.element)) }
-        key(53); _ = soon(0.5) { !seat.showsMenu }
+        if !card || stage.holds(seat.pid) || !soon(0.35, { showsMenu(seat.pid) }) { return false }; if let thing { seat.lifted.insert(Ref(thing.element)) }
+        key(53); _ = soon(0.5) { !showsMenu(seat.pid) }
         if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front != seat.pid, let its = element(AXUIElementCreateApplication(front), kAXFocusedWindowAttribute) { AXUIElementPerformAction(its, kAXRaiseAction as CFString) }
         return true
     }
@@ -2088,7 +2116,7 @@ final class Reach {
     private static func isDigit(_ c: Character) -> Bool { return ("0"..."9").contains(c) }
     func key(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
         guard let code = keyCode(step.key) else { return "did not work" }
-        let straight = !seat.isFront && box(in: window) != nil; guard straight || seat.give(window.element) else { if card { return "no keyboard" }; how = "front"; return hand.key(step, window) }
+        let straight = !seat.isFront && box(in: window) != nil; guard straight || seat.give(window.element) else { if card { isIgnored = !seat.isFront; return "no keyboard" }; how = "front"; return hand.key(step, window) }
         let (now, isFree, isAddress) = focus(window, look: look); if !isFree && !Reach.leads(step) { return "secret" }; if ["up", "down", "space"].contains(step.key) && choice(around: now) != nil { return "front" }
         if !step.asked, runs(step, isTerminal: now.map(isTerminal) ?? false) { return "runs" }; asksNew = step.with == ["cmd"] && isNew(step.key, with: 0)
         if isAddress, step.key == "return", let now, isBadAddress(now) { return "no address" }; at(now.flatMap(frame), window); if isStopped() { return "stopped" }
@@ -2159,15 +2187,19 @@ final class Reach {
     }
     private static func plain(_ name: String) -> String { return tidy(name.replacingOccurrences(of: "…", with: "").replacingOccurrences(of: "...", with: "")).lowercased() }
     /// A command of the app's own menu bar, without opening a menu. `items`: what is in the menu where the way ended, when it did not lead to a command.
-    func pick(_ path: [String], _ window: Window) -> (bad: Bad?, items: [String]?) {
+    /// `drive`: a command is chosen in front. For what is only in a menu nothing has to come there.
+    func pick(_ path: [String], _ window: Window, drive: Bool = false, begun: @escaping () -> Void = {}) -> (bad: Bad?, items: [String]?) {
         var level = seat.menuBar(); guard !level.isEmpty else { return ("no menu", nil) }; let names = { (all: [Seat.Item]) -> [String] in var out: [String] = []; for item in all where item.isOn && !out.contains(item.name) { out.append(item.name) }; return Array(out.prefix(60)) }
-        guard isMain(window) else { return ("no keyboard", nil) }
+        guard drive || isMain(window) else { return ("no keyboard", nil) }
         for (i, name) in path.enumerated() {
             let same = level.filter { Reach.plain($0.name) == Reach.plain(name) }; guard let item = same.first(where: { $0.isOn }) ?? same.first else { return ("no menu", names(level)) }
             let inside = seat.items(in: item); if !inside.isEmpty || i == 0 { level = inside; if i == path.count - 1 { return (nil, names(level)) }; continue }
-            if i < path.count - 1 { return ("no menu", names(level)) }; if !item.isOn { return ("disabled", nil) }
+            if i < path.count - 1 { return ("no menu", names(level)) }
+            if drive { self.begun = begun; return (front(window) { self.pick(path, window).bad }, nil) } // some only know in front whether it can be used
+            if !item.isOn { return ("disabled", nil) }
             if window.secret && !["t", "l", "w", "n", "r", "[", "]"].contains(item.letter) && !item.letter.isEmpty { return ("secret", nil) } // not Copy, Print or Save in a page that holds one
-            how = "menu"; asksNew = isNew(item.letter, with: item.with); let isDeaf = seat.leaps && !seat.isFront, was = isDeaf ? Trace(seat, window, nil) : nil, result = ask(item.element, kAXPressAction)
+            let isDeaf = card && seat.leaps && !seat.isFront; if isDeaf, item.with & 8 == 0, !item.letter.isEmpty || item.code != nil { isIgnored = true; return ("no keyboard", nil) } // what has a shortcut is as deaf as that
+            how = how == "drive" ? how : "menu"; asksNew = isNew(item.letter, with: item.with); let was = isDeaf ? Trace(seat, window, nil) : nil, result = ask(item.element, kAXPressAction)
             if let was, result == .success, !soon(1, { [seat] in Trace(seat, window, nil) != was }) { return ("no keyboard", nil) } // it says yes to every command, and while it is not in front it does none of those that edit
             return (result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work", nil)
         }
@@ -2177,16 +2209,19 @@ final class Reach {
     func click(_ step: Step, _ window: Window) -> Bad? {
         guard let whole = frame(window.element), let place = point(step.x, step.y, in: whole) else { return "gone" }; if let bad = isBarred(place, window) { return bad }; guard let aim = aim(place, window) else { return "gone" }
         if !step.right, let box = choice(around: hit(place, window, aim)) { at(CGRect(origin: place, size: .zero), window); return isStopped() ? "stopped" : take(box, nil, window) }
-        if card && step.right && window.pageElement == nil { return "front" }
+        if card && step.right && window.pageElement == nil && !stage.holds(seat.pid) { return "front" }
         at(CGRect(origin: place, size: .zero), window); if isStopped() { return "stopped" }; let bad = click(place, window, aim, right: step.right, twice: step.twice, with: flags(step.with))
         return bad ?? (step.right && liftedBy(nil) ? "front" : nil)
+    }
+    /// Where a thing is taken and let go when it is put on another one.
+    private func ends(_ a: CGPoint, _ b: CGPoint, _ thing: Thing, _ to: Thing, _ window: Window) -> (CGPoint, CGPoint) {
+        guard !seat.web, loose.contains(thing.role), loose.contains(to.role), let from = frame(thing.element), let there = frame(to.element), let (x, y) = grips(from, there) else { return (a, b) }
+        let ends = [CGPoint(x: x, y: a.y), CGPoint(x: y, y: b.y)]; return ends.allSatisfy { aim($0, window)?.isOwn == true && isBarred($0, window) == nil } ? (ends[0], ends[1]) : (a, b)
     }
     func drag(_ thing: Thing, _ window: Window, to: Thing, _ other: Window) -> Bad? {
         if CFEqual(thing.element, to.element) || !CFEqual(window.element, other.element) { return front(thing, window, to, other) }
         at(thing, window); guard var a = middle(thing, window), var b = middle(to, window), let now = middle(thing, window), now == a else { return "gone" } // not both in view
-        if !seat.web, loose.contains(thing.role), loose.contains(to.role), let from = frame(thing.element), let there = frame(to.element), let (x, y) = grips(from, there) {
-            let ends = [CGPoint(x: x, y: a.y), CGPoint(x: y, y: b.y)]; if ends.allSatisfy({ aim($0, window)?.isOwn == true && isBarred($0, window) == nil }) { a = ends[0]; b = ends[1] }
-        }
+        (a, b) = ends(a, b, thing, to, window)
         guard let mouse = mouse(window) else { return isStopped() ? "stopped" : front(thing, window, to, other) }; defer { pressing.drop() }
         how = "event"; mouse.move(to: a); usleep(15_000); guard mouse.down(a, back: a) else { return "stopped" }; usleep(120_000)
         let looks = { [seat] in (seat.glance(), [thing, to].map { "\(frame($0.element) ?? .zero) \(called($0.element))" }) }, before = looks(), began = awake()
@@ -2255,14 +2290,19 @@ final class Reach {
     // MARK: In front, when the person has allowed it
 
     /// The same step with the real pointer and the real keys, in front of everything for that moment. Only when the board asks for it, never because something else did not work.
-    /// What may not be used stays barred, and is asked again once the window is there.
-    func drive(_ step: Step, _ thing: Thing?, to: Thing?, _ window: Window, look: () -> Void) -> Bad? {
-        how = "drive"; guard ["press", "click", "drag", "scroll", "hover", "key", "write"].contains(step.act) else { return "did not work" }
-        if let thing, isSecret(thing.element) || seat.hidden.contains(Ref(thing.element)) { return "secret" }
-        return hand.borrow(window, isStopped) {
+    /// What may not be used stays barred, and is asked again once the window is there. `begun`: it is there now, and what changes from here on came of the step.
+    func drive(_ step: Step, _ thing: Thing?, to: Thing?, _ window: Window, look: () -> Void, begun: @escaping () -> Void) -> Bad? {
+        how = "drive"; guard ["press", "menu", "click", "drag", "scroll", "hover", "key", "write"].contains(step.act), step.act != "menu" || thing != nil else { return "did not work" }
+        if let thing, isSecret(thing.element) || seat.hidden.contains(Ref(thing.element)) { return "secret" }; self.begun = begun
+        if let thing, ["press", "menu"].contains(step.act), isOff(thing.role, web: thing.web, enabled: value(thing.element, kAXEnabledAttribute)) { return "disabled" }
+        var step = step; if step.act == "menu" { step.right = true }
+        return front(window) {
             if ["key", "write"].contains(step.act) { return tap(step, window, look: look) }
+            if step.act == "press", let thing, thing.role == "AXMenuItem" { // a line of a menu that is open. That may be larger than the window
+                at(frame(thing.element), window); if isStopped() { return "stopped" }; let result = ask(thing.element, kAXPressAction); return result == .success || result == .cannotComplete ? nil : result == .invalidUIElement ? "gone" : "did not work"
+            }
             guard let whole = frame(window.element) else { return "gone" }; var line: [CGPoint] = []
-            if let thing { for one in [thing, to].compactMap({ $0 }) { guard let at = middle(one, window) else { return "gone" }; line.append(at) } }
+            if let thing { for one in [thing, to].compactMap({ $0 }) { guard let at = middle(one, window) else { return "gone" }; line.append(at) }; if let to { let (a, b) = ends(line[0], line[1], thing, to, window); line = [a, b] } }
             else if step.act == "drag" { line = step.line.compactMap { $0.count == 2 ? point($0[0], $0[1], in: whole) : nil }; if line.count != step.line.count { return "gone" } }
             else if step.act == "scroll", step.x.isNaN { line = [CGPoint(x: whole.midX, y: whole.midY)] } else { line = [point(step.x, step.y, in: whole)].compactMap { $0 } }
             guard let first = line.first, let last = line.last, step.act != "drag" || line.count > 1 else { return "gone" }
@@ -2270,6 +2310,9 @@ final class Reach {
             var turn: (Int32, Int32) = (0, 0); if step.act == "scroll" { guard let far = wheel(step.way, CGSize(width: whole.width / 2, height: whole.height / 2)) else { return "did not work" }; turn = far }
             at(CGRect(origin: first, size: .zero), window); return hand.steer(step, line, turn: turn, window, isStopped)
         }
+    }
+    private func front(_ window: Window, _ work: () -> Bad?) -> Bad? {
+        let was = stage.holds(seat.pid); return hand.borrow(window, isStopped) { how = "drive"; if !was { usleep(60_000) }; begun(); return work() }
     }
     private func tap(_ step: Step, _ window: Window, look: () -> Void) -> Bad? {
         let (now, isFree, isAddress) = focus(window, look: look); guard isFree || (step.act == "key" && Reach.leads(step)) else { return "secret" }; if IsSecureEventInputEnabled() { return "secret" }
@@ -2368,13 +2411,14 @@ final class Desk {
     /// For as long as the board is there. When it goes, everything is put back, and that may not take long.
     func leave() -> Never {
         Thread.detachNewThread { usleep(700_000); _exit(0) }
-        jobs.stop(); pressing.end(); mouse.end(); keying.lock(); giveBack(); AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
+        jobs.stop(); pressing.end(); mouse.end(); keying.lock(); stage.leave(); AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.2)
         lock.lock(); let all = Array(seats.values); lock.unlock(); for seat in all { seat.letGo() }; _exit(0)
     }
     func hear(_ said: [String: Any]) {
         let n = said["n"] as? Int ?? 0
         switch said["do"] as? String ?? "" {
-        case "stop": jobs.stop(); pressing.end(); mouse.end(); line.tell(["n": n, "ok": true])
+        case "stop": jobs.stop(); pressing.end(); mouse.end(); stage.back(); line.tell(["n": n, "ok": true])
+        case "back": stage.back()
         case "warm": if let bad = why(not: said["app"] as? String) { line.tell(["n": n, "ok": false, "problem": bad]) } else { line.tell(["n": n, "ok": true]); jobs.add(said) }
         case "see", "act": jobs.add(said)
         default: line.tell(["n": n, "ok": false, "problem": "unknown"])
@@ -2383,7 +2427,7 @@ final class Desk {
     func work() -> Never {
         while true { autoreleasepool {
             guard let (said, round) = jobs.next(seats.values.contains { $0.isSuspect } ? 0.5 : 5) else { for seat in seats.values { seat.prove() }; tidyUp(); return }
-            let n = said["n"] as? Int ?? 0, from = awake(); var out = said["do"] as? String == "act" ? act(said, n, round) : see(said, round)
+            let n = said["n"] as? Int ?? 0, from = awake(), isAct = said["do"] as? String == "act"; if isAct { stage.begin() }; var out = isAct ? act(said, n, round) : see(said, round); if isAct { stage.end() }
             if said["do"] as? String == "warm" { return }; out["n"] = n; out["took"] = Int((awake() - from) * 1000); line.tell(out); for seat in seats.values { seat.prove() }
         } }
     }
@@ -2474,7 +2518,7 @@ final class Desk {
             guard let main = window.isMenu ? near().first : window else { return no("moved on", seat) }; let count = same(seat.shown, step).filter { $0.0.near == thing.near }.count
             seat.acted = awake(); notes(main, thing.element)
             switch step.act {
-            case _ where step.drive: bad2 = target != nil && !CFEqual(main.element, target!!.1.element) ? "did not work" : reach.drive(step, thing, to: target??.0, main, look: look)
+            case _ where step.drive: bad2 = target != nil && !CFEqual(main.element, target!!.1.element) ? "did not work" : reach.drive(step, thing, to: target??.0, main, look: look) { notes(main, thing.element) }
             case "press": bad2 = reach.press(thing, main, mouse: step.mouse, twice: step.twice) { look(); return seat.shown.isEmpty || same(seat.shown, step).filter { $0.0.near == thing.near }.count >= count }
             case "type": bad2 = reach.type(step.text, add: step.add, into: thing, main, look: look)
             case "drag": if let to = target?.map({ $0 }) { bad2 = reach.drag(thing, main, to: to.0, to.1) } else { bad2 = "did not work" }
@@ -2485,10 +2529,10 @@ final class Desk {
         } else if let window = { if seat.hasNew() { look() }; return near().first }() { // what came with the step before is worked in now, not what lies behind it
             seat.acted = awake(); if !step.drive, ["key", "write", "click", "pick", "go", "drag", "hover"].contains(step.act) { _ = seat.give(window.element) }; notes(window, nil) // that alone changes what has the keyboard
             switch step.act {
-            case _ where step.drive: bad2 = reach.drive(step, nil, to: nil, window, look: look)
+            case "pick": let got = reach.pick(step.path, window, drive: step.drive) { notes(window, nil) }; bad2 = got.bad; items = got.items
+            case _ where step.drive: bad2 = reach.drive(step, nil, to: nil, window, look: look) { notes(window, nil) }
             case "key": bad2 = reach.key(step, window, look: look)
             case "go": bad2 = reach.go(step, window)
-            case "pick": let got = reach.pick(step.path, window); bad2 = got.bad; items = got.items
             case "click": bad2 = reach.click(step, window)
             case "write": bad2 = reach.write(step.text, window, look: look)
             case "drag": bad2 = reach.drag(step.line, window, with: flags(step.with))
@@ -2504,7 +2548,7 @@ final class Desk {
             if soon(1.5, { seat.hasNew() || isOther() || isStopped() }), seat.hasNew() { look() }
         }
         var out: [String: Any] = bad2.map { no(isStopped() ? "stopped" : $0, seat) } ?? ["ok": true, "how": reach.how]; if let items { out["items"] = items }; if reach.isBlind { out["blind"] = true }
-        if bad2 == "no keyboard", card, seat.leaps, step.act == "key", !step.drive { out["ignored"] = true } // the app hears it only in front
+        if bad2 != nil, reach.isIgnored { out["ignored"] = true } // nothing was sent: the app hears it only in front
         let hasChanged = { () -> Bool in guard let (was, window, thing) = before else { return false }; if seat.web { nudge(seat.top, window.element) }; return Trace(seat, window, thing) != was }
         out["changed"] = bad2 == nil && reach.moved != nil && !(seat.leaps && reach.moved == false) ? reach.moved : items != nil && bad2 == nil ? false : bad2 == nil ? soon(seat.leaps ? 1 : seat.web ? 0.6 : 0.3, hasChanged) : hasChanged()
         return out
@@ -2521,6 +2565,7 @@ func stay(_ line: Line) {
     var allowed = AXIsProcessTrusted(); line.tell(["hello": 2, "allowed": allowed])
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in let now = AXIsProcessTrusted(); if now != allowed { allowed = now; line.tell(["allowed": now]) } }
     let work = Thread { desk.work() }; work.stackSize = 32 << 20; work.qualityOfService = .userInteractive; work.start() // pages can be nested very deep
+    Thread.detachNewThread { stage.keep() }
     Thread.detachNewThread { line.hear { desk.hear($0) }; desk.leave() }
 }
 
