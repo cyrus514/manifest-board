@@ -75,6 +75,7 @@ if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(pa
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
+out["piled"] = [["a", "b", "c", "d"], ["a", "a", "a", "a", "b"], ["a", "b", "c"]].map { names in isPiled(names.map { ($0, CGRect(x: 1, y: 2, width: 3, height: 4)) } + [("e", CGRect(x: 9, y: 2, width: 3, height: 4))]) }
 out["unclassed"] = ["MTLSTextP:Two", "MTLSText:AB:c", "TODO: call", "Note: x", "HTTP://a.b", "AB2:x", "One", "VE:", "10:30"].map(unclassed)
 func dressed(_ json: String, _ presses: Int) -> Any { // the tree of a window of 200 by 100 at 100,50, as it is sent. "@" is the place of the thing in this list
     let tree = (try! JSONSerialization.jsonObject(with: Data(json.utf8))) as! [String: Any], boxes = [CGRect(x: 100, y: 50, width: 200, height: 100), CGRect(x: 120, y: 60, width: 50, height: 20), CGRect(x: 280, y: 140, width: 60, height: 30), CGRect(x: 400, y: 60, width: 10, height: 10)], whole = boxes[0]; var n = 100
@@ -295,6 +296,10 @@ test('an app that draws itself also tells where its things lie, and their names 
   assert.deepEqual(own.k.map(k => [k.p, k.n, k.f]), [['Two', 0, [0.1, 0.1, 0.25, 0.2]], ['Two', 1, [0.9, 0.9, 0.1, 0.1]], [undefined, undefined, undefined], ['title', 0, [0.1, 0.1, 0.25, 0.2]], [undefined, undefined, undefined]], 'cut to the window, and none outside of it');
   assert.equal(own.k[3].v, 'AB:c', 'what somebody wrote is not touched'); assert.doesNotMatch(JSON.stringify(usual), /"f":/); assert.deepEqual([usual.k[0].d, usual.k[3].p], ['MTLSTextP:Two', 'VEBox:title'], 'an ordinary app says what it always said');
   assert.equal(got.signed[0], got.signed[1], 'and it is known again by its new name');
+});
+test('nothing is pressed while an app says that all its buttons lie in one place', { skip }, () => {
+  assert.deepEqual(run({}).piled, [true, false, false]); const reach = code.slice(code.indexOf('final class Reach')), middle = reach.slice(reach.indexOf('private func middle('), reach.indexOf('private func click(_ thing')); assert.ok(middle.indexOf('isPiled(') > 0 && middle.indexOf('isPiled(') < middle.indexOf('let point = '));
+  const see = code.slice(code.indexOf('private func see('), code.indexOf('private func belonging(')); assert.ok(see.indexOf('where isMoving()') > 0 && see.indexOf('where isMoving()') < see.indexOf('seat.base = all'), 'and no such place is told');
 });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);

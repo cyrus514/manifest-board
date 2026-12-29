@@ -854,6 +854,10 @@ func part(_ box: CGRect, of whole: CGRect) -> [NSDecimalNumber]? {
     let its = box.intersection(whole); if its.isNull || its.width <= 0 || its.height <= 0 || whole.width <= 0 || whole.height <= 0 { return nil }
     return [(its.minX - whole.minX) / whole.width, (its.minY - whole.minY) / whole.height, its.width / whole.width, its.height / whole.height].map { NSDecimalNumber(string: String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), Double($0))) }
 }
+/// While such an app lays its buttons out anew, it says for a moment that they all lie where the first one does. A click there would go to that one: "undo" instead of "split".
+func isPiled(_ all: [(name: String, box: CGRect)]) -> Bool {
+    var there: [String: Set<String>] = [:]; for one in all { there["\(one.box)", default: []].insert(one.name) }; return there.values.contains { $0.count > 3 }
+}
 /// "MTLSTextP:Two" is "Two". "TODO: call", "Note: x" and an address stay as they are.
 func unclassed(_ text: String) -> String { return text.replacingOccurrences(of: "^[A-Z]{2}[A-Za-z]*:(?=[^\\s/])", with: "", options: .regularExpression) }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
@@ -1774,6 +1778,9 @@ final class Reach {
         return nil
     }
     private func middle(_ thing: Thing, _ window: Window) -> CGPoint? {
+        if !seat.web, loose.contains(thing.role) { // only what draws itself has such things
+            _ = soon(2) { guard let its = frame(thing.element) else { return true }; return isStopped() || !isPiled(window.things.filter { loose.contains($0.role) }.compactMap { one in frame(one.element).flatMap { $0 == its ? (one.name, $0) : nil } }) }
+        }
         for tried in 0..<2 {
             guard let box = frame(thing.element) else { return nil }; let point = CGPoint(x: box.midX, y: box.midY)
             if isInView(thing, window), let hit = hit(point, window) {
@@ -2286,6 +2293,8 @@ final class Desk {
         let was = seat.print; if most > 0 { quiet = seat.settle(most, isStopped) } else { seat.freshen() }; isRead = isRead && was == seat.print && seat.changed < seat.began && !seat.isHidden // a hidden page has only now been told to say what is new
         if isStopped() { return no("stopped", seat) }
         if !isRead { seat.look(card: card, host: host); if !seat.isWarm { meet(seat, card, host, isStopped) } }
+        let isMoving = { seat.shown.contains { w in !seat.web && isPiled(w.things.filter { loose.contains($0.role) }.compactMap { one in frame(one.element).map { (one.name, $0) } }) } }
+        for _ in 0..<8 where isMoving() { if isStopped() { return no("stopped", seat) }; usleep(200_000); seat.look(card: card, host: host) }
         let all = seat.shown; if all.isEmpty { return no(sawBlocked ? "never" : sawPrivate ? "private" : sawSlow ? "slow" : "no window", seat) }
         if sawBlocked && all.allSatisfy({ $0.inner == 0 }) { return no("never", seat) }
         seat.base = all; seat.wrote = []; let mine = belonging(all, host, seat), shown = mine.isEmpty ? Array(all.prefix(1)) : mine
