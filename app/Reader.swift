@@ -348,10 +348,11 @@ extension Walk {
     func marked(_ tree: [String: Any]) -> [String: Any] {
         var tree = tree
         if !webMade && pageElement == nil && area == nil, let whole = (tree["@"] as? Int).flatMap({ frame(all[$0]) }) {
-            tree = withWords(tree, drafts.count) { at, role in
+            let own = drawn(tree, drafts.count) { at, role in
                 guard let box = frame(self.all[at]), whole.contains(box), box.width * box.height < whole.width * whole.height / 2 else { return nil }
                 self.drafts.append(("AX" + role, self.all[at], false, false)); return self.drafts.count - 1
             }
+            if let own { tree = withPlaces(own, in: whole) { frame(self.all[$0]) } }
         }
         let top = Part(tree); top.call(); count.secret = []
         if let whole = (tree["@"] as? Int).flatMap({ frame(all[$0]) }) { // a button that says nothing about itself
@@ -804,7 +805,7 @@ final class Part {
             found(self, name, nth, near)
         }
         if !kids.isEmpty { out["k"] = kids.map { $0.mark(count, found) } }
-        return out
+        if out["f"] != nil && !["t", "d", "v", "p"].contains(where: { out[$0] != nil }) { out["f"] = nil }; return out
     }
 }
 /// The buttons and bars that macOS puts around a window. They have no words, and nobody needs them by a number.
@@ -826,15 +827,30 @@ func placed(_ all: [(said: String, box: CGRect)], in whole: CGRect) -> [String] 
 /// Some apps draw everything themselves and give their buttons out as plain words. When fewer things can be pressed than there are words, pictures and groups with
 /// a name of their own outside of them, those get a mark too, and a press on one is a real click in its middle. An ordinary app gives its labels a value and no name.
 /// `mark` gives the number for one of them, or nil when it is no place to click.
-func withWords(_ tree: [String: Any], _ pressable: Int, _ mark: (Int, String) -> Int?) -> [String: Any] {
+func withWords(_ tree: [String: Any], _ pressable: Int, _ mark: (Int, String) -> Int?) -> [String: Any] { return drawn(tree, pressable, mark) ?? tree }
+/// The same, and nil for an ordinary app.
+func drawn(_ tree: [String: Any], _ pressable: Int, _ mark: (Int, String) -> Int?) -> [String: Any]? {
     let isWord = { (node: [String: Any]) in ["StaticText", "Image", "Group"].contains(node["r"] as? String ?? "") && (node["t"] ?? node["d"]) != nil }, kids = { (node: [String: Any]) in node["k"] as? [[String: Any]] ?? [] }
     func words(_ node: [String: Any]) -> Int { return node["#"] != nil ? 0 : (isWord(node) ? 1 : 0) + kids(node).reduce(0) { $0 + words($1) } }
-    if words(tree) <= pressable { return tree }
+    if words(tree) <= pressable { return nil }
     func go(_ node: [String: Any]) -> [String: Any] {
         if node["#"] != nil { return node }; var out = node; if isWord(node), let at = node["@"] as? Int, let number = mark(at, node["r"] as? String ?? "") { out["#"] = number; out["x"] = "press" }
         if !kids(node).isEmpty { out["k"] = kids(node).map(go) }; return out
     }
     return go(tree)
+}
+/// Such an app also says where its things lie, and for the clips of a film that says more than any word. So everything in it that has a name or a value gets its place, `box` says which.
+func withPlaces(_ tree: [String: Any], in whole: CGRect, _ box: (Int) -> CGRect?) -> [String: Any] {
+    func go(_ node: [String: Any], _ isTop: Bool) -> [String: Any] {
+        var out = node; if let kids = node["k"] as? [[String: Any]] { out["k"] = kids.map { go($0, false) } }; if isTop { return out }
+        if node["t"] != nil || node["d"] != nil || node["v"] != nil || node["#"] != nil, let at = node["@"] as? Int, let its = box(at) { out["f"] = part(its, of: whole) }; return out
+    }
+    return go(tree, true)
+}
+/// Where a thing lies in its window, as parts of it and cut to it. Nothing for what lies outside.
+func part(_ box: CGRect, of whole: CGRect) -> [NSDecimalNumber]? {
+    let its = box.intersection(whole); if its.isNull || its.width <= 0 || its.height <= 0 || whole.width <= 0 || whole.height <= 0 { return nil }
+    return [(its.minX - whole.minX) / whole.width, (its.minY - whole.minY) / whole.height, its.width / whole.width, its.height / whole.height].map { NSDecimalNumber(string: String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), Double($0))) }
 }
 func tidy(_ text: String) -> String { return String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(300)) }
 
