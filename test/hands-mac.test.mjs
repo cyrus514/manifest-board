@@ -75,7 +75,18 @@ if let all = given2["pages"] as? [String] { out["pages"] = all.map { isSecret(pa
 if let all = given2["addresses"] as? [String] { out["addresses"] = all.map(isDangerous) }
 if let all = given2["roles"] as? [String] { out["roles"] = all.map { isPressed(bySpace: $0) } }
 out["listing"] = ["AXOutline", "AXList", "AXTable", "AXTextField", "AXTextArea", "AXWebArea"].map { isListing($0) }
-out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map(Seat.leaps)
+out["grips"] = [(500, 100, 160, 180), (180, 100, 130, 500), (500, 0, 160, 180), (40, 100, 20, 180)].map { x, y, w, to in grips(CGRect(x: x, y: y, width: w, height: 70), CGRect(x: to, y: 100, width: 130, height: 70)).map { [Int($0.0), Int($0.1)] } ?? [] }
+out["piled"] = [["a", "b", "c", "d"], ["a", "a", "a", "a", "b"], ["a", "b", "c"]].map { names in isPiled(names.map { ($0, CGRect(x: 1, y: 2, width: 3, height: 4)) } + [("e", CGRect(x: 9, y: 2, width: 3, height: 4))]) }
+out["unclassed"] = ["MTLSTextP:Two", "MTLSText:AB:c", "TODO: call", "Note: x", "HTTP://a.b", "AB2:x", "One", "VE:", "10:30"].map(unclassed)
+func dressed(_ json: String, _ presses: Int) -> Any { // the tree of a window of 200 by 100 at 100,50, as it is sent. "@" is the place of the thing in this list
+    let tree = (try! JSONSerialization.jsonObject(with: Data(json.utf8))) as! [String: Any], boxes = [CGRect(x: 100, y: 50, width: 200, height: 100), CGRect(x: 120, y: 60, width: 50, height: 20), CGRect(x: 280, y: 140, width: 60, height: 30), CGRect(x: 400, y: 60, width: 10, height: 10)], whole = boxes[0]; var n = 100
+    let own = drawn(tree, presses) { _, _ in n += 1; return n }, top = Part(own.map { withPlaces($0, in: whole) { boxes[$0] } } ?? tree); top.call(); return top.mark(Count()) { _, _, _, _ in }
+}
+out["dressed"] = [0, 9].map { dressed(##"{"r":"Window","t":"AB:film","@":0,"k":[{"r":"StaticText","d":"MTLSTextP:Two","@":1},{"r":"StaticText","d":"MTLSText:Two","v":"MTLSText:Two","@":2},{"r":"StaticText","v":"far","@":3},{"r":"TextField","t":"VEBox:title","v":"AB:c","x":"type","#":0,"@":1},{"r":"Group","@":1,"k":[]}]}"##, $0) }
+out["signed"] = [Part(["r": "StaticText", "d": "MTLSTextP:Two"]).sign(), Part(["r": "StaticText", "d": "Two"]).sign()]
+out["leaps"] = ["com.lemon.lvoverseas", "com.lemon.LVoverseas", "com.apple.finder", ""].map { Seat.leaps($0) }
+do { let name = "local.trial.\\(UUID().uuidString)", kept = UserDefaults(suiteName: name)!; Seat.learn("org.example.One", kept); Seat.learn("org.example.one", kept); Seat.learn("com.lemon.lvoverseas", kept); Seat.learn("org.example.two", kept)
+    out["learnt"] = [kept.stringArray(forKey: "leaps") ?? [], [Seat.leaps("org.example.ONE", kept), Seat.leaps("org.example.three", kept)]]; kept.removePersistentDomain(forName: name) }
 out["terminal"] = [["xterm-helper-textarea"], ["inputarea", "monaco-mouse-cursor-text"], []].map { isTerminal(classes: $0) }
 out["runs"] = [(#"{"do":"key","key":"return"}"#, true), (#"{"do":"key","key":"return","with":["shift"]}"#, true), (#"{"do":"key","key":"m","with":["ctrl"]}"#, true), (#"{"do":"key","key":"up"}"#, true), (#"{"do":"key","key":"return"}"#, false), (#"{"do":"key","key":"return","asked":true}"#, true)].map { let s = stepsIn("[" + $0.0 + "]")![0]; return !s.asked && runs(s, isTerminal: $0.1) }
 out["new"] = [isNew("n", with: 0), isNew("n", with: 1), isNew("m", with: 0)]
@@ -269,13 +280,30 @@ test('a window counts as unseen only when others cover all of it', { skip }, () 
 test('an app that comes forward when it hears that it is in use is not told, and takes the mouse and the letters of a box all the same', { skip }, () => {
   assert.deepEqual(run({}).leaps, [true, true, false, false]); const part = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, code.indexOf(from)));
   const give = part('func give(', 'func rest('); assert.ok(give.indexOf('if leaps { return false }') > 0 && give.indexOf('if leaps { return false }') < give.indexOf('post(who'), 'before the first record');
+  assert.deepEqual(run({}).learnt, [['org.example.one', 'org.example.two'], [true, false]], 'one that was noticed is kept, once');
+  assert.ok(give.indexOf('NSWorkspace.shared.frontmostApplication') < give.indexOf('post(who'), 'what was in front is known before it is told');
+  const prove = part('func prove()', 'static func isOver('); assert.match(prove, /untouched\(\) < awake\(\) - from \{ [^\n]*return \}.*\n\s+if came \{ leaps = true/, 'only by itself, a second time, and not while the person does something');
   const reach = part('final class Reach', 'struct Trace'); assert.equal(reach.split('takesMouse(').length + reach.split('map(seat.takesMouse)').length, 6, 'the mouse and the wheel, everywhere');
   const type = part('func type(_ given: String, add: Bool, into thing: Thing, _ window: Window, look', 'private func caret('); assert.equal(type.split('hand.put(').length, 4); assert.match(type, /!thing\.web && !seat\.leaps \{ if let done = hand\.put/); assert.match(type, /if !seat\.leaps \{ how = "ax"/, 'such a box only looks as if it took what is put into it');
   const key = reach.slice(reach.indexOf('func key(_ step')); assert.match(key, /!seat\.isFront && box\(in: window\) != nil; guard straight \|\| seat\.give/); assert.match(key, /!straight, step\.with\.contains\("cmd"\), let item/, 'in a box a shortcut is for the box');
 });
 test('what came of a step is also seen in a window that says little, and a command that it only seems to take is not called done', { skip }, () => {
-  assert.match(code, /else if seat\.leaps \{ for it in window\.all\.prefix\(800\) where !window\.hidden\.contains.*frame\(it\)/, 'the place and the length of every clip, and nothing of a secret');
+  const trace = code.slice(code.indexOf('if seat.leaps { // its clips'), code.indexOf('Of a page, what lies around')); assert.match(trace, /value\(window\.element, kAXChildrenAttribute\).*!window\.hidden\.contains.*frame\(it\).*!boxes\.contains/, 'the place and the length of every clip as it is now, and nothing of a box or a secret'); assert.match(code, /soon\(seat\.leaps \? 1 : /, 'its clips move a moment after they are let go');
   const pick = code.slice(code.indexOf('func pick(_ path: [String]'), code.indexOf('/// A place without a name')); assert.ok(pick.indexOf('Trace(seat, window, nil) : nil') > 0 && pick.indexOf('Trace(seat, window, nil) : nil') < pick.indexOf('kAXPressAction')); assert.match(pick, /Trace\(seat, window, nil\) != was \}\) \{ return \("no keyboard", nil\) \}/);
+});
+test('an app that draws itself also tells where its things lie, and their names come without the class before them', { skip }, () => {
+  const got = run({}); assert.deepEqual(got.unclassed, ['Two', 'AB:c', 'TODO: call', 'Note: x', 'HTTP://a.b', 'AB2:x', 'One', 'VE:', '10:30']);
+  const [own, usual] = got.dressed; assert.equal(own.t, 'AB:film', 'the title of the window stays'); assert.equal(own.f, undefined);
+  assert.deepEqual(own.k.map(k => [k.p, k.n, k.f]), [['Two', 0, [0.1, 0.1, 0.25, 0.2]], ['Two', 1, [0.9, 0.9, 0.1, 0.1]], [undefined, undefined, undefined], ['title', 0, [0.1, 0.1, 0.25, 0.2]], [undefined, undefined, undefined]], 'cut to the window, and none outside of it');
+  assert.equal(own.k[3].v, 'AB:c', 'what somebody wrote is not touched'); assert.doesNotMatch(JSON.stringify(usual), /"f":/); assert.deepEqual([usual.k[0].d, usual.k[3].p], ['MTLSTextP:Two', 'VEBox:title'], 'an ordinary app says what it always said');
+  assert.equal(got.signed[0], got.signed[1], 'and it is known again by its new name');
+});
+test('a clip put on another one of its row is taken and let go by the same end of both', { skip }, () => {
+  assert.deepEqual(run({}).grips, [[520, 200], [290, 610], [], []]);
+});
+test('nothing is pressed while an app says that all its buttons lie in one place', { skip }, () => {
+  assert.deepEqual(run({}).piled, [true, false, false]); const reach = code.slice(code.indexOf('final class Reach')), middle = reach.slice(reach.indexOf('private func middle('), reach.indexOf('private func click(_ thing')); assert.ok(middle.indexOf('isPiled(') > 0 && middle.indexOf('isPiled(') < middle.indexOf('let point = '));
+  const see = code.slice(code.indexOf('private func see('), code.indexOf('private func belonging(')); assert.ok(see.indexOf('where isMoving()') > 0 && see.indexOf('where isMoving()') < see.indexOf('seat.base = all'), 'and no such place is told');
 });
 test('a window beneath the board is never brought forward, and the real pointer is never used for it', () => {
   const staying = code.slice(code.indexOf('// MARK: Staying'), code.indexOf('// MARK: Starting')).replace(/^\s*\/\/.*$/gm, ''); assert.doesNotMatch(staying, /cghidEventTap|CGWarpMouseCursorPosition|NSAppleScript|NSPasteboard|URLSession|Process\(|activate\(/);
