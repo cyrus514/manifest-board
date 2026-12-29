@@ -322,6 +322,8 @@ export function createScreen({ dataDir, reader = findReader(), ask = launch, beg
       /** One step. `onAt` hears where in the window it is about to happen, as parts of it. */
       async act(step, onAt = () => {}) { may(); const got = await stay().ask({ do: 'act', ...about, ...(isAddress(spot) && { still: spot }), step }, { at: onAt }); if (!got.ok && ['not allowed', 'not open', 'locked'].includes(got.problem)) throw failed(got, at); return got; },
       stop() { stay().tell({ do: 'stop' }); },
+      /** Whatever a step brought to the front goes back behind the board. */
+      back() { stay().tell({ do: 'back' }); },
     };
   }
   const endWatches = (problem) => { for (const w of [...watches.values()]) w.end(problem); };

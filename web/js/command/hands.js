@@ -69,9 +69,10 @@ function doing(free, ctx) {
 }
 export const handling = [doing];
 
-/** What "yes" and "no" sound like when the board has just asked. Null when it is something else. */
+/** What "yes" and "no" sound like when the board has just asked. "Always" is a yes that counts from now on. Null when it is something else. */
 export function yesOrNo(text) {
   const said = String(text || '').toLowerCase().replace(/[^\p{L}\s']+/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (/^(?:(?:yes|yeah|sure|ok|okay|please|do (?:it|that)|allow (?:it|that)|allow) )*(?:always|every time|from now on)(?: (?:yes|please|do (?:it|that)|allow (?:it|that)|allow))*$/.test(said)) return 'always';
   if (/^(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|correct|right|absolutely|definitely|of course|go ahead|go for it|do it|do that|send it|post it|delete it|pay|press it|that's (?:right|fine|ok|okay)|sounds good|yes i do|confirm|allow|allow it|continue|go on)(?: |$))+$/.test(said)) return true;
   if (/^(?:(?:no|nope|nah|don't|do not|no don't|cancel|cancel it|stop|stop it|leave it|never mind|nevermind|not now|not yet|wait|hold on|no thanks|no thank you|don't do (?:it|that)|don't send it|please)(?: |$))+$/.test(said)) return false; return null;
 }

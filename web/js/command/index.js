@@ -84,7 +84,7 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     answer.dataset.tone = hand ? 'info' : shown.tone; const going = jobs.length + works.length;
     answer.toggleAttribute('data-empty', !text && !going);
     time.hidden = !going;
-    const rows = asks ? [['Yes, do it', 'check', () => reply(true)], ['No', 'x', () => reply(false)]] : [...(hand ? [] : shown.buttons), ...(going ? [[going > 1 ? 'Stop all' : 'Stop', 'x', () => press('stop')]] : [])];
+    const rows = asks ? [['Yes, do it', 'check', () => reply(true)], ...(asks.always ? [['Always', 'refresh-cw', () => reply('always')]] : []), ['No', 'x', () => reply(false)]] : [...(hand ? [] : shown.buttons), ...(going ? [[going > 1 ? 'Stop all' : 'Stop', 'x', () => press('stop')]] : [])];
     const key = rows.map((r) => r[0]).join('|');
     if (actions.dataset.key !== key) {
       const held = actions.contains(document.activeElement) && document.activeElement.textContent; // the button just pressed keeps the keyboard
@@ -117,10 +117,10 @@ export function createCommand({ root, client, board, openSession, openPanel, clo
     }
   }
   client.on('hands', () => { follow(); draw(); });
-  /** The person's answer to what the board asked before it sends, deletes or pays. */
+  /** The person's answer to what the board asked before it sends, deletes or pays, or brings an app to the front. */
   async function reply(yes) {
     const asks = client.working.find((w) => w.state === 'asking'); if (!asks) return false; shown.work = asks.id;
-    try { await client.hands({ do: yes ? 'yes' : 'no', id: asks.id }); } catch (error) { show(error.message, { tone: 'problem' }); } return true;
+    try { await client.hands({ do: yes === 'always' && asks.always ? 'always' : yes ? 'yes' : 'no', id: asks.id }); } catch (error) { show(error.message, { tone: 'problem' }); } return true;
   }
   /** The Mac has to allow it once. The panel says how, and the work goes on by itself once they did. */
   function allow(w, quiet = false) {

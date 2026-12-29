@@ -62,6 +62,7 @@ const update = createUpdate({ root: ROOT, tools: TOOLS, onChange: () => broadcas
 const needs = (id) => setup.needs(id);
 const feeds = createFeeds({ store, sessions, dataDir: DATA, broadcast, cleanEnv, watched: () => streams.size > 0, asksPerHour: () => settings.all().asksPerHour, onAsking: () => broadcast('settings', chosen()), needs, screenWith: { prefer: () => browsers.best()?.name || null } });
 /** What the Settings panel shows: the choices, and what the board did with them. */
+const answered = ({ id, do: what }) => { const job = hands.answer(id, ['yes', 'always'].includes(what)); if (what === 'always' && job.always) { settings.set({ front: 'on' }); broadcast('settings', chosen()); } return job; };
 const chosen = () => ({ ...settings.all(), ...feeds.asking(), canShare: share.there, browsers: browsers.state() });
 const videos = createVideos({ store, feeds });
 /** The card of an app or a website that lies on the board: which app holds it, and which site is in it. */
@@ -78,7 +79,7 @@ const pictureOf = (id) => askPage('shot', id); const places = createPlaces((id, 
 /** What helps to understand a task in an app: what was said lately, and what else lies on the board. */
 const aroundIt = (job) => { const said = ai.thread().slice(-8).map((e) => `They said: ${e.asked}${e.state === 'working' ? ' | Not done yet' : e.say ? ` | The board${e.state === 'failed' ? ', it did not work' : ''}: ${e.say}` : ''}`); const things = store.board.order.map((id) => store.board.items[id]).filter((i) => i && i.id !== job.item && i.n).slice(-25).map((i) => `${i.n} ${i.type}: ${String(i.title || i.text || i.app?.mac || '').slice(0, 160)}`); return [...said, ...(things.length ? ['On their board:', ...things] : [])].join('\n'); };
 const mind = createMind({ find: findClaude, env: cleanEnv, room: join(DATA, 'reads') });
-const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, cardOf, about: aroundIt, picture: pictureOf, placeOf: places.of, through, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onWork: (work, said) => ai.works(work, said) });
+const hands = createHands({ screen: feeds.screen, mind, mode: () => settings.all().hands, front: () => settings.all().front, cardOf, about: aroundIt, picture: pictureOf, placeOf: places.of, through, onHand: (hand) => broadcast('hand', hand), onChange: (list) => broadcast('hands', list), onWork: (work, said) => ai.works(work, said) });
 const ai = createAI({ glances: hands.glances, memory, store, sessions, dataDir: DATA, broadcast, port: PORT, feeds, watched: () => streams.size > 0, needs, sites: () => settings.all().sites, opens: () => { const { list, use } = browsers.state(); return { hands: feeds.screen.state().there, macApps: macApps.list(), macIn: settings.all().apps, browser: use ? { name: use } : null, browsers: list.map((b) => b.name) }; } });
 
 store.on('board', (change) => broadcast('board', change));
@@ -271,10 +272,11 @@ async function route(req, res) {
   if (key === 'POST /api/screen/off') { await readJson(req); return json(res, 200, feeds.screen.turnOff()); }
   if (key === 'POST /api/screen/check') { await readJson(req); return json(res, 200, await feeds.screen.check()); }
   if (key === 'POST /api/screen/settings') { await readJson(req); if (process.platform === 'darwin') execFile('/usr/bin/open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'], () => {}); return json(res, 202, {}); }
-  // Doing things in an app of theirs, because they said so. 'yes' and 'no' answer what the board asked before it sends, deletes or pays.
+  // Doing things in an app of theirs, because they said so. 'yes' and 'no' answer what the board asked before it sends, deletes or pays, or brings an app to the
+  // front. 'always' is a yes to that last one which counts from now on.
   if (key === 'POST /api/hands') {
     const body = await readJson(req);
-    try { return json(res, 200, body.do === 'start' ? hands.start(body) : body.do === 'stop' ? { stopped: hands.stop(body.id || null) } : hands.answer(body.id, body.do === 'yes')); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
+    try { return json(res, 200, body.do === 'start' ? hands.start(body) : body.do === 'stop' ? { stopped: hands.stop(body.id || null) } : answered(body)); } catch (error) { if (!error.plain) throw error; throw new HttpError(409, error.message); }
   }
   if (key === 'POST /api/hands/place') { const { key: which, id, state, number, why } = await readJson(req); const place = typeof state === 'string' ? { state: state.slice(0, 20), number: Number.isInteger(number) && number > 0 ? number : null, why: String(why || '').slice(0, 200) } : null; if (which) asked.get(which)?.(place); else if (place && store.board.items[id]?.type === 'app') places.tell(id, place); return json(res, 200, {}); }
   if (key === 'POST /api/hands/shot') { const { key: which, data, w, h, grey, why } = await readJson(req); const good = typeof data === 'string' && /^[\w+/=]{100,}$/.test(data) && w > 0 && h > 0; asked.get(which)?.(good ? { data, w: Math.round(w), h: Math.round(h), ...(typeof grey === 'string' && /^[\w+/=]{100,200000}$/.test(grey) && { grey }) } : why === 'not allowed' ? { why } : null); return json(res, 200, {}); }
